@@ -1,0 +1,100 @@
+# ---------------------------------------------------------------
+# Workout Logger —— Node.js / Expo / React Native / SQLite / 轻量服务端
+# ---------------------------------------------------------------
+
+# ---------- 依赖 ----------
+node_modules/
+.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/releases
+!.yarn/plugins
+!.yarn/versions
+jspm_packages/
+.pnpm-store/
+
+# ---------- Expo / React Native ----------
+.expo/
+.expo-shared/
+dist/
+web-build/
+*.orig.*
+.metro-health-check*
+*.hprof
+.bundle/
+vendor/bundle/
+ios/
+android/
+
+# ---------- 打包产物 / 签名 ----------
+*.apk
+*.aab
+*.ipa
+*.jks
+*.keystore
+!debug.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+
+# ---------- 构建 / 缓存 / 测试 ----------
+build/
+out/
+.cache/
+.turbo/
+.parcel-cache/
+coverage/
+.nyc_output/
+*.tsbuildinfo
+.eslintcache
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ---------- 环境变量与密钥 ----------
+.env
+.env.*
+!.env.example
+secrets/
+*.secret
+
+# ---------- 本地数据库（SQLite：主库、WAL、临时副本） ----------
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite*
+*.sqlite3*
+*.db-shm
+*.db-wal
+*.db-journal
+
+# ---------- 导出 / 备份（JSON 全量导出可能含个人信息） ----------
+exports/
+backups/
+
+# ---------- 操作系统 ----------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Thumbs.db:encryptable
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# ---------- 编辑器 / IDE ----------
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
