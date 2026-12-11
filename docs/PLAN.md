@@ -3,7 +3,7 @@
 本文件是 [README.md](../README.md) 中 MVP 范围的可执行拆解，也是**验收条件的唯一来源**。
 术语文案以 [GLOSSARY.md](../GLOSSARY.md) 为准；任何与 [docs/adr/](./adr/) 已接受决策冲突的做法，本文件不得写入。
 
-- 计划基线：2026-12-11（M0 定稿，待用户验收）
+- 计划基线：2026-12-11（M0 验收口径已冻结；M1 前 5 项选型见 §2.4，本地环境事实见 §5.1）
 - 当前状态：见 [docs/PROGRESS.md](./PROGRESS.md) 的 `## 1. 当前入口`（本文件不复制状态值）
 
 ---
@@ -26,7 +26,7 @@
 - 力量训练 + 自重训练；三种 `记录方式`：负重 × 次数 / 计时 / 助力 × 次数；`单侧动作`；`热身组`（不计入统计）
 - `训练计划` + 可选 `周期模式`（默认关闭，直接记录当日训练）；`训练阶段`（增肌期 / 减脂期，可选）
 - 空白开练、训练中加动作或改组次（只影响当天）
-- 内置 30~40 个常见中文动作，可新建 / 改名 / 归档；重量快捷步进 ±2.5kg / ±5kg
+- 内置 30~40 个常见中文动作，可新建 / 改名 / 归档；MVP 仅支持 `kg`，负重与助力动作快捷步进 ±2.5kg / ±5kg，计时动作 ±15s / ±30s
 - 组间倒计时：默认时长跟随 `训练周类型`，可按动作覆盖，支持 +30s / 跳过
 - 统计：训练日历（每天练了什么、总容量）+ 单个动作历史曲线与 PR
 - JSON 导出 / 导入；可选云备份（ID + 口令 + 邀请码）
@@ -54,19 +54,21 @@
 | 项 | 选择 | 约束 |
 | --- | --- | --- |
 | 框架 | React Native (Expo) + TypeScript | 以 Android APK 为主要交付物，源码兼容 iOS |
-| 数据库 | `expo-sqlite`，本地为唯一主数据源 | 所有读写 100% 本地完成；`journal_mode = WAL` |
+| 数据库 | 裸 `expo-sqlite` + 手写 Repository（已确认），本地为唯一主数据源 | 所有读写 100% 本地完成；`journal_mode = WAL`；不引入 ORM |
 | 通知 / 震动 | `expo-notifications` | 与持久化的 `restEndTimestamp` 配合，不依赖内存 `setInterval` |
-| 导航 / 状态 | Expo Router + 轻量本地状态 | 首屏不等待网络、不等待鉴权 |
-| 迁移 | `PRAGMA user_version` 单调递增 + 顺序 SQL 脚本 | 迁移必须幂等且带事务 |
+| 导航 / 状态 | Expo Router + **Zustand**（已确认） | 首屏不等待网络、不等待鉴权 |
+| 迁移 | `PRAGMA user_version` 单调递增 + 顺序 SQL 脚本（已确认） | 迁移必须幂等且带事务 |
+| 单测 | **`jest-expo`**（已确认） | 覆盖三种 `记录方式`、总容量、重量继承与迁移；不引入第二套测试框架 |
 
 `单侧动作` 的一个 `训练组` 同时包含左右两侧，次数记每侧次数；`热身组` 标记为 `W`，不计入正式组数、总容量、PR 与长组间倒计时。
 
 ### 2.2 服务端（可选，ADR 0003）
 
-- 形态：单进程轻量服务（Node.js 或 Go，二选一后在实现前定稿），SQLite **WAL** 模式，Docker 部署；
+- 形态：单进程 **Go** 服务（已确认，与同机 `syncwatch` 服务端技术栈一致），SQLite **WAL** 模式，Docker 部署；
 - 职责仅三件：鉴权（ID + 口令 + 邀请码）、增量同步、`训练计划` 模板分享；
 - 口令加盐哈希存储；邀请码由管理员设定，不开放无邀请码注册；
 - 客户端在服务器停机、断网时功能完全不受影响，同步是纯附加能力。
+- 部署与 HTTPS：**DuckDNS 免费子域名 + Caddy 自动证书**（已确认），或复用现有轻量服务器；Caddy 负责 80/443 与证书续期，Go 服务只监听容器内网端口。
 
 ### 2.3 数据同步模型（Local-First）
 
@@ -84,6 +86,18 @@
 1. 所有需同步实体必须带 `id`（UUID）、`updated_at`、`deleted_at`（软删除，删除也参与 LWW，防止旧数据复活）；
 2. 游标用**服务端**分配的 `server_seq`，不用客户端时钟——`updated_at` 只用于 LWW 比较，避免手机时钟偏差导致漏同步；
 3. 鉴权必须 HTTPS；JSON 全量导出 / 导入是兜底路径，任何时候都要能替代服务器。
+
+### 2.4 M1 前已确认的技术与产品选型（2026-12-11 冻结）
+
+| # | 主题 | 已确认结论 |
+| --- | --- | --- |
+| 1 | SQLite 访问层 / 状态管理 / 单测 | 裸 `expo-sqlite` + 手写 Repository + `user_version` 顺序迁移脚本；状态管理用 **Zustand**；单测用 **`jest-expo`** |
+| 2 | 内置动作种子 | M1 按 7 大肌群（胸 / 背 / 肩 / 腿 / 手臂 / 核心 / 全身）+ 三种 `记录方式`（负重 × 次数、计时、助力 × 次数）+ `单侧动作`，先拟 35 个常见中文 `动作` 写入 TS 种子常量，再由用户审阅增删 |
+| 3 | 单位与步进 | MVP 仅支持 `kg`；负重与助力动作快捷步进 `±2.5kg / ±5kg`，计时动作步进 `±15s / ±30s` |
+| 4 | 倒计时细节 | `热身组` 默认休息 `60s`（正式组跟随 `训练周类型`，默认 `120s`）；`+30s` 不设硬上限；计时 `动作` 支持手动点击开始 / 结束 |
+| 5 | M4 服务端与 HTTPS | 服务端 **Go + SQLite (WAL) + Docker**（与同机 `syncwatch` 服务端技术栈一致）；HTTPS 采用 **DuckDNS 免费子域名 + Caddy 自动证书**，或复用现有轻量服务器 |
+
+以上 5 项自本条冻结；要改动须先更新本节并取得用户确认，涉及 ADR 结论的按 ADR 流程另立新条目。
 
 ---
 
@@ -109,7 +123,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE exercises (
   id                   TEXT PRIMARY KEY,
   name                 TEXT NOT NULL,
-  muscle_group         TEXT NOT NULL,              -- 胸 / 背 / 腿 / 肩 / 臂 / 核心 / 全身
+  muscle_group         TEXT NOT NULL,              -- 胸 / 背 / 肩 / 腿 / 手臂 / 核心 / 全身
   tracking_type        TEXT NOT NULL               -- 记录方式
                        CHECK (tracking_type IN ('weight_reps','duration','assist_reps')),
   is_unilateral        INTEGER NOT NULL DEFAULT 0, -- 单侧动作
@@ -319,12 +333,12 @@ CREATE TABLE app_settings (
 **范围**
 
 - Expo + TypeScript 工程骨架、Expo Router 路由、`expo-sqlite` 打开与迁移（`user_version`）；
-- 内置 30~40 个常见中文 `动作`（含 `记录方式` 与 `单侧动作` 标记）；
+- 内置 30~40 个常见中文 `动作`（已确认：先拟定 35 个，覆盖 7 大肌群 + 三种 `记录方式` + `单侧动作`，写入 TS 种子常量后交用户审阅增删）；
 - 空白开练 → 选动作 → 记组 → 完成的主链路；单手一键打勾；
 - 三种 `记录方式`：负重 × 次数、计时、助力 × 次数；
 - `单侧动作` 一组内左右各记次数；`热身组` 标记 `W` 并与统计隔离；
-- 重量快捷步进 ±2.5kg / ±5kg；
-- 组间倒计时：`restEndTimestamp` 落库 + `expo-notifications` 本地通知，杀后台 / 杀进程可恢复（ADR 0002:13）。
+- 单位与步进（已确认）：MVP 仅 `kg`；负重与助力动作 ±2.5kg / ±5kg，计时动作 ±15s / ±30s；
+- 组间倒计时：`restEndTimestamp` 落库 + `expo-notifications` 本地通知，杀后台 / 杀进程可恢复（ADR 0002:13）；`热身组` 默认 60s，正式组跟随 `训练周类型`（默认 120s），`+30s` 不设硬上限，计时动作支持手动开始 / 结束（已确认）。
 
 **关键技术点**
 
@@ -342,7 +356,7 @@ CREATE TABLE app_settings (
 4. 三种 `记录方式` 各跑通 1 个动作，写库后 `adb shell am force-stop` 强杀重启，数据 10/10 不丢；
 5. `单侧动作` 一组内左右次数分别入库，总容量按双侧计（单测断言）；
 6. `热身组`：标记 `W` 后不计入正式组数、总容量、PR、长组间倒计时（单测 ≥ 4 条）；
-7. 重量步进：±2.5 / ±5 一次点击生效，减到 0 以下被拦截；
+7. 重量步进：±2.5 / ±5 一次点击生效，减到 0 以下被拦截；计时动作 ±15s / ±30s 生效（已确认）；
 8. 倒计时：`restEndTimestamp` 落库；退后台 60s、杀进程重启两种场景恢复误差 ≤ 2s；到点本地通知 + 震动；
 9. 飞行模式下完整跑完一次训练（≥ 5 个动作、≥ 15 组），全程无网络等待与错误弹窗。
 
@@ -406,12 +420,12 @@ CREATE TABLE app_settings (
 
 **范围**
 
-- 服务端：单进程 Node.js 或 Go + SQLite WAL + Docker；仅鉴权、增量同步、模板分享三类接口；
+- 服务端：单进程 **Go**（已确认）+ SQLite WAL + Docker；仅鉴权、增量同步、模板分享三类接口；
 - 注册：ID + 口令 + 管理员邀请码；ID 冲突提示更换；口令加盐哈希；鉴权走 HTTPS；
 - 换机：`ID + 口令` 登录 → 全量拉取并合并；
 - 增量：`server_seq` 游标拉取 + 单表实体粒度 LWW + 软删除墓碑；
 - 客户端：设置内开关自动同步（默认关）、训练结束 / 回前台 / 手动触发推送，失败静默不阻塞；
-- 部署：HTTPS 方案（本机 + Tunnel / 免费子域名 + 反向代理 / VPS + 证书），文档化一键启动。
+- 部署（已确认）：**DuckDNS 免费子域名 + Caddy 自动证书**，或复用现有轻量服务器；`docker compose` 一键启动并文档化。
 
 **关键技术点**
 
@@ -442,15 +456,15 @@ CREATE TABLE app_settings (
 | --- | --- | --- |
 | Node.js v24.20.0 | ✅ | 直接开发 |
 | OpenJDK 17.0.10 | ✅ | 具备本地 Gradle 构建前提 |
-| Android SDK | ❌ 未安装（`ANDROID_HOME` 未设置） | M1 前期用 **Expo Go 真机** 调试；需要 APK 时走 **EAS 云打包** 或 CI（GitHub Actions）过渡；装好 SDK 后切本地 Gradle |
-| HTTPS | 未准备 | 云备份前必须解决：域名 + 证书，或 Tunnel / 免费 HTTPS 方案 |
+| Android SDK | ✅ 已安装于 `C:\Users\x\AppData\Local\Android\Sdk`（含 `platforms/android-34`、`build-tools/34.0.0`、`36.1.0`、`cmdline-tools/latest`、`platform-tools/adb.exe`）；`ANDROID_HOME` 未设置 | M1 日常 UI 用 **Expo Go**；补设 `ANDROID_HOME` 或 `expo prebuild` 后写 `android/local.properties`，即可用 JDK 17 本地 Gradle 直出 APK + `adb install`，真机验证冷启动与后台倒计时通知；后续可补 GitHub Actions 打 tag 自动产 APK |
+| HTTPS | 方案已定，未部署 | M4 用 **DuckDNS 免费子域名 + Caddy 自动证书**（已确认），或复用现有轻量服务器 |
 
 ### 5.2 风险与缓解
 
 | 风险 | 触发点 | 缓解 |
 | --- | --- | --- |
-| 无 Android SDK 导致 M1 验收延期 | 需要真机 APK 才能测冷启动与通知 | 先用 Expo Go 完成逻辑验收，冷启动 / 通知类指标标注「待 APK 复测」 |
-| HTTPS 前置未满足，M4 无法上线 | 无域名 / 无证书 | M4 开工前先把部署方案定稿（Tunnel / 免费子域名 / VPS 三选一），并在 M3 期间试跑 |
+| Android 本地打包链路未验证 | 首次 `expo prebuild` 后 Gradle / SDK / build-tools 版本不匹配 | 补设 `ANDROID_HOME` 或写 `android/local.properties`；先用 SDK 34 + build-tools 34.0.0 打通 `assembleDebug` / `assembleRelease`，再用 `adb install` 复测冷启动与通知；Expo Go 仅作日常 UI 迭代 |
+| HTTPS 前置未满足，M4 无法上线 | 域名未解析 / 80、443 不可达 / 证书签发失败 | M4 开工前用 DuckDNS + Caddy 试跑签发与续期（已确认方案），M3 期间验证；复用现有轻量服务器时先确认端口与防火墙 |
 | 本地通知被系统限制 | Android 13+ 通知权限、厂商省电策略 | 倒计时以 `restEndTimestamp` 为唯一事实，通知失败降级为前台震动；真机逐厂商验证 |
 | 手机时钟偏差影响 LWW | 多设备改同一实体 | 游标只用 `server_seq`；`updated_at` 仅做 LWW 比较，冲突结果写日志可追溯 |
 | 数据丢失（换机 / 误删） | 单机 SQLite | M3 的 JSON 导出必须在 M4 前可用；导入前自动备份一份 |

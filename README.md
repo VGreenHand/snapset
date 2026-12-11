@@ -64,7 +64,7 @@
 
 - Node.js v24.20.0 ✅
 - OpenJDK 17.0.10 ✅
-- Android SDK ❌ 未安装（`ANDROID_HOME` 未设置）。装好前可用 Expo Go 真机调试；装好后优先本地 Gradle 打 APK。
+- Android SDK ✅ 已安装于 `C:\Users\x\AppData\Local\Android\Sdk`（含 `platforms/android-34`、`build-tools/34.0.0`、`36.1.0`、`cmdline-tools/latest`、`platform-tools/adb.exe`；`ANDROID_HOME` 尚未设置）。补设 `ANDROID_HOME`（或 `expo prebuild` 后写 `android/local.properties`），即可配合 JDK 17 用本地 Gradle 打 APK，并用 `adb` 真机调试冷启动与后台倒计时通知；日常 UI 迭代也可走 Expo Go。
 - 云备份要求 HTTPS：轻量服务器需要域名 + SSL 证书。
 
 ## 下一步

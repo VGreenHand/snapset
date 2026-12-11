@@ -4,18 +4,18 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M0 设计冻结与工程初始化（来源：流水 1）
-- 当前状态：🔶 待验收（来源：流水 1）
-- 最近刷新：流水 1（来源：流水 1）
-- 最新基线：已初始化本地 Git（`main` 分支，关联 `origin` = `https://github.com/VGreenHand/snapset.git`），完成 M0 首次提交（来源：流水 1）
-- 下一步：在 GitHub `VGreenHand` 下建同名仓库并 `git push -u origin main`，验收 M0 与 `docs/PLAN.md` 后进入 M1（来源：流水 1）
-- 阻塞项 / 去向：无（来源：流水 1）
+- 当前阶段 / 任务：M1 Expo 骨架 + 本地 SQLite + 核心记录闭环（M0 已验收）（来源：流水 2）
+- 当前状态：⬜ 未开始（来源：流水 2）
+- 最近刷新：流水 2（来源：流水 2）
+- 最新基线：M0 已验收（首提交 `bc14831`），本地 Android SDK 事实与 M1 前 5 项选型已冻结进 `docs/PLAN.md`（来源：流水 2）
+- 下一步：新会话按 `session-handover` 启动读取协议读入口节 + `docs/PLAN.md` §4.2，正式启动 M1（补设 `ANDROID_HOME` 或 `android/local.properties`、初始化 Expo + `expo-sqlite` + Zustand + `jest-expo`）（来源：流水 2）
+- 阻塞项 / 去向：无（来源：流水 2）
 
 ## 2. 里程碑任务清单
 
 | 里程碑 | 范围摘要 | 状态 | 计划原文 |
 | --- | --- | --- | --- |
-| M0 | 设计冻结与工程初始化：`.gitignore`、`AGENTS.md`、账本、`PLAN.md`、目录规范 | 🔶 待验收 | `docs/PLAN.md` §4.1 |
+| M0 | 设计冻结与工程初始化：`.gitignore`、`AGENTS.md`、账本、`PLAN.md`、目录规范 | ✅ 已验收 | `docs/PLAN.md` §4.1 |
 | M1 | Expo 骨架 + 本地 SQLite + 核心记录闭环（秒开、三种记录方式、单侧、热身组、倒计时） | ⬜ 未开始 | `docs/PLAN.md` §4.2 |
 | M2 | 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段 | ⬜ 未开始 | `docs/PLAN.md` §4.3 |
 | M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | ⬜ 未开始 | `docs/PLAN.md` §4.4 |
@@ -57,3 +57,31 @@
 3. **用户验收未获得**：M0 范围与 `docs/PLAN.md` 的 M0~M4 拆解尚待用户确认，故入口节为 `🔶 待验收`。
 4. **工程未初始化**：Expo 工程、`package.json`、SQLite 迁移脚本均不存在；M1 的冷启动、倒计时、通知等指标全部未实测。
 5. **平台行为未真机验证**：Android 13+ 通知权限、厂商后台省电策略对本地通知的影响、EAS 云打包与本地 Gradle 的取舍，均需在 M1 用真机确认。
+
+## 流水 2 — 2026-12-11 M0 验收通过、修正本地 Android SDK 事实并冻结 M1 前技术选型
+
+**类型**：验收与计划冻结（M0 → `✅ 已验收`，进入 M1 待启动）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **M0 验收通过**：用户已确认验收 M0 产出与 `docs/PLAN.md` 的 M0~M4 拆解，并同意全部推荐方案。
+- **修正本地环境事实**：经对照同机 `syncwatch` 项目与目录检查，确认本机已安装完整 Android SDK（`C:\Users\x\AppData\Local\Android\Sdk`，含 `platforms/android-34`、`build-tools/34.0.0`、`36.1.0`、`cmdline-tools/latest`），仅未设置 `ANDROID_HOME` 环境变量；补设 `ANDROID_HOME` 或在 `prebuild` 后写 `android/local.properties` 即可本地 Gradle 直出 APK + `adb install` 真机验证，无需依赖 EAS 云打包。
+- **冻结 M1 前 5 项选型**（均已写入 `docs/PLAN.md`）：
+  1. **数据层 / 状态 / 单测**：裸 `expo-sqlite` + 手写 Repository + `user_version` 顺序迁移；状态管理 **Zustand**；单测 **`jest-expo`**。
+  2. **内置动作库**：M1 按 7 大肌群 + 三种记录方式 + 单侧动作先拟定 35 个中文常见动作写入 TS 种子常量，再由用户审阅增删。
+  3. **单位与步进**：MVP 仅 `kg`；负重与助力动作步进 `±2.5kg / ±5kg`，计时动作步进 `±15s / ±30s`。
+  4. **倒计时细节**：热身组默认休息 `60s`（正式组跟周类型，默认 `120s`）；`+30s` 不设硬上限；计时动作支持手动点击开始/结束。
+  5. **M4 服务端与 HTTPS**：**Go + SQLite (WAL) + Docker**（与 `syncwatch` 服务端栈一致）；HTTPS 用 **DuckDNS 免费子域名 + Caddy 自动证书**（或复用现有轻量服务器）。
+
+### 证据指针
+
+- M0 首提交：`bc14831`
+- 本机 Android SDK 验证：`Test-Path 'C:\Users\x\AppData\Local\Android\Sdk'` → `True`（`ANDROID_HOME` 暂为空）
+- 环境修正：`README.md:67`、`docs/PLAN.md:459-467`
+- 选型冻结：`docs/PLAN.md:57-71`、`docs/PLAN.md:90-101`、`docs/PLAN.md:336-359`、`docs/PLAN.md:423-428`
+
+### 交接说明
+
+- 下一新会话按 `session-handover` 启动读取协议读 `## 1. 当前入口` + `docs/PLAN.md` §4.2，直接启动 M1，无需通读历史流水。
+- 若命令行因无代理无法直连 GitHub，可在已打开的 GitHub Desktop 中一键 Publish / Push `main` 分支完成远端同步。
