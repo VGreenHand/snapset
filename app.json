@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Workout Logger",
+    "slug": "snapset",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "snapset",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.snapset.workoutlogger",
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-notifications"
+    ]
+  }
+}

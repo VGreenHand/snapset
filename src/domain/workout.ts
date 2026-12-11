@@ -1,0 +1,177 @@
+import type { ExerciseTrackingInfo, SetType, WorkoutSet } from '../types/domain';
+
+/** 负重 / 助力步进（kg） */
+export const WEIGHT_STEP_SMALL_KG = 2.5;
+export const WEIGHT_STEP_LARGE_KG = 5;
+
+/** 计时动作步进（秒） */
+export const DURATION_STEP_SMALL_SECONDS = 15;
+export const DURATION_STEP_LARGE_SECONDS = 30;
+
+/** 热身组默认休息（秒），不触发正式组的长组间倒计时 */
+export const WARMUP_REST_SECONDS = 60;
+
+/** 正式组兜底休息（秒） */
+export const DEFAULT_REST_SECONDS = 120;
+
+/** `+30s` 的默认增量（秒），不设硬上限 */
+export const REST_EXTEND_SECONDS = 30;
+
+function roundTo(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * 负重 / 助力步进：一次点击生效 ±2.5 / ±5，减到 0 以下被拦截。
+ */
+export function stepWeight(current: number, delta: number): number {
+  return Math.max(0, roundTo(current + delta, 1));
+}
+
+/**
+ * 计时步进：一次点击生效 ±15 / ±30，减到 0 以下被拦截。
+ */
+export function stepDuration(current: number, delta: number): number {
+  return Math.max(0, Math.round(current + delta));
+}
+
+/**
+ * 一个训练组的总次数（用于总容量）。
+ * 单侧动作：填了 repsLeft / repsRight 时返回两者之和，否则按 2 × reps 计双侧；
+ * 双侧动作直接返回 reps。
+ */
+export function getSetTotalReps(
+  set: Pick<WorkoutSet, 'reps' | 'repsLeft' | 'repsRight'>,
+  isUnilateral: boolean
+): number {
+  if (!isUnilateral) {
+    return set.reps ?? 0;
+  }
+  if (set.repsLeft != null || set.repsRight != null) {
+    return (set.repsLeft ?? 0) + (set.repsRight ?? 0);
+  }
+  return 2 * (set.reps ?? 0);
+}
+
+/**
+ * 单个训练组的容量（kg）。
+ * 热身组、未完成、非负重 × 次数三种情况一律为 0。
+ */
+export function calculateSetVolume(
+  set: Pick<
+    WorkoutSet,
+    'setType' | 'isCompleted' | 'weightKg' | 'reps' | 'repsLeft' | 'repsRight'
+  >,
+  exercise: ExerciseTrackingInfo
+): number {
+  if (set.setType === 'warmup' || !set.isCompleted) {
+    return 0;
+  }
+  if (exercise.trackingType !== 'weight_reps') {
+    return 0;
+  }
+  const totalReps = getSetTotalReps(set, exercise.isUnilateral);
+  return roundTo((set.weightKg ?? 0) * totalReps, 2);
+}
+
+/** 统计输入：训练组 + 其所属动作的记录方式与单侧标记 */
+export interface SessionStatsItem {
+  set: WorkoutSet;
+  exercise: ExerciseTrackingInfo;
+}
+
+export interface SessionStats {
+  /** 正式组数（热身组不计） */
+  normalSetCount: number;
+  /** 热身组数 */
+  warmupSetCount: number;
+  /** 总容量 kg（热身组不计） */
+  totalVolumeKg: number;
+  /** 各动作最大负重（PR），键为动作 id；热身组不计 */
+  maxWeightByExercise: Record<string, number>;
+}
+
+/**
+ * 训练日志统计：热身组不计入正式组数、总容量与 PR；
+ * 只统计未软删除的训练组，未完成的训练组同样不计入。
+ */
+export function calculateSessionStats(items: readonly SessionStatsItem[]): SessionStats {
+  const stats: SessionStats = {
+    normalSetCount: 0,
+    warmupSetCount: 0,
+    totalVolumeKg: 0,
+    maxWeightByExercise: {},
+  };
+
+  for (const { set, exercise } of items) {
+    if (set.deletedAt) {
+      continue;
+    }
+    if (set.setType === 'warmup') {
+      stats.warmupSetCount += 1;
+      continue;
+    }
+    stats.normalSetCount += 1;
+    stats.totalVolumeKg += calculateSetVolume(set, exercise);
+
+    if (!set.isCompleted || exercise.trackingType !== 'weight_reps' || set.weightKg == null) {
+      continue;
+    }
+    const previous = stats.maxWeightByExercise[set.exerciseId];
+    if (previous == null || set.weightKg > previous) {
+      stats.maxWeightByExercise[set.exerciseId] = set.weightKg;
+    }
+  }
+
+  stats.totalVolumeKg = roundTo(stats.totalVolumeKg, 2);
+  return stats;
+}
+
+export interface RestDurationOptions {
+  /** 按动作覆盖的组间休息（秒） */
+  exerciseDefaultRest?: number | null;
+  /** 训练周类型的默认组间休息（秒） */
+  weekTypeDefaultRest?: number | null;
+}
+
+/**
+ * 组间休息时长（秒）：热身组固定 60s，正式组按
+ * 动作覆盖 → 训练周类型默认 → 120s 的优先级取值。
+ */
+export function getRestDurationSeconds(
+  setType: SetType,
+  options: RestDurationOptions = {}
+): number {
+  if (setType === 'warmup') {
+    return WARMUP_REST_SECONDS;
+  }
+  return options.exerciseDefaultRest ?? options.weekTypeDefaultRest ?? DEFAULT_REST_SECONDS;
+}
+
+/**
+ * 倒计时剩余秒数：只信时间戳重算，不回放累计计时。
+ * 时间戳缺失视为 0；已过期返回 0。
+ */
+export function computeRemainingRestSeconds(
+  restEndTimestampMs: number | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (restEndTimestampMs == null) {
+    return 0;
+  }
+  return Math.max(0, Math.ceil((restEndTimestampMs - nowMs) / 1000));
+}
+
+/**
+ * 延长倒计时的结束时间戳：`+30s` 不设硬上限。
+ * 若原结束时间已过去（或缺失），从 now 起算，避免负剩余时间吞掉增量。
+ */
+export function extendRestTimestamp(
+  currentEndMs: number | null | undefined,
+  addSeconds: number = REST_EXTEND_SECONDS,
+  nowMs: number = Date.now()
+): number {
+  const base = Math.max(currentEndMs ?? nowMs, nowMs);
+  return base + addSeconds * 1000;
+}
