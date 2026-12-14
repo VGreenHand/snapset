@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M1 Expo 骨架 + 本地 SQLite + 核心记录闭环（来源：流水 3）
-- 当前状态：🔶 待验收（来源：流水 3）
-- 最近刷新：流水 3（来源：流水 3）
-- 最新基线：M1 核心闭环代码、35 个内置中文动作、4 套件 / 53 条单测与 Android Metro 导出均已通过，待真机实测验收（来源：流水 3）
-- 下一步：在另一台电脑或真机上拉取 `main` 后，审阅 35 个内置动作清单并跑通 M1 真机验收（冷启动、force-stop 持久化、后台倒计时与通知/震动），确认后进入 M2（来源：流水 3）
-- 阻塞项 / 去向：无（真机实测与内置动作审阅待用户验收）（来源：流水 3）
+- 当前阶段 / 任务：M1 Expo 骨架 + 本地 SQLite + 核心记录闭环（来源：流水 4）
+- 当前状态：🔶 待验收（来源：流水 4）
+- 最近刷新：流水 4（来源：流水 4）
+- 最新基线：已完成本地 Gradle Release APK 打包与 MuMu 模拟器（Android 15）M1 实测，修复实测发现的 3 项细节问题，回归 `tsc` 与 53 条单测全绿，待用户审阅 35 个内置动作并确认 M1 验收（来源：流水 4）
+- 下一步：用户审阅 35 个内置中文动作清单、核对 M1 实测报告并决定是否将 M1 置为 `✅ 已验收` 以启动 M2（来源：流水 4）
+- 阻塞项 / 去向：无（待用户验收确认 M1 及 35 个内置动作清单）（来源：流水 4）
 
 ## 2. 里程碑任务清单
 
@@ -123,3 +123,42 @@
 1. **Android 真机实测未执行**：冷启动 ≤ 2s、SQLite 首次打开 ≤ 300ms、`adb shell am force-stop` 强杀重启 10/10 不丢、退后台 60s / 杀进程恢复误差 ≤ 2s、Android 13+ 通知与震动、飞行模式完整训练与单手 3 秒记组录屏，均需在真机验收时补测。
 2. **本地 Gradle APK 打包链路未执行**：尚未运行 `npx expo prebuild` + Gradle `assembleDebug`（跨机继续开发时按 `docs/PLAN.md` §5.1 补设 `ANDROID_HOME` 或 `android/local.properties`）。
 3. **35 个内置中文动作待用户审阅**：`src/db/seedExercises.ts` 已按选型拟定 35 个动作，待用户按个人习惯增删。
+
+## 流水 4 — 2026-12-14 本地 Gradle Release APK 打包、修复实测发现的细节问题并完成 MuMu（Android 15）M1 实测
+
+**类型**：实现与模拟器实测补充（M1 保持 `🔶 待验收`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **本地 Gradle 独立 Release APK 打包打通**：
+  - 配置 `app.json` 补充 `VIBRATE` 与 `POST_NOTIFICATIONS` 权限，在 `src/services/restTimer.ts` 允许未授权状态下后续重试权限请求，并在 `src/store/workoutStore.ts` + `app/index.tsx` 增加 `[snapset:perf] dbOpenMs` 日志与首页底栏耗时展示。
+  - 执行 `npx expo prebuild --platform android --no-install` 并写入 `android/local.properties`（指向 `C:\Users\x\AppData\Local\Android\Sdk`），通过无代理直连 + 阿里云 Maven 镜像及 `-DCMAKE_OBJECT_PATH_MAX=240` 绕过 Windows Ninja 260 字符路径限制，成功产出独立 Release APK（`android/app/build/outputs/apk/release/app-release.apk`，`33,039,377` 字节，约 `31.5 MB`，`x86_64`）。
+- **MuMu 模拟器实测捕获并修复 3 项应用层问题**：
+  1. `src/domain/workout.ts:108`：`calculateSessionStats` 原仅过滤 `deletedAt` 未过滤 `!set.isCompleted`，导致未完成组被计入顶部 `正式组` 计数；已修复并补充单测断言（`src/__tests__/workout.domain.test.ts:78-79`）。
+  2. `src/store/workoutStore.ts:450-467`：`tickRestTimer()` 倒计时归零时未清理持久化休息状态也未触发 `triggerSuccessHaptic()` 震动兜底；已修复。
+  3. `src/ui/components.tsx:340-374` & `src/ui/SetRow.tsx:56`：`NumberField` 改用 `focusedRef` 防止失焦时被尚未回写的旧 `value` 闪回覆盖；手动计时刷新间隔由 `500ms` 调整为 `1000ms` 以降低无效重渲染并兼容无障碍抓取。
+- **MuMu 模拟器（Android 15）M1 DoD 实测结果**：
+  - 模拟设备：MuMu Player 12（VM 0，`vivo V2284A`，Android `15`，SDK `35`，ABI `x86_64`）。
+  - **DoD #1（冷启动 & SQLite 打开）**：新包首次建库+35条种子冷启动 `TotalTime=692ms`、`dbOpenMs=91ms`；复测冷启动 `TotalTime=424ms`、`dbOpenMs=8ms`（此前初版包 5 次冷启动为 `290 / 292 / 368 / 401 / 441 ms`，中位数 `368ms ≤ 2000ms`；首次开库 `91ms / 281ms ≤ 300ms`）。
+  - **DoD #2（内置 35 个中文动作）**：动作库页正常渲染 `内置 35 个 · 自定义 0 个` 与 7 大肌群筛选栏。
+  - **DoD #3 & #7（单手步进与下限拦截）**：`0 kg` 点 `−5` 拦截保持 `0 kg`，`+5` / `+2.5` 一次点击变为 `7.5 kg`；计时动作 `0s` 点 `−15s` 拦截，`+30s` / `+15s` 变为 `00:45`，手动「开始计时」3s 后「结束计时」写回 `00:03`。
+  - **DoD #4 & #5（三种记录方式 + 单侧双侧容量 + 强杀 10/10 恢复）**：覆盖 `weight_reps`（双侧「杠铃卧推」+ 单侧「单臂哑铃划船」`10kg × 左8/右8 × 2` 总容量 `+320 kg`）、`duration`（「平板支撑」2 组）、`assist_reps`（「助力引体向上」`10kg × 6 × 3` 组）共 10 组已完成（1 热身 + 9 正式组 = `9 组 / 340 kg`）；`am force-stop` 强杀后重启进入「继续训练」，10/10 组完整恢复（`9 组 / 340 kg`）。
+  - **DoD #6（热身组 `W` 隔离 & 权限拒绝降级）**：切为 `W` 后完成 `7.5kg × 10`，首次弹出系统通知权限框点「不允许」后未阻塞记组，顶部保持 `正式组 0 组`、`总容量 0 kg`，底部倒计时按热身组 `60s`（`00:57` 实拍）启动。
+  - **DoD #8（`restEndTimestamp` 恢复 & 本地通知）**：授予 `POST_NOTIFICATIONS` 后，`dumpsys notification` 确认渠道 `rest-timer` 已建且 `numEnqueuedByApp=1, numPostedByApp=1`；退后台 60s（实测 `62.5s`）UI 倒计时从 `01:48` 降至 `00:45`（误差 `≤ 1s`）；`am force-stop` 杀进程等待 10s 重开（总耗时 `16.5s`）后恢复为 `00:29`（误差 `≤ 1s`）。
+
+### 证据指针
+
+- 本次修复与配置提交：`3b144c6`
+- 源码微调与修复：`app.json:9-16`、`app/index.tsx:36,168`、`src/services/restTimer.ts:62-84`、`src/domain/workout.ts:108`、`src/store/workoutStore.ts:204-207,450-467`、`src/ui/SetRow.tsx:56`、`src/ui/components.tsx:340-374`、`src/__tests__/workout.domain.test.ts:78-79`
+- 回归校验（所有修改完成后执行）：
+  - `npm run typecheck` → 退出码 `0`
+  - `npm test` → 4 suites / 53 tests 全通过（退出码 `0`）
+  - 术语扫描：`app/` 与 `src/` 无 `GLOSSARY.md` `_Avoid_` 禁用词
+- APK 产物（本地构建，不入库）：`android/app/build/outputs/apk/release/app-release.apk`（`33,039,377` 字节）
+
+### 未验证 / 待办项
+
+1. **DoD #9（断网第 5 动作收尾）及 `+30s` 按钮模拟器实测未完成**：执行 `adb shell svc wifi disable` 切断 MuMu 虚拟网卡时导致 `adbd` 离线（`127.0.0.1:16384 offline`），未能继续操作第 5 个动作「杠铃深蹲」及「完成训练」收尾（此前 4 动作 10 组全程在无网络请求、无服务端下本地完成；`+30s` 逻辑已有单测覆盖）。
+2. **真机物理手感与厂商后台限制未在实体手机复核**：本次按用户指示由 MuMu Android 15 模拟器替代真机测试；物理马达震感、国内各厂商 ROM 省电策略及单手 3 秒记组真机录屏待实体手机按需复核。
+3. **35 个内置中文动作待用户审阅**：见 `src/db/seedExercises.ts`，待用户确认增删并验收 M1。
