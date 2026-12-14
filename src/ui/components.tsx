@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -338,13 +338,14 @@ export function NumberField({
   style?: StyleProp<ViewStyle>;
 }) {
   const [focused, setFocused] = useState(false);
+  const focusedRef = useRef(false);
   const [draft, setDraft] = useState(value == null ? '' : String(value));
 
   useEffect(() => {
-    if (!focused) {
+    if (!focusedRef.current) {
       setDraft(value == null ? '' : String(value));
     }
-  }, [focused, value]);
+  }, [value]);
 
   return (
     <View style={[styles.numberField, focused && styles.numberFieldFocused, style]}>
@@ -360,10 +361,21 @@ export function NumberField({
           const parsed = Number(cleaned);
           onValueChange(Number.isFinite(parsed) ? parsed : null);
         }}
-        onFocus={() => setFocused(true)}
+        onFocus={() => {
+          focusedRef.current = true;
+          setFocused(true);
+        }}
         onBlur={() => {
+          focusedRef.current = false;
           setFocused(false);
-          setDraft(value == null ? '' : String(value));
+          setDraft((prev) => {
+            const t = prev.trim();
+            if (t === '') {
+              return '';
+            }
+            const n = Number(t);
+            return Number.isFinite(n) ? String(n) : '';
+          });
         }}
         keyboardType="decimal-pad"
         inputMode="decimal"

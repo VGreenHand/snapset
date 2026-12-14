@@ -105,7 +105,7 @@ export function calculateSessionStats(items: readonly SessionStatsItem[]): Sessi
   };
 
   for (const { set, exercise } of items) {
-    if (set.deletedAt) {
+    if (set.deletedAt || !set.isCompleted) {
       continue;
     }
     if (set.setType === 'warmup') {

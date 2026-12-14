@@ -202,7 +202,9 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
         try {
           // dbOpenMs 只量「打开 + 迁移 + 首次种子」这段，用于冷启动指标
           await getDatabase();
-          set({ dbOpenMs: Date.now() - startedAt });
+          const openMs = Date.now() - startedAt;
+          console.info('[snapset:perf] dbOpenMs=' + openMs);
+          set({ dbOpenMs: openMs });
 
           const [exercises, recentSessions, activeSession] = await Promise.all([
             listExercises(),
@@ -446,9 +448,17 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   },
 
   tickRestTimer: () => {
-    const remainingRestSeconds = computeRemainingRestSeconds(
-      get().restEndTimestampMs
-    );
+    const currentEndMs = get().restEndTimestampMs;
+    if (currentEndMs == null) {
+      return;
+    }
+    const remainingRestSeconds = computeRemainingRestSeconds(currentEndMs);
+    if (remainingRestSeconds === 0) {
+      set({ restEndTimestampMs: null, remainingRestSeconds: 0 });
+      void clearRestTimerState();
+      void triggerSuccessHaptic();
+      return;
+    }
     if (remainingRestSeconds !== get().remainingRestSeconds) {
       set({ remainingRestSeconds });
     }

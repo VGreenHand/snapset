@@ -75,6 +75,8 @@ describe('记录方式 weight_reps（负重 × 次数）', () => {
     expect(calculateSetVolume(set, makeExercise('weight_reps'))).toBe(0);
 
     const stats = calculateSessionStats([item(set)]);
+    expect(stats.normalSetCount).toBe(0);
+    expect(stats.warmupSetCount).toBe(0);
     expect(stats.totalVolumeKg).toBe(0);
     expect(stats.maxWeightByExercise).toEqual({});
   });

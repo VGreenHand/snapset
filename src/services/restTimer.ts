@@ -59,7 +59,7 @@ function isPermissionGranted(
   );
 }
 
-/** 权限只询问一次；结果缓存，失败按未授权处理 */
+/** 权限只永久缓存已授权结果；未授权时允许后续（如用户在系统设置授权后）重试 */
 async function ensurePermission(): Promise<boolean> {
   if (!permissionPromise) {
     permissionPromise = (async () => {
@@ -72,7 +72,14 @@ async function ensurePermission(): Promise<boolean> {
       }
       const requested = await Notifications.requestPermissionsAsync();
       return isPermissionGranted(requested);
-    })().catch(() => false);
+    })()
+      .catch(() => false)
+      .then((granted) => {
+        if (!granted) {
+          permissionPromise = null;
+        }
+        return granted;
+      });
   }
   return permissionPromise;
 }

@@ -33,6 +33,7 @@ export default function IndexScreen() {
   const router = useRouter();
 
   const initialized = useWorkoutStore((state) => state.initialized);
+  const dbOpenMs = useWorkoutStore((state) => state.dbOpenMs);
   const activeSession = useWorkoutStore((state) => state.activeSession);
   const recentSessions = useWorkoutStore((state) => state.recentSessions);
   const bootstrap = useWorkoutStore((state) => state.bootstrap);
@@ -165,7 +166,7 @@ export default function IndexScreen() {
         </View>
 
         <Text style={styles.footerNote}>
-          断网、未登录也能完整记组；数据只保存在本机。
+          断网、未登录也能完整记组；数据只保存在本机{dbOpenMs != null ? `（本地库 ${dbOpenMs}ms）` : ''}。
         </Text>
       </ScrollView>
     </Screen>

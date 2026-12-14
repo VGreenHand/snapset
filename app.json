@@ -8,7 +8,11 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.snapset.workoutlogger",
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "VIBRATE",
+        "POST_NOTIFICATIONS"
+      ]
     },
     "plugins": [
       "expo-router",

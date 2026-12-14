@@ -53,7 +53,7 @@ export function SetRow({
     if (timerStartedAt == null) {
       return;
     }
-    const interval = setInterval(() => setTimerNow(Date.now()), 500);
+    const interval = setInterval(() => setTimerNow(Date.now()), 1000);
     return () => clearInterval(interval);
   }, [timerStartedAt]);
 
