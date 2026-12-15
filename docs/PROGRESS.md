@@ -4,20 +4,20 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M1 Expo 骨架 + 本地 SQLite + 核心记录闭环（来源：流水 4）
-- 当前状态：🔶 待验收（来源：流水 4）
-- 最近刷新：流水 4（来源：流水 4）
-- 最新基线：已完成本地 Gradle Release APK 打包与 MuMu 模拟器（Android 15）M1 实测，修复实测发现的 3 项细节问题，回归 `tsc` 与 53 条单测全绿，待用户审阅 35 个内置动作并确认 M1 验收（来源：流水 4）
-- 下一步：用户审阅 35 个内置中文动作清单、核对 M1 实测报告并决定是否将 M1 置为 `✅ 已验收` 以启动 M2（来源：流水 4）
-- 阻塞项 / 去向：无（待用户验收确认 M1 及 35 个内置动作清单）（来源：流水 4）
+- 当前阶段 / 任务：M2 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段（来源：流水 6）
+- 当前状态：🔶 待验收（来源：流水 6）
+- 最近刷新：流水 6（来源：流水 6）
+- 最新基线：M2 完整闭环（Schema v2、`planRepo`/`cycleRepo`/`inheritanceRepo`、Store、训练计划与周期配置页、首页快捷开练与新周确认、训练页上次执行/渐进提示/当次目标微调）已实现，7 套件 / 95 条单测（含 1 万组 SQLite 压测 `0~4ms`）与 Android Metro 导出全通过，待验收（来源：流水 6）
+- 下一步：用户审阅 M2 实现与验收报告（按需在模拟器/真机手工体验正交计划开练与重量继承），确认后将 M2 置为 `✅ 已验收` 并进入 M3（来源：流水 6）
+- 阻塞项 / 去向：无（待用户验收 M2）（来源：流水 6）
 
 ## 2. 里程碑任务清单
 
 | 里程碑 | 范围摘要 | 状态 | 计划原文 |
 | --- | --- | --- | --- |
 | M0 | 设计冻结与工程初始化：`.gitignore`、`AGENTS.md`、账本、`PLAN.md`、目录规范 | ✅ 已验收 | `docs/PLAN.md` §4.1 |
-| M1 | Expo 骨架 + 本地 SQLite + 核心记录闭环（秒开、三种记录方式、单侧、热身组、倒计时） | 🔶 待验收 | `docs/PLAN.md` §4.2 |
-| M2 | 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段 | ⬜ 未开始 | `docs/PLAN.md` §4.3 |
+| M1 | Expo 骨架 + 本地 SQLite + 核心记录闭环（秒开、三种记录方式、单侧、热身组、倒计时） | ✅ 已验收 | `docs/PLAN.md` §4.2 |
+| M2 | 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段 | 🔶 待验收 | `docs/PLAN.md` §4.3 |
 | M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | ⬜ 未开始 | `docs/PLAN.md` §4.4 |
 | M4 | 轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署 | ⬜ 未开始 | `docs/PLAN.md` §4.5 |
 
@@ -162,3 +162,57 @@
 1. **DoD #9（断网第 5 动作收尾）及 `+30s` 按钮模拟器实测未完成**：执行 `adb shell svc wifi disable` 切断 MuMu 虚拟网卡时导致 `adbd` 离线（`127.0.0.1:16384 offline`），未能继续操作第 5 个动作「杠铃深蹲」及「完成训练」收尾（此前 4 动作 10 组全程在无网络请求、无服务端下本地完成；`+30s` 逻辑已有单测覆盖）。
 2. **真机物理手感与厂商后台限制未在实体手机复核**：本次按用户指示由 MuMu Android 15 模拟器替代真机测试；物理马达震感、国内各厂商 ROM 省电策略及单手 3 秒记组真机录屏待实体手机按需复核。
 3. **35 个内置中文动作待用户审阅**：见 `src/db/seedExercises.ts`，待用户确认增删并验收 M1。
+
+## 流水 5 — 2026-12-15 M1 验收通过、清理文档过时描述并启动 M2
+
+**类型**：验收与里程碑切换（M1 → `✅ 已验收`，M2 → `🚧 实现中`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **M1 验收通过**：用户确认按计划推进，M1（含 35 个内置中文动作与 MuMu Android 15 实测结果）置为 `✅ 已验收`。
+- **清理文档过时描述**：更新 `README.md:5-7` 去除「尚无代码」并补充本地运行/测试命令；更新 `AGENTS.md:4` 去除过时的 M0 状态复述，保持 `docs/PROGRESS.md` 为唯一进度状态副本。
+- **启动 M2**：按 `docs/PLAN.md` §4.3 与 ADR 0001 进入 M2（训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段）开发。
+
+### 证据指针
+
+- 文档修正：`README.md:5-7`、`AGENTS.md:4`
+- M1 基线提交：`cdea98b`、`3b144c6`、`c4d129c`
+
+## 流水 6 — 2026-12-15 完成 M2 训练计划 × 训练周类型正交矩阵、同次数重量继承与渐进提示
+
+**类型**：实现方收尾（M2 → `🔶 待验收`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **Schema v2 迁移与领域纯函数**：
+  - `src/db/schema.ts:260-266` & `src/db/migrations.ts:22-26`：新增 v2 迁移（`plans.is_archived` 列、继承查询复合索引 `ix_sets_inheritance`、`ix_sessions_week_type`，以及 `INSERT OR IGNORE INTO app_settings (key, value) VALUES ('cycle_mode_enabled', '0')` 确保周期模式默认关闭）；`plans` / `plan_exercises` / `plan_exercise_targets` 仍严禁含任何重量列（ADR 0001）。
+  - `src/domain/plan.ts`：实现 ISO 自然周键 `getIsoWeekKey`、`resolveEffectiveWeekState`（关闭周期模式统一走 `plain`；开启后新自然周沿用提醒或按周期顺序自动推进 + 允许手动覆盖）、`isSessionCompletedAsPlanned`（`COUNT(normal) === target_sets` 且每组达标，单侧看每侧次数，热身组排除）、`evaluateProgressionHint`（增肌期「可尝试加重」、减脂期「保持住了」/「掉重量」、未设置「上次全部完成」，偏离计划一律不提示）、`formatLastPerformance`（如「上次：3×3 @ 90kg」）。
+- **Repository 层与事务快照生成**：
+  - `src/db/repositories/planRepo.ts`：训练计划 CRUD、归档/恢复、共享动作清单增删与排序（改一次全周类型同步）、正交目标预设读写（无重量列）。
+  - `src/db/repositories/cycleRepo.ts` & `src/db/repositories/settingsRepo.ts`：训练周类型、周期模式设置、训练阶段三态持久化。
+  - `src/db/repositories/inheritanceRepo.ts`：单条索引 SQL 按 `(exercise_id, week_type_id, target_reps)` 取最近已完成正式组重量（排除热身组与偏离次数的记录）；无记录留空并查其他周类型最近记录作为灰字提示；汇总上次实际执行情况与近两次会话重量供渐进提示使用。
+  - `src/db/repositories/sessionRepo.ts`：实现 `startSessionFromPlan`（单事务生成当日 `session_exercises` 快照与预填 `workout_sets`）与 `updateSessionExerciseTargets`（仅改当天快照，不反向污染原模板）。
+- **Zustand Store 与 Expo Router UI 闭环**：
+  - `src/store/workoutStore.ts`：接入训练计划、周期模式、训练周类型、训练阶段与动作继承上下文；正式组休息时长按「当次目标覆盖 → 动作默认 → 训练周类型默认 → 120s」三级优先级取值（热身组仍恒为 60s）。
+  - `app/plans/index.tsx` & `app/plans/[id].tsx`：训练计划列表/归档、周期模式开关、本周周类型与周期顺序预设、训练阶段三态切换、正交矩阵目标编辑（界面零重量字段）。
+  - `app/index.tsx`、`app/workout/[id].tsx`、`src/ui/ExerciseCard.tsx`：首页顶部「训练计划」入口、周期/阶段状态条、新周确认条、训练计划一键开练；训练页展示上次实际执行灰字、三态渐进提示、其他周类型灰字参考与当次目标内联微调。
+
+### 证据指针
+
+- M2 实现与文档清理提交：`78ad4da`
+- 数据层与领域：`src/types/domain.ts`、`src/db/schema.ts:260-266`、`src/db/migrations.ts:22-26`、`src/domain/plan.ts`、`src/db/repositories/{planRepo,cycleRepo,inheritanceRepo,sessionRepo,settingsRepo}.ts`
+- 状态与 UI：`src/store/workoutStore.ts`、`app/_layout.tsx`、`app/index.tsx`、`app/plans/index.tsx`、`app/plans/[id].tsx`、`app/workout/[id].tsx`、`src/ui/ExerciseCard.tsx`
+- 自动化测试（`npm test` → 退出码 `0`，**7 suites / 95 tests 全通过**，基于 Node v24 `node:sqlite` 真实内存 SQLite）：
+  - `src/__tests__/migrations.test.ts`（DoD #1：`cycle_mode_enabled='0'`、v2 迁移与模板无重量列）
+  - `src/__tests__/m2.plan-matrix.test.ts`（DoD #1 周期模式与新周推进、DoD #2 同一计划 × 3 周类型生成 3 套组次、DoD #3 当天改目标不污染模板）
+  - `src/__tests__/m2.inheritance-progression.test.ts`（DoD #4 同次数继承/排热身组/其他周类型灰字提示、DoD #5 偏离计划不提示、DoD #6 训练阶段三态与减脂掉重量）
+  - `src/__tests__/m2.perf.test.ts`（DoD #7 10,000 组真实 SQLite 压测：`queryInheritedWeight` **`0.000 ms`**、`getExerciseSessionContext` **`3.000 ms`**（≤ 50ms）；`startSessionFromPlan` 6 动作 24 组 **`4.000 ms`**（≤ 100ms））
+- 类型检查：`npm run typecheck`（`tsc --noEmit`）→ 退出码 `0`
+- Android Metro 打包：`npx expo export --platform android` → 退出码 `0`（1261 modules，`3MB` `.hbc` bundle）
+- 术语扫描：`app/` 与 `src/` 无 `GLOSSARY.md` `_Avoid_` 禁用词
+
+### 未验证 / 待办项
+
+1. **M2 模拟器 / 真机手工交互走查未执行**：本条通过真实 `node:sqlite` 内存库集成测试、1 万组基准测试与 Android Metro 导出完成验证，尚未在 MuMu 模拟器或实体 Android 真机重编 APK 进行手工点按验收。
