@@ -115,13 +115,22 @@ export interface CycleSettings {
 }
 
 /** 渐进提示文案（受训练阶段影响，ADR 0001:17） */
-export type ProgressionHintText = '可尝试加重' | '保持住了' | '掉重量' | '上次全部完成';
+export type ProgressionHintText =
+  | '可尝试加重'
+  | '可尝试减助力'
+  | '可尝试延长时间'
+  | '保持住了'
+  | '掉重量'
+  | '助力增加'
+  | '上次全部完成';
 
 /** 开练时单个动作的重量继承上下文：同 (动作, 训练周类型) + 同目标次数 */
 export interface ExerciseInheritanceContext {
   exerciseId: string;
   weekTypeId: string;
   targetReps: number | null;
+  /** 动作的记录方式：渐进提示按记录方式区分文案（助力 / 计时 / 负重） */
+  trackingType: TrackingType;
   /** 同目标次数历史正式组的最近重量；无记录为 null */
   inheritedWeightKg: number | null;
   /** 助力 × 次数动作的继承助力重量；无记录为 null */

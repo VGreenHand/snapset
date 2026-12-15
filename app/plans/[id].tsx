@@ -50,6 +50,7 @@ export default function PlanDetailScreen() {
   const exercises = useWorkoutStore((state) => state.exercises);
   const cycleSettings = useWorkoutStore((state) => state.cycleSettings);
   const effectiveWeekTypeId = useWorkoutStore((state) => state.effectiveWeekTypeId);
+  const activeSession = useWorkoutStore((state) => state.activeSession);
 
   const bootstrap = useWorkoutStore((state) => state.bootstrap);
   const loadPlanDetail = useWorkoutStore((state) => state.loadPlanDetail);
@@ -317,6 +318,17 @@ export default function PlanDetailScreen() {
 
   const handleStartWorkout = async () => {
     if (!planId || starting) {
+      return;
+    }
+    if (activeSession) {
+      // 已有进行中的训练日志：不新建第二份，提示后可跳转到当前训练
+      Alert.alert('已有进行中的训练日志', '同一时间只能有一份进行中的训练日志。', [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '继续训练',
+          onPress: () => router.push(`/workout/${activeSession.id}`),
+        },
+      ]);
       return;
     }
     setStarting(true);

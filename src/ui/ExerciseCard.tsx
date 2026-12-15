@@ -96,6 +96,7 @@ export function ExerciseCard({
   const progressionHint = evaluateProgressionHint({
     completedAsPlanned: inheritanceContext?.completedAsPlanned ?? false,
     phaseKind: activePhaseKind ?? null,
+    trackingType: exercise.trackingType,
     lastWorkingWeightKg: inheritanceContext?.lastWorkingWeightKg,
     previousSessionWeightKg: inheritanceContext?.previousSessionWeightKg,
     currentWorkingWeightKg,

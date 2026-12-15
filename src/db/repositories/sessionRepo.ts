@@ -295,7 +295,9 @@ export interface SessionExerciseTargetPatch {
  * 训练中临时调整某个动作的目标组次 / 次数 / 休息时长：只写当日快照
  * `session_exercises` 与该项下未完成正式组的 `target_reps`，绝不修改
  * `plans` / `plan_exercise_targets`（ADR 0001:15）。
- * 若目标组数增大超过当前正式组行数，自动补齐空白未完成正式组（沿用已继承的重量 / 助力）。
+ * - 若目标组数增大超过当前正式组行数，自动补齐空白未完成正式组（沿用已继承的重量 / 助力）；
+ * - 若目标组数改小且当前未删除正式组数 `normalCount > targetSets`，按 `set_index DESC`
+ *   软删除最多 `normalCount - targetSets` 条未完成正式组；已完成组与热身组绝不删除。
  */
 export async function updateSessionExerciseTargets(
   sessionExerciseId: string,
@@ -342,7 +344,28 @@ export async function updateSessionExerciseTargets(
         [sessionExerciseId]
       );
       let normalCount = normalCountRow?.count ?? 0;
-      if (normalCount < targetSets) {
+      if (normalCount > targetSets) {
+        // 改小目标组数：只裁剪未完成的正式组（按 set_index 从大到小取末尾多余的），
+        // 已完成组与热身组保留不动；最多删 normalCount - targetSets 条。
+        const excessRows = await database.getAllAsync<{ id: string }>(
+          `SELECT id FROM workout_sets
+           WHERE session_exercise_id = ?
+             AND set_type = 'normal'
+             AND is_completed = 0
+             AND deleted_at IS NULL
+           ORDER BY set_index DESC
+           LIMIT ?`,
+          [sessionExerciseId, normalCount - targetSets]
+        );
+        for (const row of excessRows) {
+          await database.runAsync(
+            `UPDATE workout_sets
+             SET deleted_at = ?, updated_at = ?
+             WHERE id = ? AND deleted_at IS NULL`,
+            [timestamp, timestamp, row.id]
+          );
+        }
+      } else if (normalCount < targetSets) {
         const exercise = await getExerciseById(row.exercise_id, database);
         const isUnilateral = exercise?.isUnilateral ?? false;
         const trackingType = exercise?.trackingType ?? 'weight_reps';
@@ -567,8 +590,10 @@ export async function startSessionFromPlan(
         item.targetsByWeekType[weekType.id] ?? item.targetsByWeekType[WEEK_TYPE_IDS.plain];
       const targetSets = target?.targetSets ?? null;
       const targetReps = target?.targetReps ?? null;
-      const restSeconds =
-        target?.restSeconds ?? item.exercise.defaultRestSeconds ?? weekType.defaultRestSeconds;
+      // 只写训练计划目标里的覆盖值；未设置时留 null，由 workoutStore 按
+      // 「当次目标覆盖 → 动作默认 → 训练周类型默认 → 120s」四级优先级回退，
+      // 不把 weekType.defaultRestSeconds 提前烤死进当日快照。
+      const restSeconds = target?.restSeconds ?? null;
 
       const sessionExercise: SessionExercise = {
         id: newId(),

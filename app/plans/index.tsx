@@ -266,7 +266,7 @@ export default function PlansIndexScreen() {
     <Screen>
       <TopBar
         title="训练计划"
-        subtitle="模板不存重量 · 开练时按同次数历史带出"
+        subtitle="训练计划不存重量 · 开练时按同次数历史带出"
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
         right={
           <Pressable

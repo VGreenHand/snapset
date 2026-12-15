@@ -10,6 +10,7 @@ import {
   upsertPlanExerciseTarget,
 } from '../db/repositories/planRepo';
 import { listSetsBySession } from '../db/repositories/setRepo';
+import { getExerciseById } from '../db/repositories/exerciseRepo';
 import {
   finishSession,
   listSessionExercises,
@@ -22,6 +23,7 @@ import {
   getIsoWeekKey,
   type EffectiveWeekState,
 } from '../domain/plan';
+import { getRestDurationSeconds } from '../domain/workout';
 import type { WorkoutSet } from '../types/domain';
 import {
   SEED_EXERCISE_IDS,
@@ -226,6 +228,7 @@ describe('M2 DoD #2：同一训练计划在 3 个训练周类型下生成 3 套�
     for (const sessionExercise of sessionExercises) {
       expect(sessionExercise.targetSets).toBe(sets);
       expect(sessionExercise.targetReps).toBe(reps);
+      // 目标覆盖值存在时照抄进当日快照（未覆盖时写 null 由 workoutStore 四级回退，见专门用例）
       expect(sessionExercise.restSeconds).toBe(rest);
     }
 
@@ -517,6 +520,315 @@ describe('M2 DoD #3：开练后临时改目标组次 + 加动作并完成，模�
     const squat = sessionExercises.find((item) => item.exerciseId === SEED_EXERCISE_IDS.barbellSquat)!;
     expect(squat.targetSets).toBe(5);
     expect(squat.targetReps).toBe(5);
+  });
+
+  it('改小 targetSets 只裁剪多余的未完成正式组（按 set_index DESC 软删除），保留已完成组与热身组', async () => {
+    // 力量周 5×5：生成 5 条未完成正式组
+    const started = await startSessionFromPlan({ planId, weekTypeId: WEEK_TYPE_IDS.strength }, db);
+    const sessionId = started.session.id;
+    const bench = (await listSessionExercises(sessionId, db)).find(
+      (item) => item.exerciseId === SEED_EXERCISE_IDS.benchPress
+    )!;
+    expect(bench.targetSets).toBe(5);
+
+    // 准备现场：第 1 组已完成（set_index 1）；第 2 组标记为热身组（训练组类型热身）；其余未完成
+    const beforeSets = (await listSetsBySession(sessionId, db))
+      .filter((set) => set.sessionExerciseId === bench.id)
+      .sort((a, b) => a.setIndex - b.setIndex);
+    expect(beforeSets.map((set) => set.setIndex)).toEqual([1, 2, 3, 4, 5]);
+    await db.runAsync(
+      `UPDATE workout_sets SET is_completed = 1, completed_at = ?, updated_at = ? WHERE id = ?`,
+      ['2026-06-10T10:05:00.000Z', '2026-06-10T10:05:00.000Z', beforeSets[0].id]
+    );
+    await db.runAsync(
+      `UPDATE workout_sets SET set_type = 'warmup', updated_at = ? WHERE id = ?`,
+      ['2026-06-10T10:06:00.000Z', beforeSets[1].id]
+    );
+
+    // 当前未删正式组：set_index 1（已完成）、3、4、5（未完成）→ normalCount = 4
+    const updated = await updateSessionExerciseTargets(bench.id, { targetSets: 2 }, db);
+    expect(updated?.targetSets).toBe(2);
+
+    const afterRows = await db.getAllAsync<{
+      id: string;
+      set_index: number;
+      set_type: string;
+      is_completed: number;
+      deleted_at: string | null;
+      updated_at: string;
+    }>(
+      `SELECT id, set_index, set_type, is_completed, deleted_at, updated_at
+       FROM workout_sets WHERE session_exercise_id = ? ORDER BY set_index ASC`,
+      [bench.id]
+    );
+    const byIndex = new Map(afterRows.map((row) => [row.set_index, row]));
+    // 只删了 2 条（normalCount - targetSets = 4 - 2），且是从 set_index 最大的开始删：5、4
+    const softDeleted = afterRows.filter((row) => row.deleted_at != null);
+    expect(softDeleted.map((row) => row.set_index)).toEqual([4, 5]);
+    for (const row of softDeleted) {
+      expect(row.updated_at).toBe(row.deleted_at);
+      expect(row.set_type).toBe('normal');
+      expect(row.is_completed).toBe(0);
+    }
+    // 已完成正式组（set_index 1）与热身组（set_index 2）绝不被删除
+    expect(byIndex.get(1)?.deleted_at).toBeNull();
+    expect(byIndex.get(1)?.is_completed).toBe(1);
+    expect(byIndex.get(2)?.deleted_at).toBeNull();
+    expect(byIndex.get(2)?.set_type).toBe('warmup');
+    // 剩余未删正式组：set_index 1 与 3 → 正好 2 条 = 新目标组数
+    const remainingNormal = afterRows.filter(
+      (row) => row.set_type === 'normal' && row.deleted_at == null
+    );
+    expect(remainingNormal.map((row) => row.set_index)).toEqual([1, 3]);
+    expect(remainingNormal).toHaveLength(2);
+
+    // 已完成组多于新目标组数时（如目标 1 组但 2 组都已完成）：绝不删除已完成组，只裁剪未完成组
+    await db.runAsync(
+      `UPDATE workout_sets SET is_completed = 1, completed_at = ?, updated_at = ? WHERE id = ?`,
+      ['2026-06-10T10:07:00.000Z', '2026-06-10T10:07:00.000Z', byIndex.get(3)!.id]
+    );
+    // 此时未删正式组 = 2 条且都已完成 → 再改小到 1 组：没有未完成正式组可裁，2 条都保留
+    await updateSessionExerciseTargets(bench.id, { targetSets: 1 }, db);
+    const remainingNormalRows = await db.getAllAsync<{
+      set_index: number;
+      is_completed: number;
+    }>(
+      `SELECT set_index, is_completed FROM workout_sets
+       WHERE session_exercise_id = ? AND set_type = 'normal' AND deleted_at IS NULL
+       ORDER BY set_index ASC`,
+      [bench.id]
+    );
+    expect(remainingNormalRows.map((row) => row.set_index)).toEqual([1, 3]);
+    expect(remainingNormalRows.every((row) => row.is_completed === 1)).toBe(true);
+    // 模板表不受影响
+    const planAfter = await getPlanWithDetails(planId, db);
+    const benchTarget = planAfter?.items.find(
+      (item) => item.exercise.id === SEED_EXERCISE_IDS.benchPress
+    )?.targetsByWeekType[WEEK_TYPE_IDS.strength];
+    expect(benchTarget?.targetSets).toBe(5);
+    expect(benchTarget?.targetReps).toBe(5);
+  });
+});
+
+describe('M2 回归：正式组休息时长四级优先级（目标覆盖 → 动作默认 → 训练周类型默认 → 120s）', () => {
+  let db: SeededTestDb;
+  let planId: string;
+
+  beforeEach(async () => {
+    db = await createSeededTestDb();
+    const plan = await createPlan({ name: '休息优先级计划', note: null }, db);
+    planId = plan.id;
+    await addPlanExercise({ planId, exerciseId: SEED_EXERCISE_IDS.benchPress }, db);
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('startSessionFromPlan 仅在目标覆盖时写 rest_seconds，不把周类型默认值烤死进快照', async () => {
+    const plan = await getPlanWithDetails(planId, db);
+    const benchItem = plan?.items.find(
+      (item) => item.exercise.id === SEED_EXERCISE_IDS.benchPress
+    )!;
+
+    // 1) 目标覆盖存在：写覆盖值
+    await upsertPlanExerciseTarget(
+      {
+        planExerciseId: benchItem.planExercise.id,
+        weekTypeId: WEEK_TYPE_IDS.strength,
+        targetSets: 5,
+        targetReps: 5,
+        restSeconds: 150,
+      },
+      db
+    );
+    const withOverride = await startSessionFromPlan({ planId, weekTypeId: WEEK_TYPE_IDS.strength }, db);
+    const overridden = (await listSessionExercises(withOverride.session.id, db)).find(
+      (item) => item.exerciseId === SEED_EXERCISE_IDS.benchPress
+    )!;
+    expect(overridden.restSeconds).toBe(150);
+
+    // 2) 目标覆盖为空：快照写 null，而非周类型默认 180
+    await upsertPlanExerciseTarget(
+      {
+        planExerciseId: benchItem.planExercise.id,
+        weekTypeId: WEEK_TYPE_IDS.strength,
+        targetSets: 5,
+        targetReps: 5,
+        restSeconds: null,
+      },
+      db
+    );
+    const noOverride = await startSessionFromPlan({ planId, weekTypeId: WEEK_TYPE_IDS.strength }, db);
+    const snapshotRow = await db.getFirstAsync<{ rest_seconds: number | null }>(
+      `SELECT rest_seconds FROM session_exercises
+       WHERE session_id = ? AND exercise_id = ? AND deleted_at IS NULL`,
+      [noOverride.session.id, SEED_EXERCISE_IDS.benchPress]
+    );
+    expect(snapshotRow?.rest_seconds).toBeNull();
+    const snapshotExercise = (await listSessionExercises(noOverride.session.id, db)).find(
+      (item) => item.exerciseId === SEED_EXERCISE_IDS.benchPress
+    )!;
+    expect(snapshotExercise.restSeconds).toBeNull();
+
+    // 3) 按 workoutStore.completeSet 的同一取值公式四级回退
+    const exercise = await getExerciseById(SEED_EXERCISE_IDS.benchPress, db);
+    const weekType = await db.getFirstAsync<{ default_rest_seconds: number }>(
+      'SELECT default_rest_seconds FROM week_types WHERE id = ?',
+      [WEEK_TYPE_IDS.strength]
+    );
+    expect(exercise?.defaultRestSeconds).toBeNull(); // 内置动作默认无单独覆盖
+    expect(weekType?.default_rest_seconds).toBe(180);
+    const resolveRest = (opts: {
+      sessionRest: number | null;
+      exerciseRest: number | null;
+      weekTypeRest: number | null;
+      setType?: 'normal' | 'warmup';
+    }) =>
+      getRestDurationSeconds(opts.setType ?? 'normal', {
+        exerciseDefaultRest: opts.sessionRest ?? opts.exerciseRest ?? null,
+        weekTypeDefaultRest: opts.weekTypeRest,
+      });
+
+    // ① 当次目标覆盖为空：快照为 null，动作默认也为空 → 回退到训练周类型默认 180（而非被烤死的其它值）
+    expect(
+      resolveRest({
+        sessionRest: snapshotExercise.restSeconds,
+        exerciseRest: exercise?.defaultRestSeconds ?? null,
+        weekTypeRest: weekType?.default_rest_seconds ?? null,
+      })
+    ).toBe(180);
+    // ② 当次目标为空 → 动作默认（先把动作默认休息写成 45）
+    await db.runAsync(
+      'UPDATE exercises SET default_rest_seconds = ? WHERE id = ?',
+      [45, SEED_EXERCISE_IDS.benchPress]
+    );
+    const withExerciseDefault = await getExerciseById(SEED_EXERCISE_IDS.benchPress, db);
+    expect(withExerciseDefault?.defaultRestSeconds).toBe(45);
+    const startedWithExerciseDefault = await startSessionFromPlan(
+      { planId, weekTypeId: WEEK_TYPE_IDS.strength },
+      db
+    );
+    expect(
+      (await listSessionExercises(startedWithExerciseDefault.session.id, db)).find(
+        (item) => item.exerciseId === SEED_EXERCISE_IDS.benchPress
+      )?.restSeconds
+    ).toBeNull();
+    expect(
+      resolveRest({
+        sessionRest: null,
+        exerciseRest: withExerciseDefault?.defaultRestSeconds ?? null,
+        weekTypeRest: weekType?.default_rest_seconds ?? null,
+      })
+    ).toBe(45);
+    // ③ 动作默认也为空 → 训练周类型默认（力量周 180 / 耐力周 90）
+    // ④ 当次目标覆盖优先于动作默认与周类型默认
+    expect(
+      resolveRest({
+        sessionRest: 150,
+        exerciseRest: 45,
+        weekTypeRest: 180,
+      })
+    ).toBe(150);
+    expect(
+      resolveRest({
+        sessionRest: null,
+        exerciseRest: null,
+        weekTypeRest: 180,
+      })
+    ).toBe(180);
+    // ⑤ 周类型默认为空 → 120s
+    expect(
+      resolveRest({
+        sessionRest: null,
+        exerciseRest: null,
+        weekTypeRest: null,
+      })
+    ).toBe(120);
+    // 热身组恒为 60s，不受四级优先级影响
+    expect(
+      getRestDurationSeconds('warmup', {
+        exerciseDefaultRest: 150,
+        weekTypeDefaultRest: 180,
+      })
+    ).toBe(60);
+  });
+});
+
+describe('M2 回归：新自然周未确认直接开练自动收敛 needsConfirmation', () => {
+  // 使用全局单例连接（getDatabase）让 workoutStore.startWorkoutFromPlan 直接跑真实实现
+  let seeded: SeededTestDb;
+  let planId: string;
+
+  beforeAll(async () => {
+    jest.resetModules();
+    seeded = await createSeededTestDb();
+    // 把测试用内存库挂到 expo-sqlite 的 openDatabaseAsync 上，供生产单例 getDatabase() 打开
+    jest.doMock('expo-sqlite', () => ({
+      openDatabaseAsync: jest.fn(async () => seeded),
+    }));
+
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date(2026, 5, 17, 10, 0, 0)); // 本地 2026-06-17（2026-W25，周三）
+    const plan = await createPlan({ name: '新周自动确认计划', note: null }, seeded);
+    planId = plan.id;
+    await addPlanExercise({ planId, exerciseId: SEED_EXERCISE_IDS.benchPress }, seeded);
+    await saveCycleSettings(
+      {
+        cycleModeEnabled: true,
+        currentWeekTypeId: WEEK_TYPE_IDS.strength,
+        confirmedWeekKey: getIsoWeekKey('2026-06-10'), // 上一自然周 2026-W24 已确认力量周
+        cycleSequenceIds: [WEEK_TYPE_IDS.strength, WEEK_TYPE_IDS.endurance],
+        cycleSequenceIndex: 0,
+      },
+      seeded
+    );
+  });
+
+  afterAll(async () => {
+    // 测试运行在 CommonJS 下，不能用动态 import（会触发 ESM 限制），改用同步 require
+    const { closeDatabase } = require('../db/database') as typeof import('../db/database');
+    await closeDatabase();
+    jest.useRealTimers();
+    jest.dontMock('expo-sqlite');
+    seeded.close();
+  });
+
+  it('startWorkoutFromPlan 在新自然周未确认时先自动确认 effectiveWeekTypeId 并持久化 confirmedWeekKey', async () => {
+    const { useWorkoutStore } = require('../store/workoutStore') as typeof import('../store/workoutStore');
+    await useWorkoutStore.getState().bootstrap();
+
+    // 开练前：新自然周待确认，建议耐力周
+    const before = useWorkoutStore.getState();
+    expect(before.needsWeeklyConfirm).toBe(true);
+    const beforeSettings = await getCycleSettings(seeded);
+    const resolved = resolveEffectiveWeekState(before.cycleSettings, '2026-06-17');
+    expect(resolved.needsWeeklyConfirm).toBe(true);
+    expect(resolved.effectiveWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    expect(before.effectiveWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    expect(beforeSettings.confirmedWeekKey).toBe(getIsoWeekKey('2026-06-10'));
+
+    // 未点确认条直接开练
+    const session = await useWorkoutStore.getState().startWorkoutFromPlan(planId);
+    expect(session.weekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    const after = useWorkoutStore.getState();
+    expect(after.needsWeeklyConfirm).toBe(false);
+    expect(after.effectiveWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    expect(after.cycleSettings.confirmedWeekKey).toBe(getIsoWeekKey('2026-06-17'));
+    expect(after.cycleSettings.currentWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    expect(after.cycleSettings.cycleSequenceIndex).toBe(1);
+
+    // 持久化到 app_settings：重新读取不再是待确认
+    const persisted = await getCycleSettings(seeded);
+    expect(persisted.confirmedWeekKey).toBe(getIsoWeekKey('2026-06-17'));
+    expect(persisted.currentWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    const confirmed = resolveEffectiveWeekState(persisted, '2026-06-17');
+    expect(confirmed.needsWeeklyConfirm).toBe(false);
+    expect(confirmed.effectiveWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
+    // 同一自然周后续日期保持已确认状态
+    const sameWeek = resolveEffectiveWeekState(persisted, '2026-06-19');
+    expect(sameWeek.needsWeeklyConfirm).toBe(false);
+    expect(sameWeek.effectiveWeekTypeId).toBe(WEEK_TYPE_IDS.endurance);
   });
 });
 

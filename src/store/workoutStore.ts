@@ -858,6 +858,26 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   },
 
   startWorkoutFromPlan: async (planId) => {
+    // 周期模式开启且新自然周尚未确认时先自动确认当前生效的周类型（持久化 confirmedWeekKey），
+    // 避免用户未点确认条直接开练导致确认条滞留且周类型不一致。
+    const currentSettings = get().cycleSettings;
+    if (currentSettings.cycleModeEnabled && get().needsWeeklyConfirm) {
+      const nowWeekKey = getIsoWeekKey(toLocalDate());
+      const resolved = resolveEffectiveWeekState(currentSettings, toLocalDate());
+      const sequence = currentSettings.cycleSequenceIds.filter((id) => id.trim().length > 0);
+      const nextSequenceIndex =
+        sequence.length > 0
+          ? normalizeSequenceIndex(sequence, resolved.nextSequenceIndex)
+          : currentSettings.cycleSequenceIndex;
+      await saveCycleSettings({
+        currentWeekTypeId: resolved.suggestedWeekTypeId,
+        confirmedWeekKey: nowWeekKey,
+        cycleSequenceIndex: nextSequenceIndex,
+      });
+      const cycleSettings = await getCycleSettings();
+      set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });
+    }
+
     const { effectiveWeekTypeId, activePhase } = get();
     const { session, sessionExercises, sets } = await startSessionFromPlan({
       planId,

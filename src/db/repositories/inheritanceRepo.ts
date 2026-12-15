@@ -331,7 +331,10 @@ export async function getExerciseSessionContext(
 
   let lastPerformanceText: string | null = null;
   for (const block of blocks) {
-    const text = formatLastPerformance(block.sets, input.exercise);
+    const text = formatLastPerformance(block.sets, {
+      trackingType: input.exercise.trackingType,
+      isUnilateral: input.exercise.isUnilateral,
+    });
     if (text != null) {
       lastPerformanceText = text;
       break;
@@ -359,6 +362,7 @@ export async function getExerciseSessionContext(
     exerciseId,
     weekTypeId: input.weekTypeId,
     targetReps: input.targetReps,
+    trackingType: input.exercise.trackingType,
     inheritedWeightKg: inherited.weightKg,
     inheritedAssistWeightKg: inherited.assistWeightKg,
     otherWeekTypeHint,

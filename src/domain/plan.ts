@@ -4,7 +4,9 @@ import type {
   ExerciseTrackingInfo,
   PlanExerciseTarget,
   ProgressionHintText,
+  SetType,
   TrainingPhaseKind,
+  TrackingType,
   WorkoutSet,
 } from '../types/domain';
 
@@ -256,17 +258,24 @@ export function isSessionCompletedAsPlanned(input: SessionCompletionInput): bool
 export interface ProgressionHintInput {
   completedAsPlanned: boolean;
   phaseKind: TrainingPhaseKind | null;
+  /** 记录方式；缺省按负重 × 次数处理 */
+  trackingType?: TrackingType;
+  /** 上一次正式组负重（负重类）或助力重量（助力类） */
   lastWorkingWeightKg?: number | null;
+  /** 再上一次的对应重量 */
   previousSessionWeightKg?: number | null;
+  /** 本次已填的对应重量（助力类为助力重量） */
   currentWorkingWeightKg?: number | null;
 }
 
 /**
- * 渐进提示文案（ADR 0001:17、docs/PLAN.md:380）：
+ * 渐进提示文案（ADR 0001:17、docs/PLAN.md:380），按记录方式区分：
  * - 上次未全部按计划完成：不提示（null）；
- * - 增肌期：可尝试加重；
- * - 减脂期：当前负重低于上次，或上次低于再上次（掉重量），提示掉重量，否则保持住了；
- * - 其余（未设置 / 自定义训练阶段）：上次全部完成。
+ * - 负重 × 次数：增肌期「可尝试加重」；减脂期当前负重低于上次或上次低于再上次 →「掉重量」，
+ *   否则「保持住了」；其余「上次全部完成」；
+ * - 助力 × 次数：增肌期「可尝试减助力」；减脂期比较助力重量，本次 / 上次助力变大（即掉力量）
+ *   →「助力增加」，否则「保持住了」；其余「上次全部完成」；
+ * - 计时：增肌期「可尝试延长时间」；减脂期「保持住了」；其余「上次全部完成」。
  */
 export function evaluateProgressionHint(
   input: ProgressionHintInput
@@ -274,6 +283,7 @@ export function evaluateProgressionHint(
   const {
     completedAsPlanned,
     phaseKind,
+    trackingType = 'weight_reps',
     lastWorkingWeightKg,
     previousSessionWeightKg,
     currentWorkingWeightKg,
@@ -281,25 +291,60 @@ export function evaluateProgressionHint(
   if (!completedAsPlanned) {
     return null;
   }
+
+  const currentBelowLast =
+    typeof currentWorkingWeightKg === 'number' &&
+    typeof lastWorkingWeightKg === 'number' &&
+    currentWorkingWeightKg < lastWorkingWeightKg;
+  const lastBelowPrevious =
+    typeof lastWorkingWeightKg === 'number' &&
+    typeof previousSessionWeightKg === 'number' &&
+    lastWorkingWeightKg < previousSessionWeightKg;
+  const currentAboveLast =
+    typeof currentWorkingWeightKg === 'number' &&
+    typeof lastWorkingWeightKg === 'number' &&
+    currentWorkingWeightKg > lastWorkingWeightKg;
+  const lastAbovePrevious =
+    typeof lastWorkingWeightKg === 'number' &&
+    typeof previousSessionWeightKg === 'number' &&
+    lastWorkingWeightKg > previousSessionWeightKg;
+
+  if (trackingType === 'assist_reps') {
+    if (phaseKind === 'bodybuilding') {
+      return '可尝试减助力';
+    }
+    if (phaseKind === 'cutting') {
+      // 助力重量变大 = 力量下降
+      return currentAboveLast || lastAbovePrevious ? '助力增加' : '保持住了';
+    }
+    return '上次全部完成';
+  }
+
+  if (trackingType === 'duration') {
+    if (phaseKind === 'bodybuilding') {
+      return '可尝试延长时间';
+    }
+    if (phaseKind === 'cutting') {
+      return '保持住了';
+    }
+    return '上次全部完成';
+  }
+
   if (phaseKind === 'bodybuilding') {
     return '可尝试加重';
   }
   if (phaseKind === 'cutting') {
-    const droppedFromLast =
-      typeof currentWorkingWeightKg === 'number' &&
-      typeof lastWorkingWeightKg === 'number' &&
-      currentWorkingWeightKg < lastWorkingWeightKg;
-    const droppedSincePrevious =
-      typeof lastWorkingWeightKg === 'number' &&
-      typeof previousSessionWeightKg === 'number' &&
-      lastWorkingWeightKg < previousSessionWeightKg;
-    return droppedFromLast || droppedSincePrevious ? '掉重量' : '保持住了';
+    return currentBelowLast || lastBelowPrevious ? '掉重量' : '保持住了';
   }
   return '上次全部完成';
 }
 
-/** formatLastPerformance 的输入：仅需记录方式 */
-export type LastPerformanceExercise = Pick<ExerciseTrackingInfo, 'trackingType'>;
+/**
+ * formatLastPerformance 的输入：记录方式；单侧动作传入 isUnilateral 时在次数后标注「(每侧)」。
+ * 作为结构类型，也兼容 `getExerciseSessionContext({ exercise })` 传入的 `{ trackingType, isUnilateral }`。
+ */
+export type LastPerformanceExercise = Pick<ExerciseTrackingInfo, 'trackingType'> &
+  Partial<Pick<ExerciseTrackingInfo, 'isUnilateral'>>;
 
 function allEqual(values: readonly number[]): boolean {
   return values.every((value) => value === values[0]);
@@ -335,7 +380,9 @@ function repsAtMaxWeight(
  * - 负重 × 次数：组次与重量完全一致时 `上次：3×3 @ 90kg`，
  *   否则 `上次：4组（最高 90kg × 3）`；
  * - 助力 × 次数：一致时 `上次：3×6 @ 助力10kg`，否则同样按最高重量汇总；
- * - 计时：一致时 `上次：3×60s`，否则 `上次：4组（最长 60s）`。
+ * - 计时：一致时 `上次：3×60s`，否则 `上次：4组（最长 60s）`；
+ * - 单侧动作在次数后标注 `(每侧)`：`上次：3×8(每侧) @ 20kg`；
+ * - 所有组重量都缺失时省略 `@ 重量` 段，不显示 `@ 0kg`。
  * 不一致场景的汇总文案只提最高重量与对应次数，不出现任何额外表述。
  */
 export function formatLastPerformance(
@@ -349,6 +396,7 @@ export function formatLastPerformance(
     return null;
   }
   const count = completedSets.length;
+  const unilateralSuffix = exercise.isUnilateral ? '(每侧)' : '';
 
   if (exercise.trackingType === 'duration') {
     const durations = completedSets.map((set) => set.durationSeconds ?? 0);
@@ -360,16 +408,29 @@ export function formatLastPerformance(
 
   const isAssist = exercise.trackingType === 'assist_reps';
   const weights = completedSets.map((set) =>
-    isAssist ? set.assistWeightKg ?? 0 : set.weightKg ?? 0
+    isAssist ? set.assistWeightKg ?? null : set.weightKg ?? null
   );
+  const hasWeight = weights.some((weight) => weight != null);
   const repsList = completedSets.map((set) => set.reps ?? 0);
-  const weightLabel = isAssist ? `助力${weights[0]}kg` : `${weights[0]}kg`;
-  if (allEqual(weights) && allEqual(repsList)) {
-    return `上次：${count}×${repsList[0]} @ ${weightLabel}`;
+
+  if (!hasWeight) {
+    if (allEqual(repsList)) {
+      return `上次：${count}×${repsList[0]}${unilateralSuffix}`;
+    }
+    return `上次：${groupCountLabel(count)}`;
+  }
+
+  const numericWeights = weights.map((weight) => weight ?? 0);
+  const weightLabel = isAssist ? `助力${numericWeights[0]}kg` : `${numericWeights[0]}kg`;
+  if (numericWeights.every((weight) => weight === numericWeights[0]) && allEqual(repsList)) {
+    return `上次：${count}×${repsList[0]}${unilateralSuffix} @ ${weightLabel}`;
   }
 
   const { maxWeight, repsAtMax } = repsAtMaxWeight(
-    completedSets.map((set, index) => ({ weight: weights[index], reps: repsList[index] }))
+    completedSets.map((set, index) => ({
+      weight: numericWeights[index],
+      reps: repsList[index],
+    }))
   );
   const maxLabel = isAssist ? `助力${maxWeight}kg` : `${maxWeight}kg`;
   const repsPart = repsAtMax == null ? '' : ` × ${repsAtMax}`;

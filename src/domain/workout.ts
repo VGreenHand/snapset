@@ -136,8 +136,9 @@ export interface RestDurationOptions {
 }
 
 /**
- * 组间休息时长（秒）：热身组固定 60s，正式组按
- * 动作覆盖 → 训练周类型默认 → 120s 的优先级取值。
+ * 组间休息时长（秒）：热身组恒为 60s；正式组四级优先级：
+ * 当次目标覆盖（session_exercise.rest_seconds）→ 动作默认（exercise.default_rest_seconds）
+ * → 训练周类型默认（week_type.default_rest_seconds）→ 120s。
  */
 export function getRestDurationSeconds(
   setType: SetType,

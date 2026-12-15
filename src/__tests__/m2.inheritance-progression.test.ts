@@ -20,7 +20,12 @@ import {
   createSeededTestDb,
   type SeededTestDb,
 } from './helpers/nodeSqliteAdapter';
-import { evaluateProgressionHint, isSessionCompletedAsPlanned } from '../domain/plan';
+import {
+  evaluateProgressionHint,
+  formatLastPerformance,
+  isSessionCompletedAsPlanned,
+  type SetPerformanceInfo,
+} from '../domain/plan';
 import type {
   ExerciseInheritanceContext,
   TrackingType,
@@ -679,6 +684,22 @@ describe('M2 DoD #5：渐进提示只在「上次全部正式组按计划次数�
     ).toBeNull();
   });
 
+  it('计时动作的「上次」文案与收集上下文带 trackingType（3×45s）', async () => {
+    await seedSession(db, {
+      exerciseId: SEED_EXERCISE_IDS.plank,
+      weekTypeId: WEEK_TYPE_IDS.endurance,
+      startedAt: '2026-06-12T10:00:00.000Z',
+      endedAt: '2026-06-12T10:30:00.000Z',
+      targetSets: 3,
+      targetReps: 60,
+      sets: Array.from({ length: 3 }, () => ({ isDuration: true, durationSeconds: 60, targetReps: 60 })),
+    });
+    const context = await contextFor(db, SEED_EXERCISE_IDS.plank, WEEK_TYPE_IDS.endurance, 60, 'duration');
+    expect(context.trackingType).toBe('duration');
+    expect(context.lastPerformanceText).toBe('上次：3×60s');
+    expect(context.completedAsPlanned).toBe(true);
+  });
+
   it('单侧动作与计时动作按每侧次数 / 时长判定按计划完成', async () => {
     // 单侧动作（保加利亚分腿蹲）：左右侧各 8 次达标 → 按计划完成；任一侧不足 → 不完成
     await seedSession(db, {
@@ -737,9 +758,14 @@ describe('M2 DoD #5：渐进提示只在「上次全部正式组按计划次数�
     });
     const durationOk = await contextFor(db, SEED_EXERCISE_IDS.plank, WEEK_TYPE_IDS.strength, 45, 'duration');
     expect(durationOk.completedAsPlanned).toBe(true);
+    // 计时动作在增肌期提示「可尝试延长时间」（不再误报「可尝试加重」）
     expect(
-      evaluateProgressionHint({ completedAsPlanned: durationOk.completedAsPlanned, phaseKind: 'bodybuilding' })
-    ).toBe('可尝试加重');
+      evaluateProgressionHint({
+        completedAsPlanned: durationOk.completedAsPlanned,
+        phaseKind: 'bodybuilding',
+        trackingType: 'duration',
+      })
+    ).toBe('可尝试延长时间');
 
     await seedSession(db, {
       exerciseId: SEED_EXERCISE_IDS.plank,
@@ -757,7 +783,11 @@ describe('M2 DoD #5：渐进提示只在「上次全部正式组按计划次数�
     const durationOff = await contextFor(db, SEED_EXERCISE_IDS.plank, WEEK_TYPE_IDS.endurance, 60, 'duration');
     expect(durationOff.completedAsPlanned).toBe(false);
     expect(
-      evaluateProgressionHint({ completedAsPlanned: durationOff.completedAsPlanned, phaseKind: 'bodybuilding' })
+      evaluateProgressionHint({
+        completedAsPlanned: durationOff.completedAsPlanned,
+        phaseKind: 'bodybuilding',
+        trackingType: 'duration',
+      })
     ).toBeNull();
   });
 });
@@ -916,5 +946,230 @@ describe('M2 DoD #6：训练阶段三态（增肌 / 减脂 / 未设置）+ 减�
       `SELECT value FROM app_settings WHERE key = 'active_phase_id'`
     );
     expect(phaseRow?.value).toBe(cutting?.id);
+  });
+});
+
+/* -------------------------------------------------------------------------------------------------
+ * M2 审查修复回归：助力 × 次数 / 计时 的渐进提示语义按记录方式区分
+ * ----------------------------------------------------------------------------------------------- */
+
+describe('M2 回归：助力 × 次数三态渐进提示（可尝试减助力 / 助力增加 / 保持住了 / 上次全部完成）', () => {
+  let db: SeededTestDb;
+  let assistContext: ExerciseInheritanceContext;
+
+  beforeEach(async () => {
+    db = await createSeededTestDb();
+    // 再上次（06-01）助力 10kg，上次（06-08）助力 15kg，目标 3×6
+    await seedSession(db, {
+      exerciseId: SEED_EXERCISE_IDS.assistedPullUp,
+      weekTypeId: WEEK_TYPE_IDS.strength,
+      startedAt: '2026-06-01T10:00:00.000Z',
+      endedAt: '2026-06-01T10:30:00.000Z',
+      targetSets: 3,
+      targetReps: 6,
+      sets: Array.from({ length: 3 }, () => ({ isAssist: true, assistWeightKg: 10, reps: 6, targetReps: 6 })),
+    });
+    await seedSession(db, {
+      exerciseId: SEED_EXERCISE_IDS.assistedPullUp,
+      weekTypeId: WEEK_TYPE_IDS.strength,
+      startedAt: '2026-06-08T10:00:00.000Z',
+      endedAt: '2026-06-08T10:30:00.000Z',
+      targetSets: 3,
+      targetReps: 6,
+      sets: Array.from({ length: 3 }, () => ({ isAssist: true, assistWeightKg: 15, reps: 6, targetReps: 6 })),
+    });
+    assistContext = await contextFor(
+      db,
+      SEED_EXERCISE_IDS.assistedPullUp,
+      WEEK_TYPE_IDS.strength,
+      6,
+      'assist_reps'
+    );
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('汇总上下文带 trackingType，近两次重量取 assist_weight_kg（10 → 15）', () => {
+    expect(assistContext.trackingType).toBe('assist_reps');
+    expect(assistContext.completedAsPlanned).toBe(true);
+    expect(assistContext.lastPerformanceText).toBe('上次：3×6 @ 助力15kg');
+    expect(assistContext.lastWorkingWeightKg).toBe(15);
+    expect(assistContext.previousSessionWeightKg).toBe(10);
+  });
+
+  it('增肌期 → 可尝试减助力；未设置 → 上次全部完成；上次未按计划完成 → null', () => {
+    expect(
+      evaluateProgressionHint({
+        completedAsPlanned: assistContext.completedAsPlanned,
+        phaseKind: 'bodybuilding',
+        trackingType: 'assist_reps',
+        lastWorkingWeightKg: assistContext.lastWorkingWeightKg,
+        previousSessionWeightKg: assistContext.previousSessionWeightKg,
+        currentWorkingWeightKg: 15,
+      })
+    ).toBe('可尝试减助力');
+    expect(
+      evaluateProgressionHint({
+        completedAsPlanned: assistContext.completedAsPlanned,
+        phaseKind: null,
+        trackingType: 'assist_reps',
+        lastWorkingWeightKg: assistContext.lastWorkingWeightKg,
+        previousSessionWeightKg: assistContext.previousSessionWeightKg,
+      })
+    ).toBe('上次全部完成');
+    expect(
+      evaluateProgressionHint({
+        completedAsPlanned: false,
+        phaseKind: 'bodybuilding',
+        trackingType: 'assist_reps',
+        lastWorkingWeightKg: 15,
+        previousSessionWeightKg: 10,
+      })
+    ).toBeNull();
+  });
+
+  it('减脂期：本次助力大于上次 → 助力增加；上次助力大于再上次 → 助力增加；否则保持住了', () => {
+    const cuttingHint = (currentWorkingWeightKg?: number | null) =>
+      evaluateProgressionHint({
+        completedAsPlanned: assistContext.completedAsPlanned,
+        phaseKind: 'cutting',
+        trackingType: 'assist_reps',
+        lastWorkingWeightKg: assistContext.lastWorkingWeightKg,
+        previousSessionWeightKg: assistContext.previousSessionWeightKg,
+        currentWorkingWeightKg,
+      });
+    // 本次 20kg > 上次 15kg：助力变大（掉力量）
+    expect(cuttingHint(20)).toBe('助力增加');
+    // 本次 15kg = 上次 15kg，但上次 15kg > 再上次 10kg：助力变大
+    expect(cuttingHint(15)).toBe('助力增加');
+    // 本次 10kg < 上次 15kg 且上次 > 再上次 时仍提示助力增加（历史已掉力）
+    expect(cuttingHint(10)).toBe('助力增加');
+    // 助力未变大：上次 10kg 且再上次 12kg → 保持住了
+    expect(
+      evaluateProgressionHint({
+        completedAsPlanned: true,
+        phaseKind: 'cutting',
+        trackingType: 'assist_reps',
+        lastWorkingWeightKg: 10,
+        previousSessionWeightKg: 12,
+        currentWorkingWeightKg: 10,
+      })
+    ).toBe('保持住了');
+  });
+});
+
+describe('M2 回归：计时动作三态渐进提示（可尝试延长时间 / 保持住了 / 上次全部完成）', () => {
+  let db: SeededTestDb;
+  let durationContext: ExerciseInheritanceContext;
+
+  beforeEach(async () => {
+    db = await createSeededTestDb();
+    await seedSession(db, {
+      exerciseId: SEED_EXERCISE_IDS.plank,
+      weekTypeId: WEEK_TYPE_IDS.strength,
+      startedAt: '2026-06-08T10:00:00.000Z',
+      endedAt: '2026-06-08T10:30:00.000Z',
+      targetSets: 3,
+      targetReps: 45,
+      sets: Array.from({ length: 3 }, () => ({ isDuration: true, durationSeconds: 45, targetReps: 45 })),
+    });
+    durationContext = await contextFor(db, SEED_EXERCISE_IDS.plank, WEEK_TYPE_IDS.strength, 45, 'duration');
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('增肌期 → 可尝试延长时间；减脂期 → 保持住了；未设置 → 上次全部完成；未按计划完成 → null', () => {
+    expect(durationContext.trackingType).toBe('duration');
+    expect(durationContext.completedAsPlanned).toBe(true);
+    const hintFor = (phaseKind: TrainingPhaseKind | null) =>
+      evaluateProgressionHint({
+        completedAsPlanned: durationContext.completedAsPlanned,
+        phaseKind,
+        trackingType: 'duration',
+        lastWorkingWeightKg: durationContext.lastWorkingWeightKg,
+        previousSessionWeightKg: durationContext.previousSessionWeightKg,
+      });
+    expect(hintFor('bodybuilding')).toBe('可尝试延长时间');
+    expect(hintFor('cutting')).toBe('保持住了');
+    expect(hintFor(null)).toBe('上次全部完成');
+    expect(hintFor('custom')).toBe('上次全部完成');
+    expect(
+      evaluateProgressionHint({
+        completedAsPlanned: false,
+        phaseKind: 'bodybuilding',
+        trackingType: 'duration',
+      })
+    ).toBeNull();
+  });
+});
+
+/* -------------------------------------------------------------------------------------------------
+ * M2 审查修复回归：formatLastPerformance 单侧「(每侧)」标注与缺重量不显示 @ 0kg
+ * ----------------------------------------------------------------------------------------------- */
+
+describe('M2 回归：formatLastPerformance 单侧标注与缺重量省略', () => {
+  const perf = (
+    input: Partial<SetPerformanceInfo> & { setType?: 'normal' | 'warmup' }
+  ): SetPerformanceInfo => ({
+    setType: input.setType ?? 'normal',
+    isCompleted: input.isCompleted ?? true,
+    deletedAt: input.deletedAt ?? null,
+    weightKg: input.weightKg ?? null,
+    reps: input.reps ?? null,
+    durationSeconds: input.durationSeconds ?? null,
+    assistWeightKg: input.assistWeightKg ?? null,
+  });
+
+  it('单侧动作在各组一致时标明每侧：上次：3×8(每侧) @ 20kg', () => {
+    const sets = Array.from({ length: 3 }, () => perf({ weightKg: 20, reps: 8 }));
+    expect(
+      formatLastPerformance(sets, { trackingType: 'weight_reps', isUnilateral: true })
+    ).toBe('上次：3×8(每侧) @ 20kg');
+    // 双侧动作不标注
+    expect(
+      formatLastPerformance(sets, { trackingType: 'weight_reps', isUnilateral: false })
+    ).toBe('上次：3×8 @ 20kg');
+    // 未传 isUnilateral 时按双侧处理
+    expect(formatLastPerformance(sets, { trackingType: 'weight_reps' })).toBe('上次：3×8 @ 20kg');
+    // 助力单侧同样标注
+    const assistSets = Array.from({ length: 2 }, () =>
+      perf({ assistWeightKg: 10, reps: 6 })
+    );
+    expect(
+      formatLastPerformance(assistSets, { trackingType: 'assist_reps', isUnilateral: true })
+    ).toBe('上次：2×6(每侧) @ 助力10kg');
+    // 不一致汇总保持原样式（不出现额外表述）
+    expect(
+      formatLastPerformance(
+        [perf({ weightKg: 20, reps: 8 }), perf({ weightKg: 25, reps: 6 })],
+        { trackingType: 'weight_reps', isUnilateral: true }
+      )
+    ).toBe('上次：2组（最高 25kg × 6）');
+  });
+
+  it('缺少重量时不显示 @ 0kg', () => {
+    const noWeight = [perf({ weightKg: null, reps: 8 }), perf({ weightKg: null, reps: 8 })];
+    expect(formatLastPerformance(noWeight, { trackingType: 'weight_reps' })).toBe('上次：2×8');
+    expect(
+      formatLastPerformance(noWeight, { trackingType: 'weight_reps', isUnilateral: true })
+    ).toBe('上次：2×8(每侧)');
+    // 次数不一致且无重量：仅给组数
+    expect(
+      formatLastPerformance(
+        [perf({ weightKg: null, reps: 8 }), perf({ weightKg: null, reps: 6 })],
+        { trackingType: 'weight_reps' }
+      )
+    ).toBe('上次：2组');
+    // 助力 × 次数缺助力同样不显示 助力0kg
+    expect(
+      formatLastPerformance(
+        [perf({ assistWeightKg: null, reps: 6 }), perf({ assistWeightKg: null, reps: 6 })],
+        { trackingType: 'assist_reps' }
+      )
+    ).toBe('上次：2×6');
   });
 });

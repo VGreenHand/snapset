@@ -224,6 +224,56 @@ describe('M2 DoD #7：1 万组数据集上的继承查询与开练性能', () =>
     expect(elapsedMs).toBeLessThanOrEqual(PERF_LIMIT_MS);
   });
 
+  it('EXPLAIN QUERY PLAN 实证核心继承查询命中 ix_sets_inheritance 索引（且无全表扫描）', async () => {
+    // 捕获 queryInheritedWeight 实际执行的 SQL（含全部绑定），再给它加 EXPLAIN QUERY PLAN 前缀，
+    // 确保断言针对的就是生产查询本身而不是手工复刻的 SQL 形状。
+    let capturedSql: string | null = null;
+    let capturedParams: unknown[] = [];
+    const spyDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'getFirstAsync') {
+          return (sql: string, ...params: unknown[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return target.getFirstAsync(sql, ...params);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const inherited = await queryInheritedWeight(
+      {
+        exerciseId: SEED_EXERCISE_IDS.benchPress,
+        isUnilateral: false,
+        weekTypeId: WEEK_TYPE_IDS.strength,
+        targetReps: 5,
+      },
+      spyDb
+    );
+    expect(inherited).toEqual({ weightKg: 80, assistWeightKg: null });
+    expect(capturedSql).not.toBeNull();
+
+    const plan = await db.getAllAsync<{ id: number; parent: number; detail: string }>(
+      `EXPLAIN QUERY PLAN ${capturedSql ?? ''}`,
+      ...capturedParams
+    );
+    const details = plan.map((row) => row.detail);
+    // eslint-disable-next-line no-console
+    console.log(`[perf] EXPLAIN QUERY PLAN: ${details.join(' | ')}`);
+    expect(details.some((detail) => detail.includes('ix_sets_inheritance'))).toBe(true);
+    // 不出现对 workout_sets 的全表扫描（SCAN workout_sets ... USING INDEX 属于索引扫描，允许；
+    // 兼容新旧版本的 EXPLAIN QUERY PLAN 文本格式，因此用「SCAN ... 且不带 USING INDEX」判定）
+    expect(
+      details.some(
+        (detail) =>
+          /^SCAN\b/.test(detail) &&
+          detail.includes('workout_sets') &&
+          !detail.includes('USING INDEX')
+      )
+    ).toBe(false);
+  });
+
   it(`getExerciseSessionContext 单动作上下文 ≤ ${PERF_LIMIT_MS}ms`, async () => {
     const exercise = await getExerciseById(SEED_EXERCISE_IDS.benchPress, db);
     expect(exercise).not.toBeNull();
