@@ -37,6 +37,16 @@
     "typescript": "~6.0.3"
   },
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "setupFiles": [
+      "./jest.setup.js"
+    ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/__tests__/helpers/"
+    ],
+    "moduleNameMapper": {
+      "^expo-asset$": "<rootDir>/node_modules/expo/node_modules/expo-asset/build/ExpoAsset.js"
+    }
   }
 }

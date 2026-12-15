@@ -1,4 +1,4 @@
-import { V1_MIGRATION_SQL } from './schema';
+import { V1_MIGRATION_SQL, V2_MIGRATION_SQL } from './schema';
 
 /** 迁移所需的最小数据库能力，便于不依赖原生模块做单元测试 */
 export interface MigrationDatabase {
@@ -19,6 +19,11 @@ export const CONNECTION_PRAGMAS = ['PRAGMA journal_mode = WAL;', 'PRAGMA foreign
 /** 顺序迁移脚本，版本号只增不减 */
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'v1_initial_schema', sql: V1_MIGRATION_SQL },
+  {
+    version: 2,
+    name: 'v2_m2_plans_and_inheritance_indexes',
+    sql: V2_MIGRATION_SQL,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(
@@ -51,8 +56,8 @@ export function getPendingMigrations(currentVersion: number): Migration[] {
 }
 
 /**
- * 幂等迁移：v0 -> v1。
- * 每个版本一个事务，建表与 `PRAGMA user_version` 同事务提交；
+ * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v2）。
+ * 每个版本一个事务，迁移 SQL 与 `PRAGMA user_version` 同事务提交；
  * 版本已是最新时不写任何 SQL，可安全重复调用。
  */
 export async function migrateDatabase(db: MigrationDatabase): Promise<number> {

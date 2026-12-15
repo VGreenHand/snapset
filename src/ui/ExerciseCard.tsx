@@ -1,14 +1,57 @@
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { Exercise, SessionExercise, WorkoutSet } from '../types/domain';
+import { evaluateProgressionHint } from '../domain/plan';
+import type {
+  Exercise,
+  ExerciseInheritanceContext,
+  SessionExercise,
+  TrainingPhaseKind,
+  WorkoutSet,
+} from '../types/domain';
 import { SetRow, type WorkoutSetPatch } from './SetRow';
-import { Tag } from './components';
+import { NumberField, Tag } from './components';
 import { trackingTypeLabel } from './format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
 const EMPTY_SETS: readonly WorkoutSet[] = [];
 
-/** 动作卡片：动作名、肌群、记录方式、单侧标记与当天全部训练组 */
+/** 当次目标微调补丁：只写当日快照，不回写训练计划模板 */
+export type ExerciseTargetPatch = {
+  targetSets?: number | null;
+  targetReps?: number | null;
+};
+
+/** 当前组里已填的最大负重（含未完成组，使减脂期调低重量时能实时提示） */
+function pickCurrentWorkingWeightKg(
+  sets: readonly WorkoutSet[],
+  exercise: Exercise
+): number | null {
+  if (exercise.trackingType === 'duration') {
+    return null;
+  }
+  const isAssist = exercise.trackingType === 'assist_reps';
+  let weighted: number | null = null;
+  let fallback: number | null = null;
+  for (const set of sets) {
+    if (set.deletedAt || set.setType !== 'normal') {
+      continue;
+    }
+    const value = isAssist ? set.assistWeightKg : set.weightKg;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      continue;
+    }
+    // 已完成的正式组优先，保证与渐进提示口径一致；没有已完成组时回落到已填的最大值
+    if (set.isCompleted) {
+      weighted = weighted == null ? value : Math.max(weighted, value);
+    } else {
+      fallback = fallback == null ? value : Math.max(fallback, value);
+    }
+  }
+  return weighted ?? fallback;
+}
+
+/** 动作卡片：动作名、肌群、记录方式、单侧标记、上次执行 / 渐进提示与当次目标 */
 export function ExerciseCard({
   sessionExercise,
   exercise,
@@ -18,6 +61,9 @@ export function ExerciseCard({
   onPatchSet,
   onToggleWarmup,
   onCompleteSet,
+  inheritanceContext,
+  activePhaseKind = null,
+  onUpdateTargets,
 }: {
   sessionExercise: SessionExercise;
   exercise: Exercise;
@@ -27,9 +73,65 @@ export function ExerciseCard({
   onPatchSet: (setId: string, patch: WorkoutSetPatch) => void;
   onToggleWarmup: (setId: string) => void;
   onCompleteSet: (setId: string) => void;
+  inheritanceContext?: ExerciseInheritanceContext;
+  activePhaseKind?: TrainingPhaseKind | null;
+  onUpdateTargets?: (patch: ExerciseTargetPatch) => void;
 }) {
   const visibleSets = sets ?? EMPTY_SETS;
   const completedCount = visibleSets.filter((set) => set.isCompleted).length;
+
+  // 当天临时目标微调：默认收起；外部目标变化时同步草稿
+  const [editingTargets, setEditingTargets] = useState(false);
+  const [draftSets, setDraftSets] = useState<number | null>(sessionExercise.targetSets);
+  const [draftReps, setDraftReps] = useState<number | null>(sessionExercise.targetReps);
+
+  useEffect(() => {
+    if (!editingTargets) {
+      setDraftSets(sessionExercise.targetSets);
+      setDraftReps(sessionExercise.targetReps);
+    }
+  }, [editingTargets, sessionExercise.targetSets, sessionExercise.targetReps]);
+
+  const currentWorkingWeightKg = pickCurrentWorkingWeightKg(visibleSets, exercise);
+  const progressionHint = evaluateProgressionHint({
+    completedAsPlanned: inheritanceContext?.completedAsPlanned ?? false,
+    phaseKind: activePhaseKind ?? null,
+    lastWorkingWeightKg: inheritanceContext?.lastWorkingWeightKg,
+    previousSessionWeightKg: inheritanceContext?.previousSessionWeightKg,
+    currentWorkingWeightKg,
+  });
+
+  const lastPerformanceText = inheritanceContext?.lastPerformanceText ?? null;
+  const hasInheritedWeight =
+    inheritanceContext?.inheritedWeightKg != null ||
+    inheritanceContext?.inheritedAssistWeightKg != null;
+  const otherWeekTypeHint = hasInheritedWeight
+    ? null
+    : inheritanceContext?.otherWeekTypeHint ?? null;
+
+  const targetRepsLabel = exercise.trackingType === 'duration' ? '目标秒数' : '目标次数';
+  const targetSummary =
+    sessionExercise.targetSets != null && sessionExercise.targetReps != null
+      ? `目标 ${sessionExercise.targetSets}×${sessionExercise.targetReps}`
+      : sessionExercise.targetSets != null
+        ? `目标 ${sessionExercise.targetSets} 组`
+        : sessionExercise.targetReps != null
+          ? `目标 ${sessionExercise.targetReps}${exercise.trackingType === 'duration' ? '秒' : '次'}`
+          : '设当天目标';
+
+  const closeTargets = () => {
+    setEditingTargets(false);
+    setDraftSets(sessionExercise.targetSets);
+    setDraftReps(sessionExercise.targetReps);
+  };
+
+  const applyTargets = () => {
+    onUpdateTargets?.({
+      targetSets: draftSets == null ? null : Math.round(draftSets),
+      targetReps: draftReps == null ? null : Math.round(draftReps),
+    });
+    setEditingTargets(false);
+  };
 
   return (
     <View style={styles.card}>
@@ -45,6 +147,92 @@ export function ExerciseCard({
           <Tag label={`${completedCount}/${visibleSets.length} 完成`} />
         </View>
       </View>
+
+      {lastPerformanceText || progressionHint || otherWeekTypeHint ? (
+        <View style={styles.contextRow}>
+          {lastPerformanceText ? (
+            <Text style={styles.lastPerformance}>{lastPerformanceText}</Text>
+          ) : null}
+          {progressionHint ? (
+            <View style={styles.hintTag}>
+              <Text style={styles.hintTagLabel}>{progressionHint}</Text>
+            </View>
+          ) : null}
+          {otherWeekTypeHint ? (
+            <Text style={styles.otherWeekHint}>{otherWeekTypeHint}</Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {onUpdateTargets ? (
+        <View style={styles.targetBlock}>
+          <View style={styles.targetRow}>
+            <Pressable
+              onPress={() => setEditingTargets((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityLabel={
+                sessionExercise.targetSets != null || sessionExercise.targetReps != null
+                  ? `调整当天目标：${targetSummary}`
+                  : `为${exercise.name}设当天目标`
+              }
+              accessibilityState={{ expanded: editingTargets }}
+              style={({ pressed }) => [
+                styles.targetButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.targetButtonLabel}>{targetSummary}</Text>
+            </Pressable>
+          </View>
+          {editingTargets ? (
+            <View style={styles.targetEditor}>
+              <View style={styles.targetField}>
+                <Text style={styles.targetFieldLabel}>目标组数</Text>
+                <NumberField
+                  value={draftSets}
+                  placeholder="—"
+                  accessibilityLabel={`${exercise.name} 当天目标组数`}
+                  onValueChange={setDraftSets}
+                />
+              </View>
+              <View style={styles.targetField}>
+                <Text style={styles.targetFieldLabel}>{targetRepsLabel}</Text>
+                <NumberField
+                  value={draftReps}
+                  placeholder="—"
+                  accessibilityLabel={`${exercise.name} ${targetRepsLabel}`}
+                  onValueChange={setDraftReps}
+                />
+              </View>
+              <View style={styles.targetActions}>
+                <Pressable
+                  onPress={closeTargets}
+                  accessibilityRole="button"
+                  accessibilityLabel="取消调整当天目标"
+                  style={({ pressed }) => [
+                    styles.targetCancelButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.targetCancelLabel}>取消</Text>
+                </Pressable>
+                <Pressable
+                  onPress={applyTargets}
+                  accessibilityRole="button"
+                  accessibilityLabel="应用当天目标"
+                  style={({ pressed }) => [
+                    styles.targetApplyButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.targetApplyLabel}>应用</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.targetHint}>仅改本次，不修改原训练计划</Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
       <View style={styles.sets}>
         {visibleSets.map((set) => (
@@ -118,6 +306,113 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     flexWrap: 'wrap',
     justifyContent: 'flex-end',
+  },
+  contextRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  lastPerformance: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  hintTag: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    backgroundColor: colors.warmupSoft,
+    borderWidth: 1,
+    borderColor: colors.warmupBorder,
+  },
+  hintTagLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.warmup,
+  },
+  otherWeekHint: {
+    fontSize: 12,
+    color: colors.textFaint,
+  },
+  targetBlock: {
+    gap: spacing.sm,
+  },
+  targetRow: {
+    flexDirection: 'row',
+  },
+  targetButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  targetButtonLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.text,
+    fontVariant: ['tabular-nums'],
+  },
+  targetEditor: {
+    padding: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: spacing.sm,
+  },
+  targetField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  targetFieldLabel: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  targetActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: spacing.sm,
+  },
+  targetCancelButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  targetCancelLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  targetApplyButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  targetApplyLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.surface,
+  },
+  targetHint: {
+    fontSize: 12,
+    color: colors.textMuted,
   },
   sets: {
     gap: spacing.sm,

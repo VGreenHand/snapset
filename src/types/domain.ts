@@ -56,6 +56,8 @@ export interface Exercise extends SyncableEntity {
 export interface Plan extends SyncableEntity {
   name: string;
   note: string | null;
+  /** 归档仍参与历史曲线，区别于软删除 */
+  isArchived: boolean;
   sortOrder: number;
 }
 
@@ -85,6 +87,53 @@ export interface PlanExerciseTarget extends SyncableEntity {
   /** 目标次数；单侧动作为每侧次数 */
   targetReps: number | null;
   restSeconds: number | null;
+}
+
+/** 训练计划详情中的单个动作条目：动作本体 + 按训练周类型索引的正交目标 */
+export interface PlanExerciseItem {
+  planExercise: PlanExercise;
+  exercise: Exercise;
+  /** 键为训练周类型 id；训练计划模板不存重量（ADR 0001:14） */
+  targetsByWeekType: Record<string, PlanExerciseTarget>;
+}
+
+/** 训练计划详情：计划本体 + 按 position 排序的动作条目 */
+export interface PlanDetail {
+  plan: Plan;
+  items: PlanExerciseItem[];
+}
+
+/** 周期模式运行态：仅本地 app_settings，不参与同步，也不回写训练计划模板 */
+export interface CycleSettings {
+  cycleModeEnabled: boolean;
+  currentWeekTypeId: string;
+  /** 已确认的训练周类型所归属的自然周键（YYYY-Www）；null 表示尚未确认过 */
+  confirmedWeekKey: string | null;
+  /** 可选周期顺序（训练周类型 id 列表）；空表示不自动推进 */
+  cycleSequenceIds: string[];
+  cycleSequenceIndex: number;
+}
+
+/** 渐进提示文案（受训练阶段影响，ADR 0001:17） */
+export type ProgressionHintText = '可尝试加重' | '保持住了' | '掉重量' | '上次全部完成';
+
+/** 开练时单个动作的重量继承上下文：同 (动作, 训练周类型) + 同目标次数 */
+export interface ExerciseInheritanceContext {
+  exerciseId: string;
+  weekTypeId: string;
+  targetReps: number | null;
+  /** 同目标次数历史正式组的最近重量；无记录为 null */
+  inheritedWeightKg: number | null;
+  /** 助力 × 次数动作的继承助力重量；无记录为 null */
+  inheritedAssistWeightKg: number | null;
+  /** 其他训练周类型最近记录的灰字提示；无记录为 null */
+  otherWeekTypeHint: string | null;
+  /** 动作旁「上次：3×3 @ 90kg」；无记录为 null */
+  lastPerformanceText: string | null;
+  /** 上次是否全部正式组按计划次数完成 */
+  completedAsPlanned: boolean;
+  lastWorkingWeightKg: number | null;
+  previousSessionWeightKg: number | null;
 }
 
 /** 训练阶段：与训练周类型相互独立 */

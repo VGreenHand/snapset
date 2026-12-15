@@ -16,6 +16,7 @@ import {
   calculateSessionStats,
   type SessionStatsItem,
 } from '../../src/domain/workout';
+import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import type { Exercise } from '../../src/types/domain';
 import { ExerciseCard } from '../../src/ui/ExerciseCard';
@@ -60,6 +61,11 @@ export default function WorkoutScreen() {
   const remainingRestSeconds = useWorkoutStore(
     (state) => state.remainingRestSeconds
   );
+  const weekTypes = useWorkoutStore((state) => state.weekTypes);
+  const activePhase = useWorkoutStore((state) => state.activePhase);
+  const inheritanceBySessionExercise = useWorkoutStore(
+    (state) => state.inheritanceBySessionExercise
+  );
 
   const bootstrap = useWorkoutStore((state) => state.bootstrap);
   const startBlankWorkout = useWorkoutStore((state) => state.startBlankWorkout);
@@ -74,6 +80,9 @@ export default function WorkoutScreen() {
   const extendRest = useWorkoutStore((state) => state.extendRest);
   const skipRest = useWorkoutStore((state) => state.skipRest);
   const tickRestTimer = useWorkoutStore((state) => state.tickRestTimer);
+  const updateTodayExerciseTargets = useWorkoutStore(
+    (state) => state.updateTodayExerciseTargets
+  );
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const [query, setQuery] = useState('');
@@ -263,11 +272,27 @@ export default function WorkoutScreen() {
     );
   }
 
+  // 顶部副标题：日期 · 状态，关联非 plain 训练周类型或设置了训练阶段时追加名称
+  const subtitleParts: string[] = [
+    formatSessionDate(activeSession.localDate),
+    '进行中',
+  ];
+  if (activeSession.weekTypeId && activeSession.weekTypeId !== WEEK_TYPE_IDS.plain) {
+    const weekType = weekTypes.find((item) => item.id === activeSession.weekTypeId);
+    if (weekType) {
+      subtitleParts.push(weekType.name);
+    }
+  }
+  if (activePhase) {
+    subtitleParts.push(activePhase.name);
+  }
+  const sessionSubtitle = subtitleParts.join(' · ');
+
   return (
     <Screen>
       <TopBar
         title={activeSession.title?.trim() || '训练日志'}
-        subtitle={`${formatSessionDate(activeSession.localDate)} · 进行中`}
+        subtitle={sessionSubtitle}
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
         right={
           <Pressable
@@ -337,6 +362,13 @@ export default function WorkoutScreen() {
                 }}
                 onCompleteSet={(setId) => {
                   void completeSet(setId).catch(() => undefined);
+                }}
+                inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
+                activePhaseKind={activePhase?.kind ?? null}
+                onUpdateTargets={(patch) => {
+                  void updateTodayExerciseTargets(sessionExercise.id, patch).catch(
+                    () => undefined
+                  );
                 }}
               />
             );

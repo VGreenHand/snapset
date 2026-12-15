@@ -1,6 +1,8 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import type { CycleSettings } from '../../types/domain';
 import { getDatabase, withTransactionAsync } from '../database';
+import { WEEK_TYPE_IDS } from '../schema';
 
 /**
  * app_settings 的键：仅本地运行态，不参与同步。
@@ -9,6 +11,9 @@ import { getDatabase, withTransactionAsync } from '../database';
 export const SETTING_KEYS = {
   cycleModeEnabled: 'cycle_mode_enabled',
   currentWeekTypeId: 'current_week_type_id',
+  weekTypeConfirmedWeek: 'week_type_confirmed_week',
+  cycleSequence: 'cycle_sequence',
+  cycleSequenceIndex: 'cycle_sequence_index',
   activePhaseId: 'active_phase_id',
   activeSessionId: 'active_session_id',
   restEndTimestamp: 'rest_end_timestamp',
@@ -171,4 +176,132 @@ export async function setCurrentWeekTypeId(
     return;
   }
   await setSetting(SETTING_KEYS.currentWeekTypeId, weekTypeId, db);
+}
+
+function parseBooleanFlag(value: string | null | undefined): boolean {
+  return value === '1' || value === 'true';
+}
+
+function parseCsvIds(value: string | null | undefined): string[] {
+  if (value == null) {
+    return [];
+  }
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return [];
+  }
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map((item) => (typeof item === 'string' ? item : String(item)))
+          .filter((item) => item.length > 0);
+      }
+    } catch {
+      // 非 JSON 时按逗号分隔回退
+    }
+  }
+  return trimmed
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function parseSequenceIndex(value: string | null | undefined): number {
+  if (value == null || value.trim() === '') {
+    return 0;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
+}
+
+/**
+ * 一次性读取周期模式运行态（ADR 0001:12-13）：
+ * 仅来自本地 app_settings，不参与同步，也不回写训练计划模板。
+ * 默认值：关闭周期模式、当前周类型 = 内置 plain、未确认过任何自然周、空周期顺序、下标 0。
+ */
+export async function getCycleSettings(db?: SQLiteDatabase): Promise<CycleSettings> {
+  const database = db ?? (await getDatabase());
+  const rows = await database.getAllAsync<{ key: string; value: string | null }>(
+    `SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?, ?)`,
+    [
+      SETTING_KEYS.cycleModeEnabled,
+      SETTING_KEYS.currentWeekTypeId,
+      SETTING_KEYS.weekTypeConfirmedWeek,
+      SETTING_KEYS.cycleSequence,
+      SETTING_KEYS.cycleSequenceIndex,
+    ]
+  );
+  const values = new Map(rows.map((row) => [row.key, row.value]));
+
+  const rawWeekTypeId = values.get(SETTING_KEYS.currentWeekTypeId);
+  const rawConfirmedWeek = values.get(SETTING_KEYS.weekTypeConfirmedWeek);
+
+  return {
+    cycleModeEnabled: parseBooleanFlag(values.get(SETTING_KEYS.cycleModeEnabled)),
+    currentWeekTypeId:
+      rawWeekTypeId != null && rawWeekTypeId.trim() !== ''
+        ? rawWeekTypeId
+        : WEEK_TYPE_IDS.plain,
+    confirmedWeekKey:
+      rawConfirmedWeek != null && rawConfirmedWeek.trim() !== '' ? rawConfirmedWeek : null,
+    cycleSequenceIds: parseCsvIds(values.get(SETTING_KEYS.cycleSequence)),
+    cycleSequenceIndex: parseSequenceIndex(values.get(SETTING_KEYS.cycleSequenceIndex)),
+  };
+}
+
+/** 仅在 patch 中指定且发生变化的键才写入；未传入 db 时整体包在一个事务里 */
+export async function saveCycleSettings(
+  patch: Partial<CycleSettings>,
+  db?: SQLiteDatabase
+): Promise<void> {
+  const apply = async (tx: SQLiteDatabase): Promise<void> => {
+    if (patch.cycleModeEnabled !== undefined) {
+      await writeSetting(tx, SETTING_KEYS.cycleModeEnabled, patch.cycleModeEnabled ? '1' : '0');
+    }
+    if (patch.currentWeekTypeId !== undefined) {
+      await writeSetting(tx, SETTING_KEYS.currentWeekTypeId, patch.currentWeekTypeId);
+    }
+    if (patch.confirmedWeekKey !== undefined) {
+      if (patch.confirmedWeekKey == null) {
+        await removeSetting(tx, SETTING_KEYS.weekTypeConfirmedWeek);
+      } else {
+        await writeSetting(tx, SETTING_KEYS.weekTypeConfirmedWeek, patch.confirmedWeekKey);
+      }
+    }
+    if (patch.cycleSequenceIds !== undefined) {
+      await writeSetting(tx, SETTING_KEYS.cycleSequence, JSON.stringify(patch.cycleSequenceIds));
+    }
+    if (patch.cycleSequenceIndex !== undefined) {
+      await writeSetting(
+        tx,
+        SETTING_KEYS.cycleSequenceIndex,
+        String(patch.cycleSequenceIndex)
+      );
+    }
+  };
+
+  if (db) {
+    await apply(db);
+    return;
+  }
+  await withTransactionAsync(apply);
+}
+
+/** 当前生效的训练阶段 id；未设置时为空 */
+export async function getActivePhaseId(db?: SQLiteDatabase): Promise<string | null> {
+  const value = await getSetting(SETTING_KEYS.activePhaseId, db);
+  return value != null && value.trim() !== '' ? value : null;
+}
+
+export async function setActivePhaseId(
+  phaseId: string | null,
+  db?: SQLiteDatabase
+): Promise<void> {
+  if (phaseId == null) {
+    await deleteSetting(SETTING_KEYS.activePhaseId, db);
+    return;
+  }
+  await setSetting(SETTING_KEYS.activePhaseId, phaseId, db);
 }

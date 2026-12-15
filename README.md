@@ -2,7 +2,9 @@
 
 一个本地优先、秒开不卡顿的力量 / 自重训练记录 App，供自己和少量健身搭子使用。
 
-本目录目前只包含设计决策（2026-12-11 设计访谈的产出），尚无代码。
+本仓库包含 Expo (React Native + TypeScript) 客户端源码（`app/` 路由页面、`src/` 本地 SQLite 数据层与领域逻辑）及架构设计文档。
+
+- 本地安装与校验：`npm install --legacy-peer-deps`、`npm run typecheck`、`npm test`、`npm start`
 
 - 领域术语：[GLOSSARY.md](./GLOSSARY.md)
 - 架构决策：[docs/adr/](./docs/adr/)

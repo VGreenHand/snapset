@@ -252,6 +252,18 @@ CREATE TABLE IF NOT EXISTS app_settings (
 /** v1 迁移完整 SQL：建表 + 索引 + 内置训练周类型 */
 export const V1_MIGRATION_SQL = `${V1_SCHEMA_TABLES_SQL}\n${V1_WEEK_TYPE_SEED_SQL}\n`;
 
+/**
+ * v2 迁移（M2）：训练计划归档标记、同次数重量继承索引、训练日志按训练周类型索引、
+ * 周期模式开关的默认值（默认关闭）。
+ * 注意：仅给 plans 增加 is_archived，模板相关表仍不得出现任何重量列（ADR 0001:14）。
+ */
+export const V2_MIGRATION_SQL = `
+ALTER TABLE plans ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS ix_sets_inheritance ON workout_sets(exercise_id, set_type, is_completed, completed_at DESC);
+CREATE INDEX IF NOT EXISTS ix_sessions_week_type ON workout_sessions(week_type_id, status, started_at DESC);
+INSERT OR IGNORE INTO app_settings (key, value) VALUES ('cycle_mode_enabled', '0');
+`;
+
 /** 模板相关表：不得出现任何重量列 */
 export const TEMPLATE_TABLE_NAMES = ['plans', 'plan_exercises', 'plan_exercise_targets'] as const;
 

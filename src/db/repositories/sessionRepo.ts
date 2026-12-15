@@ -1,8 +1,20 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import type { SessionExercise, SessionStatus, WorkoutSession } from '../../types/domain';
+import type {
+  SessionExercise,
+  SessionStatus,
+  WorkoutSession,
+  WorkoutSet,
+} from '../../types/domain';
 import { getDatabase, withTransactionAsync } from '../database';
 import { newId, nowIso, toLocalDate } from '../ids';
+import { WEEK_TYPE_IDS } from '../schema';
+import { getWeekTypeById } from './cycleRepo';
+import { getExerciseById } from './exerciseRepo';
+import { queryInheritedWeight } from './inheritanceRepo';
+import { getPlanWithDetails } from './planRepo';
+import { mapWorkoutSetRow, type WorkoutSetRow } from './setRepo';
+import { getActivePhaseId } from './settingsRepo';
 
 export interface SessionRow {
   id: string;
@@ -271,4 +283,361 @@ export async function listSessionExercises(
     [sessionId]
   );
   return rows.map(mapSessionExerciseRow);
+}
+
+export interface SessionExerciseTargetPatch {
+  targetSets?: number | null;
+  targetReps?: number | null;
+  restSeconds?: number | null;
+}
+
+/**
+ * 训练中临时调整某个动作的目标组次 / 次数 / 休息时长：只写当日快照
+ * `session_exercises` 与该项下未完成正式组的 `target_reps`，绝不修改
+ * `plans` / `plan_exercise_targets`（ADR 0001:15）。
+ * 若目标组数增大超过当前正式组行数，自动补齐空白未完成正式组（沿用已继承的重量 / 助力）。
+ */
+export async function updateSessionExerciseTargets(
+  sessionExerciseId: string,
+  patch: SessionExerciseTargetPatch,
+  db?: SQLiteDatabase
+): Promise<SessionExercise | null> {
+  const run = async (database: SQLiteDatabase): Promise<SessionExercise | null> => {
+    const row = await database.getFirstAsync<SessionExerciseRow>(
+      'SELECT * FROM session_exercises WHERE id = ? AND deleted_at IS NULL',
+      [sessionExerciseId]
+    );
+    if (!row) {
+      return null;
+    }
+
+    const timestamp = nowIso();
+    const targetSets = patch.targetSets !== undefined ? patch.targetSets : row.target_sets;
+    const targetReps = patch.targetReps !== undefined ? patch.targetReps : row.target_reps;
+    const restSeconds = patch.restSeconds !== undefined ? patch.restSeconds : row.rest_seconds;
+
+    await database.runAsync(
+      `UPDATE session_exercises
+       SET target_sets = ?, target_reps = ?, rest_seconds = ?, updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+      [targetSets, targetReps, restSeconds, timestamp, sessionExerciseId]
+    );
+
+    if (patch.targetReps !== undefined) {
+      await database.runAsync(
+        `UPDATE workout_sets
+         SET target_reps = ?, updated_at = ?
+         WHERE session_exercise_id = ?
+           AND set_type = 'normal'
+           AND is_completed = 0
+           AND deleted_at IS NULL`,
+        [targetReps, timestamp, sessionExerciseId]
+      );
+    }
+
+    if (patch.targetSets !== undefined && targetSets != null && targetSets > 0) {
+      const normalCountRow = await database.getFirstAsync<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM workout_sets
+         WHERE session_exercise_id = ? AND set_type = 'normal' AND deleted_at IS NULL`,
+        [sessionExerciseId]
+      );
+      let normalCount = normalCountRow?.count ?? 0;
+      if (normalCount < targetSets) {
+        const exercise = await getExerciseById(row.exercise_id, database);
+        const isUnilateral = exercise?.isUnilateral ?? false;
+        const trackingType = exercise?.trackingType ?? 'weight_reps';
+
+        // 补齐组沿用该项已有正式组上带入的继承重量 / 助力，缺失时再查历史继承
+        const templateSetRow = await database.getFirstAsync<WorkoutSetRow>(
+          `SELECT * FROM workout_sets
+           WHERE session_exercise_id = ? AND set_type = 'normal' AND deleted_at IS NULL
+           ORDER BY is_completed ASC, set_index DESC LIMIT 1`,
+          [sessionExerciseId]
+        );
+        const templateSet = templateSetRow ? mapWorkoutSetRow(templateSetRow) : null;
+        const inherited = await queryInheritedWeight(
+          {
+            exerciseId: row.exercise_id,
+            isUnilateral,
+            weekTypeId: await resolveSessionWeekTypeId(row.session_id, database),
+            targetReps,
+          },
+          database
+        );
+
+        const lastSetIndexRow = await database.getFirstAsync<{ last_index: number }>(
+          `SELECT COALESCE(MAX(set_index), 0) AS last_index
+           FROM workout_sets
+           WHERE session_id = ? AND exercise_id = ? AND deleted_at IS NULL`,
+          [row.session_id, row.exercise_id]
+        );
+        let setCursor = lastSetIndexRow?.last_index ?? 0;
+
+        while (normalCount < targetSets) {
+          const set = buildPrefilledSet({
+            sessionId: row.session_id,
+            sessionExerciseId,
+            exerciseId: row.exercise_id,
+            setIndex: setCursor + 1,
+            setType: 'normal',
+            targetReps,
+            trackingType,
+            isUnilateral,
+            inheritedWeightKg: templateSet?.weightKg ?? inherited.weightKg,
+            inheritedAssistWeightKg: templateSet?.assistWeightKg ?? inherited.assistWeightKg,
+            timestamp,
+          });
+          await insertWorkoutSet(database, set);
+          normalCount += 1;
+          setCursor += 1;
+        }
+      }
+    }
+
+    const updated = await database.getFirstAsync<SessionExerciseRow>(
+      'SELECT * FROM session_exercises WHERE id = ?',
+      [sessionExerciseId]
+    );
+    return updated ? mapSessionExerciseRow(updated) : null;
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
+}
+
+export interface StartSessionFromPlanInput {
+  planId: string;
+  weekTypeId: string;
+  phaseId?: string | null;
+  localDate?: string;
+}
+
+export interface StartSessionFromPlanResult {
+  session: WorkoutSession;
+  sessionExercises: SessionExercise[];
+  sets: WorkoutSet[];
+}
+
+function buildPrefilledSet(input: {
+  sessionId: string;
+  sessionExerciseId: string;
+  exerciseId: string;
+  setIndex: number;
+  setType: 'normal';
+  targetReps: number | null;
+  trackingType: 'weight_reps' | 'duration' | 'assist_reps';
+  isUnilateral: boolean;
+  inheritedWeightKg: number | null;
+  inheritedAssistWeightKg: number | null;
+  timestamp: string;
+}): WorkoutSet {
+  return {
+    id: newId(),
+    sessionId: input.sessionId,
+    sessionExerciseId: input.sessionExerciseId,
+    exerciseId: input.exerciseId,
+    setIndex: input.setIndex,
+    setType: input.setType,
+    targetReps: input.targetReps,
+    weightKg: input.inheritedWeightKg,
+    reps: input.trackingType === 'duration' ? null : input.targetReps,
+    durationSeconds: input.trackingType === 'duration' ? input.targetReps : null,
+    assistWeightKg: input.inheritedAssistWeightKg,
+    repsLeft: input.isUnilateral ? input.targetReps : null,
+    repsRight: input.isUnilateral ? input.targetReps : null,
+    isCompleted: false,
+    completedAt: null,
+    createdAt: input.timestamp,
+    updatedAt: input.timestamp,
+    deletedAt: null,
+    serverSeq: 0,
+  };
+}
+
+async function insertWorkoutSet(database: SQLiteDatabase, set: WorkoutSet): Promise<void> {
+  await database.runAsync(
+    `INSERT INTO workout_sets (
+       id, session_id, session_exercise_id, exercise_id, set_index, set_type,
+       target_reps, weight_kg, reps, duration_seconds, assist_weight_kg,
+       reps_left, reps_right, is_completed, completed_at,
+       created_at, updated_at, deleted_at, server_seq
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+    [
+      set.id,
+      set.sessionId,
+      set.sessionExerciseId,
+      set.exerciseId,
+      set.setIndex,
+      set.setType,
+      set.targetReps,
+      set.weightKg,
+      set.reps,
+      set.durationSeconds,
+      set.assistWeightKg,
+      set.repsLeft,
+      set.repsRight,
+      set.isCompleted ? 1 : 0,
+      set.completedAt,
+      set.createdAt,
+      set.updatedAt,
+    ]
+  );
+}
+
+/** 读取训练日志实际套用的训练周类型；为空时回落到内置 plain */
+async function resolveSessionWeekTypeId(
+  sessionId: string,
+  db: SQLiteDatabase
+): Promise<string> {
+  const row = await db.getFirstAsync<{ week_type_id: string | null }>(
+    'SELECT week_type_id FROM workout_sessions WHERE id = ?',
+    [sessionId]
+  );
+  return row?.week_type_id ?? WEEK_TYPE_IDS.plain;
+}
+
+/**
+ * 按训练计划开练（ADR 0001:15）：单事务内读取训练计划详情与训练周类型，
+ * 创建训练日志、按 position 顺序插入当日动作快照，并按「同 (动作, 训练周类型) + 同目标次数」
+ * 继承历史重量，为每个动作生成 targetSets 条预填组次的未完成正式组。
+ * 所有读取都复用同一连接，不再开启嵌套事务。
+ */
+export async function startSessionFromPlan(
+  input: StartSessionFromPlanInput,
+  db?: SQLiteDatabase
+): Promise<StartSessionFromPlanResult> {
+  const run = async (database: SQLiteDatabase): Promise<StartSessionFromPlanResult> => {
+    const detail = await getPlanWithDetails(input.planId, database);
+    if (!detail) {
+      throw new Error(`训练计划不存在：${input.planId}`);
+    }
+
+    const weekType = await getWeekTypeById(input.weekTypeId, database);
+    if (!weekType) {
+      throw new Error(`训练周类型不存在：${input.weekTypeId}`);
+    }
+
+    const phaseId =
+      input.phaseId !== undefined ? input.phaseId : await getActivePhaseId(database);
+    const timestamp = nowIso();
+    const session: WorkoutSession = {
+      id: newId(),
+      planId: detail.plan.id,
+      weekTypeId: weekType.id,
+      phaseId: phaseId ?? null,
+      title: detail.plan.name,
+      status: 'active',
+      localDate: input.localDate ?? toLocalDate(),
+      startedAt: timestamp,
+      endedAt: null,
+      note: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      deletedAt: null,
+      serverSeq: 0,
+    };
+
+    await database.runAsync(
+      `INSERT INTO workout_sessions (
+         id, plan_id, week_type_id, phase_id, title, status, local_date,
+         started_at, ended_at, note, created_at, updated_at, deleted_at, server_seq
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, 0)`,
+      [
+        session.id,
+        session.planId,
+        session.weekTypeId,
+        session.phaseId,
+        session.title,
+        session.status,
+        session.localDate,
+        session.startedAt,
+        session.createdAt,
+        session.updatedAt,
+      ]
+    );
+
+    const sessionExercises: SessionExercise[] = [];
+    const sets: WorkoutSet[] = [];
+
+    for (let index = 0; index < detail.items.length; index += 1) {
+      const item = detail.items[index];
+      const target =
+        item.targetsByWeekType[weekType.id] ?? item.targetsByWeekType[WEEK_TYPE_IDS.plain];
+      const targetSets = target?.targetSets ?? null;
+      const targetReps = target?.targetReps ?? null;
+      const restSeconds =
+        target?.restSeconds ?? item.exercise.defaultRestSeconds ?? weekType.defaultRestSeconds;
+
+      const sessionExercise: SessionExercise = {
+        id: newId(),
+        sessionId: session.id,
+        exerciseId: item.exercise.id,
+        position: index + 1,
+        targetSets,
+        targetReps,
+        restSeconds,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        deletedAt: null,
+        serverSeq: 0,
+      };
+      await database.runAsync(
+        `INSERT INTO session_exercises (
+           id, session_id, exercise_id, position, target_sets, target_reps, rest_seconds,
+           created_at, updated_at, deleted_at, server_seq
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+        [
+          sessionExercise.id,
+          sessionExercise.sessionId,
+          sessionExercise.exerciseId,
+          sessionExercise.position,
+          sessionExercise.targetSets,
+          sessionExercise.targetReps,
+          sessionExercise.restSeconds,
+          sessionExercise.createdAt,
+          sessionExercise.updatedAt,
+        ]
+      );
+      sessionExercises.push(sessionExercise);
+
+      const inherited = await queryInheritedWeight(
+        {
+          exerciseId: item.exercise.id,
+          isUnilateral: item.exercise.isUnilateral,
+          weekTypeId: weekType.id,
+          targetReps,
+          excludeSessionId: session.id,
+        },
+        database
+      );
+
+      const setCount = targetSets != null && targetSets > 0 ? targetSets : 0;
+      for (let setIndex = 1; setIndex <= setCount; setIndex += 1) {
+        const set = buildPrefilledSet({
+          sessionId: session.id,
+          sessionExerciseId: sessionExercise.id,
+          exerciseId: item.exercise.id,
+          setIndex,
+          setType: 'normal',
+          targetReps,
+          trackingType: item.exercise.trackingType,
+          isUnilateral: item.exercise.isUnilateral,
+          inheritedWeightKg: inherited.weightKg,
+          inheritedAssistWeightKg: inherited.assistWeightKg,
+          timestamp,
+        });
+        await insertWorkoutSet(database, set);
+        sets.push(set);
+      }
+    }
+
+    return { session, sessionExercises, sets };
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
 }

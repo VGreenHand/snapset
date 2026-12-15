@@ -1,7 +1,7 @@
 # AGENTS.md
 
 本仓库是 **Workout Logger**——一个本地优先、单手 3 秒记一组的极简力量 / 自重训练记录 App，供自己和少量健身搭子使用。
-当前处于 M0（设计冻结与工程初始化），尚无应用代码；计划见 [docs/PLAN.md](./docs/PLAN.md)，状态见 [docs/PROGRESS.md](./docs/PROGRESS.md)。
+计划与验收条件见 [docs/PLAN.md](./docs/PLAN.md)，唯一进度状态见 [docs/PROGRESS.md](./docs/PROGRESS.md) 的 `## 1. 当前入口`。
 
 ## 通用开发纪律
 
