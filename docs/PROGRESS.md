@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M2 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段（来源：流水 6）
-- 当前状态：🔶 待验收（来源：流水 6）
-- 最近刷新：流水 6（来源：流水 6）
-- 最新基线：M2 完整闭环（Schema v2、`planRepo`/`cycleRepo`/`inheritanceRepo`、Store、训练计划与周期配置页、首页快捷开练与新周确认、训练页上次执行/渐进提示/当次目标微调）已实现，7 套件 / 95 条单测（含 1 万组 SQLite 压测 `0~4ms`）与 Android Metro 导出全通过，待验收（来源：流水 6）
-- 下一步：用户审阅 M2 实现与验收报告（按需在模拟器/真机手工体验正交计划开练与重量继承），确认后将 M2 置为 `✅ 已验收` 并进入 M3（来源：流水 6）
-- 阻塞项 / 去向：无（待用户验收 M2）（来源：流水 6）
+- 当前阶段 / 任务：M2 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段（来源：流水 7）
+- 当前状态：🔶 待验收（来源：流水 7）
+- 最近刷新：流水 7（来源：流水 7）
+- 最新基线：M2 完整闭环 + 对抗审查发现的 5 项 P1 / P2 缺陷已修复（提交 `641693a`），7 套件 / 106 条单测全通过，`EXPLAIN QUERY PLAN` 实证命中 `ix_sets_inheritance` 索引，已产出本机 MuMu `x86_64` Release APK，待真人手测验收（来源：流水 7）
+- 下一步：在另一台电脑 `git pull` 后启动模拟器或真机按 M2 真人测试清单走查（7 组场景），确认无误后将 M2 置为 `✅ 已验收` 并进入 M3（来源：流水 7）
+- 阻塞项 / 去向：无（待用户在模拟器/真机完成 M2 手测验收）（来源：流水 7）
 
 ## 2. 里程碑任务清单
 
@@ -216,3 +216,38 @@
 ### 未验证 / 待办项
 
 1. **M2 模拟器 / 真机手工交互走查未执行**：本条通过真实 `node:sqlite` 内存库集成测试、1 万组基准测试与 Android Metro 导出完成验证，尚未在 MuMu 模拟器或实体 Android 真机重编 APK 进行手工点按验收。
+
+## 流水 7 — 2026-12-15 M2 独立对抗式审查、P1/P2 缺陷修复与跨机交接
+
+**类型**：实现补充与缺陷修复（M2 保持 `🔶 待验收`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **独立对抗式审查**：对照 `docs/PLAN.md` §4.3、`docs/adr/0001-orthogonal-plan-week-type-matrix.md` 与 `GLOSSARY.md` 对 M2 实现与测试做独立审查，核实并修复 5 项 P1 缺陷与 2 项 P2 细节：
+  1. **助力 / 计时渐进提示语义修正**（`src/domain/plan.ts`、`src/db/repositories/inheritanceRepo.ts`、`src/types/domain.ts`、`src/ui/ExerciseCard.tsx`）：`evaluateProgressionHint` 按 `trackingType` 区分文案——助力动作增肌期改为「可尝试减助力」、减脂期助力变大改为「助力增加」；计时动作增肌期改为「可尝试延长时间」。
+  2. **当天改小目标组数自动裁剪**（`src/db/repositories/sessionRepo.ts`）：`updateSessionExerciseTargets` 改小 `targetSets` 时按 `set_index DESC` 软删除多余未完成正式组，不误删已完成组与热身组。
+  3. **计划详情页防重复开练**（`app/plans/[id].tsx`）：补齐 `activeSession` 拦截弹窗，与首页及计划列表页行为一致。
+  4. **新自然周确认条收敛**（`src/store/workoutStore.ts`）：跨周未点确认直接按计划开练时，自动确认并持久化当前展示的 `effectiveWeekTypeId`，避免确认条反复滞留。
+  5. **正式组休息时长四级优先级修正**（`src/db/repositories/sessionRepo.ts`、`src/store/workoutStore.ts`）：开练快照不再提前写死周类型默认休息，使运行期严格按「当次目标覆盖 → 动作默认 → 训练周类型默认 → 120s」回退（热身组仍恒为 60s）。
+  6. **P2 展示与术语细节**：单侧动作「上次执行」标明 `(每侧)` 且缺重量时不显示 `@ 0kg`；`app/plans/index.tsx` 副标题统一为「训练计划不存重量」。
+- **补齐回归测试与索引实证**：新增 11 条回归测试，并在 `src/__tests__/m2.perf.test.ts` 中通过代理捕获真实继承 SQL 执行 `EXPLAIN QUERY PLAN`，实证命中 `ix_sets_inheritance` 索引且无 `workout_sets` 全表扫描。
+- **本机 MuMu（`x86_64`）Release APK 构建**：使用 `-PreactNativeArchitectures=x86_64` 成功产出单 ABI Release APK（`android/` 已由 `.gitignore` 忽略，不入库）。
+
+### 证据指针
+
+- 修复与回归测试提交：`641693a`（12 文件变更：`app/plans/{index,[id]}.tsx`、`src/domain/{plan,workout}.ts`、`src/db/repositories/{inheritanceRepo,sessionRepo}.ts`、`src/store/workoutStore.ts`、`src/types/domain.ts`、`src/ui/ExerciseCard.tsx`、`src/__tests__/m2.{inheritance-progression,plan-matrix,perf}.test.ts`）
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npm test` → 退出码 `0`（**7 suites / 106 tests 全通过**）
+- 索引执行计划实测（`src/__tests__/m2.perf.test.ts:227-275`）：
+  `SEARCH ws USING INDEX ix_sets_inheritance (exercise_id=? AND set_type=? AND is_completed=?) | SEARCH s USING INDEX sqlite_autoindex_workout_sessions_1 (id=?) | USE TEMP B-TREE FOR LAST TERM OF ORDER BY`
+- 术语扫描：`app/` 与 `src/` 无 `GLOSSARY.md` `_Avoid_` 禁用词违规
+- 本地 APK 产物（不入库，本机路径）：`android/app/build/outputs/apk/release/app-release.apk`（`33,164,821` 字节，2026-12-15 `17:24:55`，`x86_64` 单 ABI）
+
+### 未验证 / 交接说明
+
+1. **M2 模拟器 / 真机真人手测尚未执行**：当前电脑尚未启动 MuMu 完成 7 组真人手测清单（默认关闭周期模式与零重量红线、正交矩阵切换、当天微调含改小组数裁剪、同次数继承排热身组与灰字参考、渐进提示三态含助力/计时文案、计划详情页防重与归档、单手体感），故 M2 保持 `🔶 待验收`。
+2. **另一台电脑续作指引**：
+   - 拉取最新 `main` 后执行 `npm install && npm test` 核对基线（7 套件 / 106 用例）。
+   - 如需在另一台电脑运行模拟器/真机手测，先按 `docs/PLAN.md` §5.1 配好 `ANDROID_HOME`（或 `android/local.properties`），再用 `npx expo prebuild --platform android --no-install` + 单 ABI 构建（模拟器 `'-PreactNativeArchitectures=x86_64'` / 实体机 `'-PreactNativeArchitectures=arm64-v8a'`）；日常 M3 调试建议使用 Debug/Dev 包配合 Metro 热重载。
+   - 用户确认 M2 真人手测通过后，再写验收流水将 M2 置为 `✅ 已验收` 并启动 M3。
