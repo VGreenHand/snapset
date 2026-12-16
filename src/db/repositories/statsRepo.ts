@@ -1,0 +1,447 @@
+import type { SQLiteDatabase } from 'expo-sqlite';
+
+import {
+  computeExercisePRs,
+  type ExerciseHistoryRow,
+  type ExercisePRs,
+} from '../../domain/stats';
+import type { Exercise, SessionStatus, SetType } from '../../types/domain';
+import { mapExerciseRow, type ExerciseRow } from './exerciseRepo';
+
+/**
+ * 统计 / 训练日历 / 单动作历史与 PR 的 Repository 层。
+ * - 总容量口径与 src/domain/workout.ts 的 calculateSetVolume / getSetTotalReps 严格一致：
+ *   Σ(weight_kg × 次数)，单侧动作优先左右侧次数之和、未分侧时 2 × reps；
+ *   热身组（set_type != 'normal'）、未完成组（is_completed != 1）、软删除组（deleted_at 非空）一律排除；
+ * - 计时动作只累计 duration_seconds，助力 × 次数动作不混入负重容量；
+ * - 训练日历按月聚合走单条 SQL GROUP BY s.local_date，严禁 N+1。
+ */
+
+export interface MonthlyCalendarDay {
+  localDate: string;
+  /** 当天未删除训练日志数（含进行中与已完成） */
+  sessionCount: number;
+  /** 当天正式组数（已完成、未软删除、非热身组） */
+  workingSetCount: number;
+  /** 当天总容量 kg（仅负重 × 次数正式组） */
+  totalVolumeKg: number;
+  /** 当天总计时秒数（仅计时正式组） */
+  totalDurationSeconds: number;
+  /** 当天训练计划名（空白开练回落「空白训练」），去重 */
+  summaryTitles: string[];
+}
+
+export interface DaySessionSummary {
+  sessionId: string;
+  /** 展示标题：计划名快照或「空白训练」 */
+  title: string;
+  /** 关联训练计划名；空白开练为 null */
+  planName: string | null;
+  weekTypeName: string;
+  localDate: string;
+  startedAt: string;
+  endedAt: string | null;
+  status: SessionStatus;
+  workingSetCount: number;
+  totalVolumeKg: number;
+  totalDurationSeconds: number;
+  /** 核心动作名列表：按快照 position 排序去重 */
+  exerciseNames: string[];
+}
+
+export interface ExerciseWithPRSummary {
+  exercise: Exercise;
+  prs: ExercisePRs;
+  /** 历史正式组数（已完成、未软删除、非热身组） */
+  workingSetCount: number;
+  /** 最近一次有已完成训练组的本地日期；无记录为 null */
+  lastTrainedLocalDate: string | null;
+}
+
+/** 正式组过滤条件：训练组未软删除、已完成、非热身组 */
+const WORKING_SET_FILTER_SQL = `ws.deleted_at IS NULL AND ws.is_completed = 1 AND ws.set_type = 'normal'`;
+
+/** 单组总次数 SQL：与 src/domain/workout.ts 的 getSetTotalReps 一致（单侧优先左右侧之和，否则 2 × reps） */
+const SET_TOTAL_REPS_SQL = `(
+  CASE WHEN e.is_unilateral = 1 THEN
+    CASE WHEN ws.reps_left IS NOT NULL OR ws.reps_right IS NOT NULL
+      THEN COALESCE(ws.reps_left, 0) + COALESCE(ws.reps_right, 0)
+      ELSE 2 * COALESCE(ws.reps, 0)
+    END
+  ELSE COALESCE(ws.reps, 0)
+  END
+)`;
+
+/** 单组容量 SQL：仅负重 × 次数计入，其余记录方式恒为 0（与 calculateSetVolume 一致，逐组保留 2 位小数） */
+const SET_VOLUME_SQL = `CASE WHEN e.tracking_type = 'weight_reps'
+  THEN ROUND(COALESCE(ws.weight_kg, 0) * ${SET_TOTAL_REPS_SQL}, 2)
+  ELSE 0 END`;
+
+/** 单组计时 SQL：仅计时动作计入，绝不混入容量 */
+const SET_DURATION_SQL = `CASE WHEN e.tracking_type = 'duration'
+  THEN COALESCE(ws.duration_seconds, 0)
+  ELSE 0 END`;
+
+interface MonthlyCalendarSqlRow {
+  local_date: string;
+  session_count: number;
+  working_set_count: number;
+  total_volume_kg: number | null;
+  total_duration_seconds: number | null;
+  summary_titles_raw: string | null;
+}
+
+function parseYearMonthRange(yearMonth: string): { start: string; endExclusive: string } {
+  const match = /^(\d{4})-(\d{2})$/.exec(yearMonth);
+  if (!match) {
+    throw new RangeError(`非法年月：${yearMonth}`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    throw new RangeError(`非法年月：${yearMonth}`);
+  }
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return {
+    start: `${match[1]}-${match[2]}-01`,
+    endExclusive: `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`,
+  };
+}
+
+function parseSummaryTitles(raw: string | null | undefined): string[] {
+  if (!raw) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const titles: string[] = [];
+  for (const part of raw.split('\u001f')) {
+    const title = part.trim();
+    if (title.length === 0 || seen.has(title)) {
+      continue;
+    }
+    seen.add(title);
+    titles.push(title);
+  }
+  return titles;
+}
+
+/**
+ * 训练日历月度聚合：单条 SQL 按训练日志 local_date 分组，一次返回该月每天的
+ * 训练日志数、正式组数、总容量、总计时与计划名摘要；无训练日志的日期不返回。
+ */
+export async function getMonthlyCalendar(
+  db: SQLiteDatabase,
+  yearMonth: string
+): Promise<MonthlyCalendarDay[]> {
+  const { start, endExclusive } = parseYearMonthRange(yearMonth);
+  const rows = await db.getAllAsync<MonthlyCalendarSqlRow>(
+    `SELECT
+       s.local_date AS local_date,
+       COUNT(DISTINCT s.id) AS session_count,
+       COUNT(ws.id) AS working_set_count,
+       COALESCE(ROUND(SUM(${SET_VOLUME_SQL}), 2), 0) AS total_volume_kg,
+       COALESCE(SUM(${SET_DURATION_SQL}), 0) AS total_duration_seconds,
+       GROUP_CONCAT(
+         COALESCE(NULLIF(TRIM(s.title), ''), '空白训练'),
+         CHAR(31)
+       ) AS summary_titles_raw
+     FROM workout_sessions s
+     LEFT JOIN workout_sets ws
+       ON ws.session_id = s.id
+      AND ${WORKING_SET_FILTER_SQL}
+     LEFT JOIN exercises e ON e.id = ws.exercise_id
+     WHERE s.deleted_at IS NULL
+       AND s.local_date >= ?
+       AND s.local_date < ?
+     GROUP BY s.local_date
+     ORDER BY s.local_date ASC`,
+    [start, endExclusive]
+  );
+
+  return rows.map((row) => ({
+    localDate: row.local_date,
+    sessionCount: Number(row.session_count ?? 0),
+    workingSetCount: Number(row.working_set_count ?? 0),
+    totalVolumeKg: Number(row.total_volume_kg ?? 0),
+    totalDurationSeconds: Number(row.total_duration_seconds ?? 0),
+    summaryTitles: parseSummaryTitles(row.summary_titles_raw),
+  }));
+}
+
+interface DaySessionSummarySqlRow {
+  session_id: string;
+  session_title: string | null;
+  plan_name: string | null;
+  week_type_name: string;
+  local_date: string;
+  started_at: string;
+  ended_at: string | null;
+  status: SessionStatus;
+  working_set_count: number;
+  total_volume_kg: number | null;
+  total_duration_seconds: number | null;
+}
+
+interface SessionExerciseNameSqlRow {
+  session_id: string;
+  exercise_name: string;
+}
+
+/**
+ * 指定日期下所有未删除训练日志的卡片数据：计划名、训练周类型名、正式组数、总容量、
+ * 总计时与核心动作名列表。固定两条查询（汇总 + 动作名），无 N+1。
+ */
+export async function getDaySessionSummaries(
+  db: SQLiteDatabase,
+  localDate: string
+): Promise<DaySessionSummary[]> {
+  const summaryRows = await db.getAllAsync<DaySessionSummarySqlRow>(
+    `SELECT
+       s.id AS session_id,
+       s.title AS session_title,
+       p.name AS plan_name,
+       COALESCE(wt.name, '不分周') AS week_type_name,
+       s.local_date AS local_date,
+       s.started_at AS started_at,
+       s.ended_at AS ended_at,
+       s.status AS status,
+       COUNT(ws.id) AS working_set_count,
+       COALESCE(ROUND(SUM(${SET_VOLUME_SQL}), 2), 0) AS total_volume_kg,
+       COALESCE(SUM(${SET_DURATION_SQL}), 0) AS total_duration_seconds
+     FROM workout_sessions s
+     LEFT JOIN plans p ON p.id = s.plan_id
+     LEFT JOIN week_types wt ON wt.id = s.week_type_id
+     LEFT JOIN workout_sets ws
+       ON ws.session_id = s.id
+      AND ${WORKING_SET_FILTER_SQL}
+     LEFT JOIN exercises e ON e.id = ws.exercise_id
+     WHERE s.local_date = ?
+       AND s.deleted_at IS NULL
+     GROUP BY s.id
+     ORDER BY s.started_at ASC, s.created_at ASC, s.id ASC`,
+    [localDate]
+  );
+
+  const nameRows = await db.getAllAsync<SessionExerciseNameSqlRow>(
+    `SELECT s.id AS session_id, e.name AS exercise_name
+     FROM workout_sessions s
+     JOIN workout_sets ws ON ws.session_id = s.id AND ws.deleted_at IS NULL
+     JOIN exercises e ON e.id = ws.exercise_id
+     LEFT JOIN session_exercises se ON se.id = ws.session_exercise_id
+     WHERE s.local_date = ?
+       AND s.deleted_at IS NULL
+     GROUP BY s.id, e.id
+     ORDER BY s.id ASC,
+              MIN(COALESCE(se.position, 100000 + ws.set_index)) ASC,
+              e.name ASC`,
+    [localDate]
+  );
+
+  const namesBySession = new Map<string, string[]>();
+  for (const row of nameRows) {
+    const list = namesBySession.get(row.session_id);
+    if (list) {
+      list.push(row.exercise_name);
+    } else {
+      namesBySession.set(row.session_id, [row.exercise_name]);
+    }
+  }
+
+  return summaryRows.map((row) => {
+    const planName = row.session_title?.trim() || row.plan_name?.trim() || null;
+    return {
+      sessionId: row.session_id,
+      title: planName ?? '空白训练',
+      planName,
+      weekTypeName: row.week_type_name ?? '不分周',
+      localDate: row.local_date,
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+      status: row.status,
+      workingSetCount: Number(row.working_set_count ?? 0),
+      totalVolumeKg: Number(row.total_volume_kg ?? 0),
+      totalDurationSeconds: Number(row.total_duration_seconds ?? 0),
+      exerciseNames: namesBySession.get(row.session_id) ?? [],
+    };
+  });
+}
+
+export interface ExerciseHistorySqlRow {
+  id: string;
+  session_id: string;
+  session_exercise_id: string | null;
+  exercise_id: string;
+  set_index: number;
+  set_type: SetType;
+  target_reps: number | null;
+  weight_kg: number | null;
+  reps: number | null;
+  duration_seconds: number | null;
+  assist_weight_kg: number | null;
+  reps_left: number | null;
+  reps_right: number | null;
+  is_completed: number;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+  server_seq: number;
+  local_date: string;
+  week_type_name: string;
+  session_title: string | null;
+  session_started_at: string;
+  session_ended_at: string | null;
+}
+
+const EXERCISE_HISTORY_COLUMNS_SQL = `
+  ws.id AS id,
+  ws.session_id AS session_id,
+  ws.session_exercise_id AS session_exercise_id,
+  ws.exercise_id AS exercise_id,
+  ws.set_index AS set_index,
+  ws.set_type AS set_type,
+  ws.target_reps AS target_reps,
+  ws.weight_kg AS weight_kg,
+  ws.reps AS reps,
+  ws.duration_seconds AS duration_seconds,
+  ws.assist_weight_kg AS assist_weight_kg,
+  ws.reps_left AS reps_left,
+  ws.reps_right AS reps_right,
+  ws.is_completed AS is_completed,
+  ws.completed_at AS completed_at,
+  ws.created_at AS created_at,
+  ws.updated_at AS updated_at,
+  ws.deleted_at AS deleted_at,
+  ws.server_seq AS server_seq,
+  s.local_date AS local_date,
+  COALESCE(wt.name, '不分周') AS week_type_name,
+  s.title AS session_title,
+  s.started_at AS session_started_at,
+  s.ended_at AS session_ended_at
+`;
+
+export function mapExerciseHistoryRow(row: ExerciseHistorySqlRow): ExerciseHistoryRow {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    sessionExerciseId: row.session_exercise_id,
+    exerciseId: row.exercise_id,
+    localDate: row.local_date,
+    weekTypeName: row.week_type_name ?? '不分周',
+    sessionTitle: row.session_title,
+    sessionStartedAt: row.session_started_at,
+    sessionEndedAt: row.session_ended_at,
+    setIndex: row.set_index,
+    setType: row.set_type,
+    targetReps: row.target_reps,
+    weightKg: row.weight_kg,
+    reps: row.reps,
+    repsLeft: row.reps_left,
+    repsRight: row.reps_right,
+    durationSeconds: row.duration_seconds,
+    assistWeightKg: row.assist_weight_kg,
+    isCompleted: row.is_completed === 1,
+    isWarmup: row.set_type === 'warmup',
+    completedAt: row.completed_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+    serverSeq: row.server_seq,
+  };
+}
+
+/**
+ * 指定动作在全部未删除训练日志中的已完成训练组（含热身组标记、训练日志 local_date 与训练周类型名），
+ * 按时间升序排列；未完成组与软删除组不返回。
+ */
+export async function getExerciseHistoryRows(
+  db: SQLiteDatabase,
+  exerciseId: string
+): Promise<ExerciseHistoryRow[]> {
+  const rows = await db.getAllAsync<ExerciseHistorySqlRow>(
+    `SELECT ${EXERCISE_HISTORY_COLUMNS_SQL}
+     FROM workout_sets ws
+     JOIN workout_sessions s ON s.id = ws.session_id
+     LEFT JOIN week_types wt ON wt.id = s.week_type_id
+     WHERE ws.exercise_id = ?
+       AND ws.is_completed = 1
+       AND ws.deleted_at IS NULL
+       AND s.deleted_at IS NULL
+     ORDER BY s.local_date ASC,
+              s.started_at ASC,
+              ws.set_index ASC,
+              ws.created_at ASC,
+              ws.id ASC`,
+    [exerciseId]
+  );
+  return rows.map(mapExerciseHistoryRow);
+}
+
+/**
+ * 所有未删除动作（含归档，归档仍参与历史曲线）及其最高 PR 摘要，用于统计页「动作曲线」列表。
+ * 固定两条查询：动作列表 + 全部历史已完成训练组；PR 由纯函数 computeExercisePRs 汇总，无 N+1。
+ */
+export async function listExercisesWithPRSummary(
+  db: SQLiteDatabase
+): Promise<ExerciseWithPRSummary[]> {
+  const exerciseRows = await db.getAllAsync<ExerciseRow>(
+    `SELECT * FROM exercises
+     WHERE deleted_at IS NULL
+     ORDER BY sort_order ASC, name ASC`
+  );
+  const historyRows = await db.getAllAsync<ExerciseHistorySqlRow>(
+    `SELECT ${EXERCISE_HISTORY_COLUMNS_SQL}
+     FROM workout_sets ws
+     JOIN workout_sessions s ON s.id = ws.session_id
+     JOIN exercises e ON e.id = ws.exercise_id
+     LEFT JOIN week_types wt ON wt.id = s.week_type_id
+     WHERE e.deleted_at IS NULL
+       AND ws.is_completed = 1
+       AND ws.deleted_at IS NULL
+       AND s.deleted_at IS NULL
+     ORDER BY ws.exercise_id ASC,
+              s.local_date ASC,
+              s.started_at ASC,
+              ws.set_index ASC,
+              ws.created_at ASC,
+              ws.id ASC`
+  );
+
+  const rowsByExercise = new Map<string, ExerciseHistoryRow[]>();
+  for (const row of historyRows) {
+    const mapped = mapExerciseHistoryRow(row);
+    const list = rowsByExercise.get(mapped.exerciseId);
+    if (list) {
+      list.push(mapped);
+    } else {
+      rowsByExercise.set(mapped.exerciseId, [mapped]);
+    }
+  }
+
+  const result: ExerciseWithPRSummary[] = [];
+  for (const exerciseRow of exerciseRows) {
+    const exercise = mapExerciseRow(exerciseRow);
+    const rows = rowsByExercise.get(exercise.id) ?? [];
+    let workingSetCount = 0;
+    let lastTrainedLocalDate: string | null = null;
+    for (const row of rows) {
+      if (row.deletedAt != null || !row.isCompleted) {
+        continue;
+      }
+      if (!row.isWarmup) {
+        workingSetCount += 1;
+      }
+      if (lastTrainedLocalDate == null || row.localDate > lastTrainedLocalDate) {
+        lastTrainedLocalDate = row.localDate;
+      }
+    }
+    result.push({
+      exercise,
+      prs: computeExercisePRs(rows, exercise.trackingType, exercise.isUnilateral),
+      workingSetCount,
+      lastTrainedLocalDate,
+    });
+  }
+  return result;
+}

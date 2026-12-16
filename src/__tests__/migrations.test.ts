@@ -14,6 +14,7 @@ import {
   V1_SCHEMA_TABLES_SQL,
   V1_TABLE_NAMES,
   V2_MIGRATION_SQL,
+  V3_MIGRATION_SQL,
   WEEK_TYPE_IDS,
 } from '../db/schema';
 import {
@@ -42,7 +43,11 @@ class MockSQLiteDatabase implements MigrationDatabase {
 
   async execAsync(source: string): Promise<void> {
     this.executed.push(source);
-    if (source === V1_MIGRATION_SQL || source === V2_MIGRATION_SQL) {
+    if (
+      source === V1_MIGRATION_SQL ||
+      source === V2_MIGRATION_SQL ||
+      source === V3_MIGRATION_SQL
+    ) {
       this.executedMigrations.push(source);
     }
     const match = /^\s*PRAGMA user_version = (\d+)\s*;?\s*$/.exec(source);
@@ -106,42 +111,59 @@ async function createV1Database(): Promise<NodeSqliteDatabaseAdapter> {
   return db;
 }
 
-describe('migrateDatabase：v0 -> v2（Mock 契约）', () => {
-  it('LATEST_SCHEMA_VERSION === 2 且 MIGRATIONS 依次为 v1 / v2', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(2);
-    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2]);
+describe('migrateDatabase：v0 -> v3（Mock 契约）', () => {
+  it('LATEST_SCHEMA_VERSION === 3 且 MIGRATIONS 依次为 v1 / v2 / v3', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(3);
+    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3]);
     expect(MIGRATIONS[0].sql).toBe(V1_MIGRATION_SQL);
     expect(MIGRATIONS[1].sql).toBe(V2_MIGRATION_SQL);
-    expect(getPendingMigrations(0).map((migration) => migration.version)).toEqual([1, 2]);
-    expect(getPendingMigrations(1).map((migration) => migration.version)).toEqual([2]);
-    expect(getPendingMigrations(2)).toEqual([]);
+    expect(MIGRATIONS[2].sql).toBe(V3_MIGRATION_SQL);
+    expect(getPendingMigrations(0).map((migration) => migration.version)).toEqual([1, 2, 3]);
+    expect(getPendingMigrations(1).map((migration) => migration.version)).toEqual([2, 3]);
+    expect(getPendingMigrations(2).map((migration) => migration.version)).toEqual([3]);
+    expect(getPendingMigrations(3)).toEqual([]);
   });
 
-  it('v0 -> v2：依次执行 v1、v2 两段迁移并设置 PRAGMA user_version = 2', async () => {
+  it('v0 -> v3：依次执行 v1、v2、v3 三段迁移并设置 PRAGMA user_version = 3', async () => {
     const db = new MockSQLiteDatabase(0);
 
-    await expect(migrateDatabase(db)).resolves.toBe(2);
+    await expect(migrateDatabase(db)).resolves.toBe(3);
 
-    expect(db.version).toBe(2);
-    expect(db.executedMigrations).toEqual([V1_MIGRATION_SQL, V2_MIGRATION_SQL]);
+    expect(db.version).toBe(3);
+    expect(db.executedMigrations).toEqual([V1_MIGRATION_SQL, V2_MIGRATION_SQL, V3_MIGRATION_SQL]);
     expect(db.executed).toContain(V1_MIGRATION_SQL);
     expect(db.executed).toContain(V2_MIGRATION_SQL);
+    expect(db.executed).toContain(V3_MIGRATION_SQL);
     expect(db.executed).toContain('PRAGMA user_version = 1');
     expect(db.executed).toContain('PRAGMA user_version = 2');
+    expect(db.executed).toContain('PRAGMA user_version = 3');
     // 每个版本一个事务
-    expect(db.transactionCount).toBe(2);
+    expect(db.transactionCount).toBe(3);
   });
 
-  it('v1 -> v2：只执行 v2 迁移并设置 PRAGMA user_version = 2', async () => {
+  it('v1 -> v3：只执行 v2、v3 迁移并设置 PRAGMA user_version = 3', async () => {
     const db = new MockSQLiteDatabase(1);
 
-    await expect(migrateDatabase(db)).resolves.toBe(2);
+    await expect(migrateDatabase(db)).resolves.toBe(3);
 
-    expect(db.version).toBe(2);
-    expect(db.executedMigrations).toEqual([V2_MIGRATION_SQL]);
+    expect(db.version).toBe(3);
+    expect(db.executedMigrations).toEqual([V2_MIGRATION_SQL, V3_MIGRATION_SQL]);
     expect(db.executed).not.toContain(V1_MIGRATION_SQL);
     expect(db.executed).toContain('PRAGMA user_version = 2');
     expect(db.executed).not.toContain('PRAGMA user_version = 1');
+    expect(db.executed).toContain('PRAGMA user_version = 3');
+    expect(db.transactionCount).toBe(2);
+  });
+
+  it('v2 -> v3：只执行 v3 迁移并设置 PRAGMA user_version = 3', async () => {
+    const db = new MockSQLiteDatabase(2);
+
+    await expect(migrateDatabase(db)).resolves.toBe(3);
+
+    expect(db.version).toBe(3);
+    expect(db.executedMigrations).toEqual([V3_MIGRATION_SQL]);
+    expect(db.executed).toContain('PRAGMA user_version = 3');
+    expect(db.executed).not.toContain('PRAGMA user_version = 2');
     expect(db.transactionCount).toBe(1);
   });
 
@@ -155,31 +177,33 @@ describe('migrateDatabase：v0 -> v2（Mock 契约）', () => {
     expect(migrationIndex).toBeGreaterThanOrEqual(CONNECTION_PRAGMAS.length);
   });
 
-  it('v2 幂等：重复调用不再重复执行建表、索引或版本写入', async () => {
+  it('v3 幂等：重复调用不再重复执行建表、索引或版本写入', async () => {
     const db = new MockSQLiteDatabase(0);
 
     await migrateDatabase(db);
     const executedAfterFirstRun = db.executed.length;
     const createTableCountAfterFirstRun = countCreateTableStatements(db);
 
-    await expect(migrateDatabase(db)).resolves.toBe(2);
-    await expect(migrateDatabase(db)).resolves.toBe(2);
+    await expect(migrateDatabase(db)).resolves.toBe(3);
+    await expect(migrateDatabase(db)).resolves.toBe(3);
 
-    expect(db.version).toBe(2);
+    expect(db.version).toBe(3);
     expect(db.executed).toHaveLength(executedAfterFirstRun + 2 * CONNECTION_PRAGMAS.length);
     expect(countCreateTableStatements(db)).toBe(createTableCountAfterFirstRun);
     expect(countCreateTableStatements(db)).toBe(V1_TABLE_NAMES.length);
     expect(countExecuted(db, 'PRAGMA user_version = 1')).toBe(1);
     expect(countExecuted(db, 'PRAGMA user_version = 2')).toBe(1);
+    expect(countExecuted(db, 'PRAGMA user_version = 3')).toBe(1);
     expect(countExecuted(db, V1_MIGRATION_SQL)).toBe(1);
     expect(countExecuted(db, V2_MIGRATION_SQL)).toBe(1);
-    expect(db.transactionCount).toBe(2);
+    expect(countExecuted(db, V3_MIGRATION_SQL)).toBe(1);
+    expect(db.transactionCount).toBe(3);
   });
 
   it('版本已是最新时只重放连接 PRAGMA，不写任何迁移 SQL、不开事务', async () => {
-    const db = new MockSQLiteDatabase(2);
+    const db = new MockSQLiteDatabase(3);
 
-    await expect(migrateDatabase(db)).resolves.toBe(2);
+    await expect(migrateDatabase(db)).resolves.toBe(3);
 
     expect(db.executed).toEqual([...CONNECTION_PRAGMAS]);
     expect(db.transactionCount).toBe(0);
@@ -212,11 +236,11 @@ describe('migrateDatabase：v0 -> v2（Mock 契约）', () => {
 });
 
 describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
-  it('v0 -> v2：建表 11 张、内置 4 种周类型、app_settings.cycle_mode_enabled 默认为 0', async () => {
+  it('v0 -> v3：建表 11 张、内置 4 种周类型、app_settings.cycle_mode_enabled 默认为 0', async () => {
     const db = createTestSqliteDb();
     try {
-      await expect(migrateTestDb(db)).resolves.toBe(2);
-      await expect(getSchemaVersion(db)).resolves.toBe(2);
+      await expect(migrateTestDb(db)).resolves.toBe(3);
+      await expect(getSchemaVersion(db)).resolves.toBe(3);
 
       const tables = await db.getAllAsync<{ name: string }>(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
@@ -236,13 +260,21 @@ describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
       expect(weekTypes.map((row) => row.code)).toEqual(['plain', 'strength', 'endurance', 'deload']);
       expect(weekTypes.map((row) => row.id)).toEqual(BUILTIN_WEEK_TYPES.map((weekType) => weekType.id));
 
-      // v2 索引存在
+      // v2 / v3 索引存在
       const indexes = (
         await db.getAllAsync<{ name: string }>(
           `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`
         )
       ).map((row) => row.name);
-      expect(indexes).toEqual(expect.arrayContaining(['ix_sets_inheritance', 'ix_sessions_week_type']));
+      expect(indexes).toEqual(
+        expect.arrayContaining([
+          'ix_sets_inheritance',
+          'ix_sessions_week_type',
+          'ix_sessions_calendar',
+          'ix_sets_session_working',
+          'ix_sets_exercise_history',
+        ])
+      );
 
       // plans.is_archived 已由 v2 添加
       const planColumns = await tableColumns(db, 'plans');
@@ -255,13 +287,13 @@ describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
     }
   });
 
-  it('v0 -> v2：再次调用 migrateDatabase 幂等（版本仍为 2、内置周类型不重复）', async () => {
+  it('v0 -> v3：再次调用 migrateDatabase 幂等（版本仍为 3、内置周类型不重复）', async () => {
     const db = createTestSqliteDb();
     try {
       await migrateTestDb(db);
-      await expect(migrateTestDb(db)).resolves.toBe(2);
-      await expect(migrateTestDb(db)).resolves.toBe(2);
-      await expect(getSchemaVersion(db)).resolves.toBe(2);
+      await expect(migrateTestDb(db)).resolves.toBe(3);
+      await expect(migrateTestDb(db)).resolves.toBe(3);
+      await expect(getSchemaVersion(db)).resolves.toBe(3);
 
       const count = await db.getFirstAsync<{ count: number }>(
         'SELECT COUNT(*) AS count FROM week_types'
@@ -276,7 +308,7 @@ describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
     }
   });
 
-  it('v1 -> v2：老库升级后 plans 增加 is_archived 列、写入 cycle_mode_enabled = 0 且保留原有数据', async () => {
+  it('v1 -> v3：老库升级后 plans 增加 is_archived 列、写入 cycle_mode_enabled = 0 且保留原有数据', async () => {
     const db = await createV1Database();
     try {
       await expect(getSchemaVersion(db)).resolves.toBe(1);
@@ -294,8 +326,8 @@ describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
          VALUES ('p-legacy', '老计划', NULL, 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL, 0)`
       );
 
-      await expect(migrateTestDb(db)).resolves.toBe(2);
-      await expect(getSchemaVersion(db)).resolves.toBe(2);
+      await expect(migrateTestDb(db)).resolves.toBe(3);
+      await expect(getSchemaVersion(db)).resolves.toBe(3);
 
       const legacy = await db.getFirstAsync<{ id: string; name: string; is_archived: number }>(
         `SELECT id, name, is_archived FROM plans WHERE id = 'p-legacy'`
@@ -313,11 +345,19 @@ describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
           `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`
         )
       ).map((row) => row.name);
-      expect(indexes).toEqual(expect.arrayContaining(['ix_sets_inheritance', 'ix_sessions_week_type']));
+      expect(indexes).toEqual(
+        expect.arrayContaining([
+          'ix_sets_inheritance',
+          'ix_sessions_week_type',
+          'ix_sessions_calendar',
+          'ix_sets_session_working',
+          'ix_sets_exercise_history',
+        ])
+      );
 
       // 重复迁移仍幂等（ALTER TABLE 不会因列已存在而失败）
-      await expect(migrateTestDb(db)).resolves.toBe(2);
-      await expect(getSchemaVersion(db)).resolves.toBe(2);
+      await expect(migrateTestDb(db)).resolves.toBe(3);
+      await expect(getSchemaVersion(db)).resolves.toBe(3);
     } finally {
       db.close();
     }
@@ -326,7 +366,7 @@ describe('migrateDatabase：真实内存 SQLite（node:sqlite）', () => {
   it('全新库写入内置动作后 app_settings.cycle_mode_enabled 仍为 0', async () => {
     const db = await createSeededTestDb();
     try {
-      expect(db.schemaVersion).toBe(2);
+      expect(db.schemaVersion).toBe(3);
       expect(db.seededExerciseCount).toBe(35);
       const row = await db.getFirstAsync<{ value: string }>(
         `SELECT value FROM app_settings WHERE key = 'cycle_mode_enabled'`

@@ -450,6 +450,28 @@ export default function IndexScreen() {
             </Text>
           </Pressable>
         </View>
+        <View style={styles.entryRow}>
+          <Pressable
+            onPress={() => router.push('/stats')}
+            accessibilityRole="button"
+            accessibilityLabel="进入统计"
+            style={({ pressed }) => [styles.entryCard, pressed && styles.pressed]}
+          >
+            <Text style={styles.entryTitle}>统计</Text>
+            <Text style={styles.entryHint}>训练日历 · 动作历史曲线与 PR</Text>
+            <Text style={styles.entryAction}>查看 →</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/settings/data')}
+            accessibilityRole="button"
+            accessibilityLabel="进入数据与备份"
+            style={({ pressed }) => [styles.entryCard, pressed && styles.pressed]}
+          >
+            <Text style={styles.entryTitle}>数据备份</Text>
+            <Text style={styles.entryHint}>导出 / 导入 JSON 全量备份</Text>
+            <Text style={styles.entryAction}>管理 →</Text>
+          </Pressable>
+        </View>
 
         <View style={styles.section}>
           <SectionTitle
@@ -543,7 +565,15 @@ export default function IndexScreen() {
           ) : (
             <View style={styles.sessionList}>
               {recentSessions.map((session) => (
-                <View key={session.id} style={styles.sessionCard}>
+                <Pressable
+                  key={session.id}
+                  onPress={() => router.push(`/workout/${session.id}`)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`复盘训练日志：${
+                    session.title?.trim() || '训练日志'
+                  }`}
+                  style={({ pressed }) => [styles.sessionCard, pressed && styles.pressed]}
+                >
                   <View style={styles.sessionHeader}>
                     <Text style={styles.sessionDate}>
                       {formatSessionDate(session.localDate)}
@@ -553,10 +583,13 @@ export default function IndexScreen() {
                   <Text style={styles.sessionTitle} numberOfLines={1}>
                     {session.title?.trim() || '训练日志'}
                   </Text>
-                  <Text style={styles.sessionMeta}>
-                    {formatSessionDuration(session.startedAt, session.endedAt)}
-                  </Text>
-                </View>
+                  <View style={styles.sessionFooter}>
+                    <Text style={styles.sessionMeta}>
+                      {formatSessionDuration(session.startedAt, session.endedAt)}
+                    </Text>
+                    <Text style={styles.sessionAction}>复盘 →</Text>
+                  </View>
+                </Pressable>
               ))}
             </View>
           )}
@@ -1058,6 +1091,17 @@ const styles = StyleSheet.create({
   sessionMeta: {
     fontSize: 13,
     color: colors.textMuted,
+  },
+  sessionFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  sessionAction: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.accent,
   },
   footerNote: {
     fontSize: 12,

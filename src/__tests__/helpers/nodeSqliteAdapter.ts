@@ -356,7 +356,7 @@ export function createTestSqliteDb(options: CreateTestSqliteDbOptions = {}): Nod
  * 迁移与常用夹具
  * ----------------------------------------------------------------------------------------------- */
 
-/** 运行完整迁移（v0 → LATEST_SCHEMA_VERSION，含连接 PRAGMA、v2 索引与 cycle_mode_enabled 默认值） */
+/** 运行完整迁移（v0 → LATEST_SCHEMA_VERSION，含连接 PRAGMA、v2 / v3 索引与 cycle_mode_enabled 默认值） */
 export async function migrateTestDb(db: NodeSqliteDatabaseAdapter): Promise<number> {
   return migrateDatabase(db as unknown as Parameters<typeof migrateDatabase>[0]);
 }

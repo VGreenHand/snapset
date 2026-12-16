@@ -1,0 +1,671 @@
+import type { SetType, TrackingType } from '../types/domain';
+import { calculateSetVolume, getSetTotalReps } from './workout';
+
+/**
+ * 统计、训练日历与 PR 的纯函数领域逻辑：不依赖 IO、数据库或 React Native，可在 Node 环境直接单测。
+ * 口径与 docs/PLAN.md §4.4 及 src/domain/workout.ts 保持一致：
+ * - 正式组 = `setType === 'normal'` 且已完成且未软删除；热身组、未完成组、软删除组一律排除；
+ * - 总容量 = Σ(`weight_kg` × 次数)，单侧动作按双侧计（优先左右侧次数之和，未分侧时 2 × reps）；
+ * - 计时动作只统计 `durationSeconds`，助力动作只比较 `assistWeightKg`，均不混入负重容量。
+ */
+
+/** 单动作历史曲线时间范围：近 1 个月 / 近 3 个月 / 近 1 年 / 全部 */
+export type ChartRange = '1m' | '3m' | '1y' | 'all';
+
+/** 时间范围选项（界面顺序） */
+export const CHART_RANGES: readonly ChartRange[] = ['1m', '3m', '1y', 'all'];
+
+/** 时间范围对应的回溯月数；null 表示不限制 */
+const RANGE_MONTHS: Record<ChartRange, number | null> = {
+  '1m': 1,
+  '3m': 3,
+  '1y': 12,
+  all: null,
+};
+
+/**
+ * 单动作历史行：训练组字段 + 所属训练日志的日期 / 训练周类型 / 标题。
+ * 仓库层 `getExerciseHistoryRows` 与 `listExercisesWithPRSummary` 返回该形状；
+ * `isWarmup` 为热身组标记（保留在历史时间线中供灰标展示，统计与 PR 计算一律排除）。
+ */
+export interface ExerciseHistoryRow {
+  /** 训练组 id */
+  id: string;
+  sessionId: string;
+  sessionExerciseId: string | null;
+  exerciseId: string;
+  /** 训练日志本地日期 YYYY-MM-DD */
+  localDate: string;
+  /** 训练周类型名称；无记录时回落「不分周」 */
+  weekTypeName: string;
+  sessionTitle: string | null;
+  sessionStartedAt: string;
+  sessionEndedAt: string | null;
+  setIndex: number;
+  setType: SetType;
+  targetReps: number | null;
+  weightKg: number | null;
+  reps: number | null;
+  repsLeft: number | null;
+  repsRight: number | null;
+  durationSeconds: number | null;
+  assistWeightKg: number | null;
+  isCompleted: boolean;
+  /** 热身组标记（`setType === 'warmup'` 的显式布尔镜像） */
+  isWarmup: boolean;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  serverSeq: number;
+}
+
+function roundTo(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function asFiniteNumber(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function isDeletedRow(row: Pick<ExerciseHistoryRow, 'deletedAt'>): boolean {
+  return row.deletedAt != null;
+}
+
+/** 已完成且未软删除（含热身组） */
+function isActiveCompletedRow(row: ExerciseHistoryRow): boolean {
+  return !isDeletedRow(row) && row.isCompleted !== false;
+}
+
+function isWarmupRow(row: Pick<ExerciseHistoryRow, 'isWarmup' | 'setType'>): boolean {
+  return row.isWarmup === true || row.setType === 'warmup';
+}
+
+/** 统计口径的正式组：已完成、未软删除、非热身组 */
+function isWorkingRow(row: ExerciseHistoryRow): boolean {
+  return isActiveCompletedRow(row) && !isWarmupRow(row);
+}
+
+/**
+ * 单组「次数」口径（图表 / PR 用，单侧动作为每侧次数）：
+ * 优先取 reps；未填 reps 且为单侧动作时回落到左右侧次数的较大值。
+ */
+function getSetWorkingReps(
+  row: Pick<ExerciseHistoryRow, 'reps' | 'repsLeft' | 'repsRight'>,
+  isUnilateral: boolean
+): number | null {
+  const reps = asFiniteNumber(row.reps);
+  if (reps != null) {
+    return reps;
+  }
+  if (!isUnilateral) {
+    return null;
+  }
+  const left = asFiniteNumber(row.repsLeft);
+  const right = asFiniteNumber(row.repsRight);
+  if (left == null && right == null) {
+    return null;
+  }
+  return Math.max(left ?? 0, right ?? 0);
+}
+
+/** 单组总次数（容量口径）：与 src/domain/workout.ts 的 getSetTotalReps 完全一致 */
+function getSetTotalRepsForRow(
+  row: Pick<ExerciseHistoryRow, 'reps' | 'repsLeft' | 'repsRight'>,
+  isUnilateral: boolean
+): number {
+  return getSetTotalReps(
+    { reps: row.reps, repsLeft: row.repsLeft, repsRight: row.repsRight },
+    isUnilateral
+  );
+}
+
+function compareRowsChronologically(a: ExerciseHistoryRow, b: ExerciseHistoryRow): number {
+  return (
+    a.localDate.localeCompare(b.localDate) ||
+    (a.sessionStartedAt ?? '').localeCompare(b.sessionStartedAt ?? '') ||
+    a.sessionId.localeCompare(b.sessionId) ||
+    a.setIndex - b.setIndex ||
+    (a.createdAt ?? '').localeCompare(b.createdAt ?? '') ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+function parseLocalDate(localDate: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(localDate);
+  if (!match) {
+    return null;
+  }
+  return {
+    year: Number(match[1]),
+    month: Number(match[2]),
+    day: Number(match[3]),
+  };
+}
+
+/** 把 YYYY-MM-DD 平移 deltaMonths 个月；月末溢出时夹到目标月最后一天 */
+function shiftLocalDateMonths(localDate: string, deltaMonths: number): string {
+  const parts = parseLocalDate(localDate);
+  if (!parts) {
+    return localDate;
+  }
+  const totalMonths = parts.year * 12 + (parts.month - 1) + deltaMonths;
+  const year = Math.floor(totalMonths / 12);
+  const month = (((totalMonths % 12) + 12) % 12) + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const day = Math.min(parts.day, lastDay);
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** 单动作历史曲线节点：三种记录方式共用同一形状，非当前记录方式的字段为 null */
+export interface ExerciseChartPoint {
+  localDate: string;
+  /** 当日训练周类型名称；同一天多场不同周类型时以「 / 」连接 */
+  weekTypeName: string;
+  /** 当日正式组数（不含热身组） */
+  totalWorkingSets: number;
+  /** 当日正式组总次数（单侧动作按左右侧总次数，与容量口径一致） */
+  totalReps: number;
+  /** 负重 × 次数：当日正式组最大负重 MAX(weight_kg) */
+  weight: number | null;
+  /** 负重 × 次数 / 助力 × 次数：当日正式组单组最高次数 MAX(reps) */
+  reps: number | null;
+  /** 负重 × 次数：当日正式组总容量 */
+  volume: number | null;
+  /** 计时：当日正式组最长单组时长 MAX(duration_seconds) */
+  maxDuration: number | null;
+  /** 计时：当日正式组总时长 SUM(duration_seconds) */
+  totalDuration: number | null;
+  /** 助力 × 次数：当日正式组最小助力 MIN(assist_weight_kg) */
+  minAssist: number | null;
+}
+
+/**
+ * 单动作历史曲线按天聚合：
+ * - 时间范围以数据中最近一次有效正式组的日期为锚点回溯（避免长期没练时曲线空白），
+ *   只保留锚点当天与回溯窗口内的日期；
+ * - 同一天的多个训练组 / 多场训练日志合并为一个节点，排除热身组、未完成组与软删除组；
+ * - 返回按 localDate 升序排列的节点，便于直接绘制折线图。
+ */
+export function buildExerciseChartSeries(
+  rows: readonly ExerciseHistoryRow[],
+  trackingType: TrackingType,
+  isUnilateral: boolean,
+  range: ChartRange = 'all'
+): ExerciseChartPoint[] {
+  const workingRows = rows.filter(isWorkingRow).sort(compareRowsChronologically);
+  if (workingRows.length === 0) {
+    return [];
+  }
+
+  const anchorLocalDate = workingRows[workingRows.length - 1].localDate;
+  const months = RANGE_MONTHS[range] ?? null;
+  const cutoffLocalDate =
+    months == null ? null : shiftLocalDateMonths(anchorLocalDate, -months);
+
+  const groups = new Map<string, ExerciseHistoryRow[]>();
+  for (const row of workingRows) {
+    if (cutoffLocalDate != null && row.localDate < cutoffLocalDate) {
+      continue;
+    }
+    const existing = groups.get(row.localDate);
+    if (existing) {
+      existing.push(row);
+    } else {
+      groups.set(row.localDate, [row]);
+    }
+  }
+
+  const points: ExerciseChartPoint[] = [];
+  for (const [localDate, dayRows] of Array.from(groups.entries())) {
+    points.push(aggregateChartDay(localDate, dayRows, trackingType, isUnilateral));
+  }
+  return points;
+}
+
+function aggregateChartDay(
+  localDate: string,
+  dayRows: readonly ExerciseHistoryRow[],
+  trackingType: TrackingType,
+  isUnilateral: boolean
+): ExerciseChartPoint {
+  const weekTypeNames: string[] = [];
+  for (const row of dayRows) {
+    const name = row.weekTypeName?.trim() || '不分周';
+    if (!weekTypeNames.includes(name)) {
+      weekTypeNames.push(name);
+    }
+  }
+
+  const totalWorkingSets = dayRows.length;
+  const totalReps = roundTo(
+    dayRows.reduce((sum, row) => sum + getSetTotalRepsForRow(row, isUnilateral), 0),
+    2
+  );
+
+  const point: ExerciseChartPoint = {
+    localDate,
+    weekTypeName: weekTypeNames.join(' / '),
+    totalWorkingSets,
+    totalReps,
+    weight: null,
+    reps: null,
+    volume: null,
+    maxDuration: null,
+    totalDuration: null,
+    minAssist: null,
+  };
+
+  if (trackingType === 'duration') {
+    let maxDuration: number | null = null;
+    let totalDuration = 0;
+    for (const row of dayRows) {
+      const duration = asFiniteNumber(row.durationSeconds);
+      if (duration == null) {
+        continue;
+      }
+      totalDuration += duration;
+      if (maxDuration == null || duration > maxDuration) {
+        maxDuration = duration;
+      }
+    }
+    point.maxDuration = maxDuration;
+    point.totalDuration = totalDuration;
+    return point;
+  }
+
+  if (trackingType === 'assist_reps') {
+    let minAssist: number | null = null;
+    let maxReps: number | null = null;
+    for (const row of dayRows) {
+      const assist = asFiniteNumber(row.assistWeightKg);
+      if (assist != null && (minAssist == null || assist < minAssist)) {
+        minAssist = assist;
+      }
+      const reps = getSetWorkingReps(row, isUnilateral);
+      if (reps != null && (maxReps == null || reps > maxReps)) {
+        maxReps = reps;
+      }
+    }
+    point.minAssist = minAssist;
+    point.reps = maxReps;
+    return point;
+  }
+
+  let maxWeight: number | null = null;
+  let maxReps: number | null = null;
+  let volume = 0;
+  for (const row of dayRows) {
+    const weight = asFiniteNumber(row.weightKg);
+    if (weight != null && (maxWeight == null || weight > maxWeight)) {
+      maxWeight = weight;
+    }
+    const reps = getSetWorkingReps(row, isUnilateral);
+    if (reps != null && (maxReps == null || reps > maxReps)) {
+      maxReps = reps;
+    }
+    volume += calculateSetVolume(
+      {
+        setType: 'normal',
+        isCompleted: true,
+        weightKg: row.weightKg,
+        reps: row.reps,
+        repsLeft: row.repsLeft,
+        repsRight: row.repsRight,
+      },
+      { trackingType: 'weight_reps', isUnilateral }
+    );
+  }
+  point.weight = maxWeight;
+  point.reps = maxReps;
+  point.volume = roundTo(volume, 2);
+  return point;
+}
+
+/** 最大重量 PR（含对应 reps 与日期） */
+export interface MaxWeightPR {
+  weightKg: number;
+  reps: number | null;
+  localDate: string;
+}
+
+/** 单次（单场训练日志）最大容量 PR */
+export interface MaxVolumePR {
+  volumeKg: number;
+  sessionId: string;
+  localDate: string;
+}
+
+/** 同次数最大重量 PR 条目 */
+export interface RepMaxWeightPR {
+  reps: number;
+  weightKg: number;
+  localDate: string;
+}
+
+/** 最长单组时长 PR */
+export interface DurationPR {
+  durationSeconds: number;
+  localDate: string;
+}
+
+/** 单次（单场训练日志）总时长 PR */
+export interface SessionDurationPR {
+  totalDurationSeconds: number;
+  sessionId: string;
+  localDate: string;
+}
+
+/** 最小助力 PR（助力越小越强） */
+export interface MinAssistPR {
+  assistWeightKg: number;
+  reps: number | null;
+  localDate: string;
+}
+
+/** 单组最高次数 PR */
+export interface MaxRepsPR {
+  reps: number;
+  assistWeightKg: number | null;
+  localDate: string;
+}
+
+/**
+ * 单动作 PR 汇总：一次返回三种记录方式各自适用的字段，不适用的字段为 null / 空数组。
+ * 所有 PR 一律排除热身组、未完成组和软删除组；破纪录日期取首次达成该成绩的日期。
+ */
+export interface ExercisePRs {
+  maxWeight: MaxWeightPR | null;
+  maxVolume: MaxVolumePR | null;
+  maxWeightByReps: RepMaxWeightPR[];
+  longestSet: DurationPR | null;
+  maxSessionDuration: SessionDurationPR | null;
+  minAssist: MinAssistPR | null;
+  maxReps: MaxRepsPR | null;
+}
+
+/**
+ * 单动作 PR 计算：
+ * - 负重 × 次数：最大重量 PR、单次最大容量 PR（按训练日志汇总总容量）、同次数最大重量 PR 列表
+ *   （按 reps 升序去重，记录该次数下的最大 weight_kg 与首次达成日期）；
+ * - 计时：最长单组时长 PR、单次总时长 PR；
+ * - 助力 × 次数：最小助力 PR、单组最高次数 PR；
+ * 同成绩并列时保留更早达成的日期；同最大重量 / 同最小助力并列时优先对应次数更高的一组。
+ */
+export function computeExercisePRs(
+  rows: readonly ExerciseHistoryRow[],
+  trackingType: TrackingType,
+  isUnilateral: boolean
+): ExercisePRs {
+  const workingRows = rows.filter(isWorkingRow).sort(compareRowsChronologically);
+  const prs: ExercisePRs = {
+    maxWeight: null,
+    maxVolume: null,
+    maxWeightByReps: [],
+    longestSet: null,
+    maxSessionDuration: null,
+    minAssist: null,
+    maxReps: null,
+  };
+
+  if (trackingType === 'duration') {
+    computeDurationPRs(workingRows, prs);
+    return prs;
+  }
+
+  if (trackingType === 'assist_reps') {
+    computeAssistPRs(workingRows, isUnilateral, prs);
+    return prs;
+  }
+
+  computeWeightRepsPRs(workingRows, isUnilateral, prs);
+  return prs;
+}
+
+function computeWeightRepsPRs(
+  workingRows: readonly ExerciseHistoryRow[],
+  isUnilateral: boolean,
+  prs: ExercisePRs
+): void {
+  const repMaxMap = new Map<number, RepMaxWeightPR>();
+  const sessionVolumes = new Map<string, { sessionId: string; localDate: string; volume: number }>();
+
+  for (const row of workingRows) {
+    const weight = asFiniteNumber(row.weightKg);
+    const reps = getSetWorkingReps(row, isUnilateral);
+
+    if (weight != null) {
+      if (
+        prs.maxWeight == null ||
+        weight > prs.maxWeight.weightKg ||
+        (weight === prs.maxWeight.weightKg &&
+          reps != null &&
+          (prs.maxWeight.reps == null || reps > prs.maxWeight.reps))
+      ) {
+        prs.maxWeight = { weightKg: weight, reps, localDate: row.localDate };
+      }
+
+      if (reps != null) {
+        const existing = repMaxMap.get(reps);
+        if (existing == null || weight > existing.weightKg) {
+          repMaxMap.set(reps, { reps, weightKg: weight, localDate: row.localDate });
+        }
+      }
+    }
+
+    const volume = calculateSetVolume(
+      {
+        setType: 'normal',
+        isCompleted: true,
+        weightKg: row.weightKg,
+        reps: row.reps,
+        repsLeft: row.repsLeft,
+        repsRight: row.repsRight,
+      },
+      { trackingType: 'weight_reps', isUnilateral }
+    );
+    const sessionEntry = sessionVolumes.get(row.sessionId);
+    if (sessionEntry) {
+      sessionEntry.volume += volume;
+    } else {
+      sessionVolumes.set(row.sessionId, {
+        sessionId: row.sessionId,
+        localDate: row.localDate,
+        volume,
+      });
+    }
+  }
+
+  for (const entry of Array.from(sessionVolumes.values())) {
+    const volumeKg = roundTo(entry.volume, 2);
+    if (prs.maxVolume == null || volumeKg > prs.maxVolume.volumeKg) {
+      prs.maxVolume = {
+        volumeKg,
+        sessionId: entry.sessionId,
+        localDate: entry.localDate,
+      };
+    }
+  }
+
+  prs.maxWeightByReps = Array.from(repMaxMap.values()).sort(
+    (left, right) => left.reps - right.reps
+  );
+}
+
+function computeDurationPRs(
+  workingRows: readonly ExerciseHistoryRow[],
+  prs: ExercisePRs
+): void {
+  const sessionDurations = new Map<
+    string,
+    { sessionId: string; localDate: string; totalDuration: number }
+  >();
+
+  for (const row of workingRows) {
+    const duration = asFiniteNumber(row.durationSeconds);
+    if (duration != null) {
+      if (prs.longestSet == null || duration > prs.longestSet.durationSeconds) {
+        prs.longestSet = { durationSeconds: duration, localDate: row.localDate };
+      }
+    }
+
+    const add = duration ?? 0;
+    const sessionEntry = sessionDurations.get(row.sessionId);
+    if (sessionEntry) {
+      sessionEntry.totalDuration += add;
+    } else {
+      sessionDurations.set(row.sessionId, {
+        sessionId: row.sessionId,
+        localDate: row.localDate,
+        totalDuration: add,
+      });
+    }
+  }
+
+  for (const entry of Array.from(sessionDurations.values())) {
+    if (
+      prs.maxSessionDuration == null ||
+      entry.totalDuration > prs.maxSessionDuration.totalDurationSeconds
+    ) {
+      prs.maxSessionDuration = {
+        totalDurationSeconds: entry.totalDuration,
+        sessionId: entry.sessionId,
+        localDate: entry.localDate,
+      };
+    }
+  }
+}
+
+function computeAssistPRs(
+  workingRows: readonly ExerciseHistoryRow[],
+  isUnilateral: boolean,
+  prs: ExercisePRs
+): void {
+  for (const row of workingRows) {
+    const assist = asFiniteNumber(row.assistWeightKg);
+    const reps = getSetWorkingReps(row, isUnilateral);
+
+    if (assist != null) {
+      if (
+        prs.minAssist == null ||
+        assist < prs.minAssist.assistWeightKg ||
+        (assist === prs.minAssist.assistWeightKg &&
+          reps != null &&
+          (prs.minAssist.reps == null || reps > prs.minAssist.reps))
+      ) {
+        prs.minAssist = { assistWeightKg: assist, reps, localDate: row.localDate };
+      }
+    }
+
+    if (reps != null) {
+      if (
+        prs.maxReps == null ||
+        reps > prs.maxReps.reps ||
+        (reps === prs.maxReps.reps &&
+          assist != null &&
+          (prs.maxReps.assistWeightKg == null || assist < prs.maxReps.assistWeightKg))
+      ) {
+        prs.maxReps = { reps, assistWeightKg: assist, localDate: row.localDate };
+      }
+    }
+  }
+}
+
+/** 详情页时间线中的单个训练组（保留热身组并标记 isWarmup 供灰标展示） */
+export interface ExerciseHistoryTimelineSet {
+  id: string;
+  setIndex: number;
+  setType: SetType;
+  isWarmup: boolean;
+  weightKg: number | null;
+  reps: number | null;
+  repsLeft: number | null;
+  repsRight: number | null;
+  durationSeconds: number | null;
+  assistWeightKg: number | null;
+  isCompleted: boolean;
+  completedAt: string | null;
+}
+
+/** 按训练日志分组后的历史记录（详情页下方时间线） */
+export interface ExerciseHistorySessionGroup {
+  sessionId: string;
+  localDate: string;
+  weekTypeName: string;
+  sessionTitle: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  /** 该动作在本场训练日志内的全部已完成训练组（含热身组），按 setIndex 升序 */
+  sets: ExerciseHistoryTimelineSet[];
+  workingSetCount: number;
+  warmupSetCount: number;
+}
+
+/**
+ * 把单动作历史行按训练日志分组，供详情页时间线展示：
+ * - 保留热身组并设置 `isWarmup: true`（灰标展示），排除未完成组与软删除组；
+ * - 每组内部按 setIndex / createdAt 升序排列；
+ * - 分组按训练时间倒序（最近一次在前），日期取自训练日志的 localDate。
+ */
+export function groupExerciseHistoryBySession(
+  rows: readonly ExerciseHistoryRow[]
+): ExerciseHistorySessionGroup[] {
+  const groups = new Map<string, ExerciseHistoryRow[]>();
+  for (const row of rows) {
+    if (!isActiveCompletedRow(row)) {
+      continue;
+    }
+    const existing = groups.get(row.sessionId);
+    if (existing) {
+      existing.push(row);
+    } else {
+      groups.set(row.sessionId, [row]);
+    }
+  }
+
+  const result: ExerciseHistorySessionGroup[] = [];
+  for (const sessionRows of Array.from(groups.values())) {
+    const first = sessionRows[0];
+    const sortedRows = [...sessionRows].sort(
+      (left, right) =>
+        left.setIndex - right.setIndex ||
+        (left.createdAt ?? '').localeCompare(right.createdAt ?? '') ||
+        left.id.localeCompare(right.id)
+    );
+    const sets: ExerciseHistoryTimelineSet[] = sortedRows.map((row) => ({
+      id: row.id,
+      setIndex: row.setIndex,
+      setType: row.setType,
+      isWarmup: isWarmupRow(row),
+      weightKg: row.weightKg,
+      reps: row.reps,
+      repsLeft: row.repsLeft,
+      repsRight: row.repsRight,
+      durationSeconds: row.durationSeconds,
+      assistWeightKg: row.assistWeightKg,
+      isCompleted: row.isCompleted,
+      completedAt: row.completedAt,
+    }));
+    const warmupSetCount = sets.filter((set) => set.isWarmup).length;
+
+    result.push({
+      sessionId: first.sessionId,
+      localDate: first.localDate,
+      weekTypeName: first.weekTypeName?.trim() || '不分周',
+      sessionTitle: first.sessionTitle,
+      startedAt: first.sessionStartedAt,
+      endedAt: first.sessionEndedAt,
+      sets,
+      workingSetCount: sets.length - warmupSetCount,
+      warmupSetCount,
+    });
+  }
+
+  return result.sort(
+    (left, right) =>
+      right.localDate.localeCompare(left.localDate) ||
+      right.startedAt.localeCompare(left.startedAt) ||
+      left.sessionId.localeCompare(right.sessionId)
+  );
+}

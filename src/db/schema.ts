@@ -264,6 +264,22 @@ CREATE INDEX IF NOT EXISTS ix_sessions_week_type ON workout_sessions(week_type_i
 INSERT OR IGNORE INTO app_settings (key, value) VALUES ('cycle_mode_enabled', '0');
 `;
 
+/**
+ * v3 迁移（M3）：统计 / 训练日历 / 单动作历史查询索引。
+ * - ix_sessions_calendar：按月范围扫描未删除训练日志并按 local_date 分组（覆盖 id / title / started_at）；
+ * - ix_sets_session_working：从训练日志回表训练组时直接命中「正式组 + 已完成 + 未软删除」过滤；
+ * - ix_sets_exercise_history：单动作历史查询按 (exercise_id, is_completed, deleted_at) 定位训练组。
+ * 全部使用 CREATE INDEX IF NOT EXISTS，可平滑升级已存在的 v1 / v2 库。
+ */
+export const V3_MIGRATION_SQL = `
+CREATE INDEX IF NOT EXISTS ix_sessions_calendar
+  ON workout_sessions(local_date, started_at, id, title) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_sets_session_working
+  ON workout_sets(session_id, set_type, is_completed, deleted_at);
+CREATE INDEX IF NOT EXISTS ix_sets_exercise_history
+  ON workout_sets(exercise_id, is_completed, deleted_at, session_id);
+`;
+
 /** 模板相关表：不得出现任何重量列 */
 export const TEMPLATE_TABLE_NAMES = ['plans', 'plan_exercises', 'plan_exercise_targets'] as const;
 

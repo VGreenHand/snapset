@@ -13,7 +13,11 @@ import {
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 
+import { exportPlanTemplate } from '../../src/db/repositories/templateShareRepo';
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import type {
@@ -54,6 +58,15 @@ const TRACKING_OPTIONS: readonly TrackingType[] = [
   'duration',
   'assist_reps',
 ];
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function buildTemplateFileName(planId: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `snapset-template-${planId.slice(0, 8)}-${stamp}.json`;
+}
 
 /**
  * 训练计划详情：一份共享动作清单 + 按训练周类型正交的目标组数 / 次数（秒数）/ 休息秒。
@@ -116,6 +129,10 @@ export default function PlanDetailScreen() {
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [starting, setStarting] = useState(false);
+
+  const [shareVisible, setShareVisible] = useState(false);
+  const [shareBusy, setShareBusy] = useState<'file' | 'clipboard' | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
 
   const refresh = useCallback(
     async (targetPlanId: string) => {
@@ -470,6 +487,59 @@ export default function PlanDetailScreen() {
     }
   };
 
+  const handleOpenShare = () => {
+    setShareError(null);
+    setShareBusy(null);
+    setShareVisible(true);
+  };
+
+  const handleShareTemplateFile = async () => {
+    if (!planId || shareBusy != null) {
+      return;
+    }
+    setShareBusy('file');
+    setShareError(null);
+    try {
+      const template = await exportPlanTemplate(undefined, planId);
+      const json = JSON.stringify(template, null, 2);
+      const file = new File(Paths.cache, buildTemplateFileName(planId));
+      file.create({ overwrite: true, intermediates: true });
+      await file.write(json);
+      if (!(await Sharing.isAvailableAsync())) {
+        throw new Error('当前设备不支持系统分享，无法调起保存。');
+      }
+      await Sharing.shareAsync(file.uri, {
+        mimeType: 'application/json',
+        dialogTitle: '分享训练计划模板',
+        UTI: 'public.json',
+      });
+      setShareVisible(false);
+    } catch (error) {
+      setShareError(describeError(error));
+    } finally {
+      setShareBusy(null);
+    }
+  };
+
+  const handleCopyTemplateJson = async () => {
+    if (!planId || shareBusy != null) {
+      return;
+    }
+    setShareBusy('clipboard');
+    setShareError(null);
+    try {
+      const template = await exportPlanTemplate(undefined, planId);
+      const json = JSON.stringify(template, null, 2);
+      await Clipboard.setStringAsync(json);
+      setShareVisible(false);
+      Alert.alert('已复制模板', '训练计划模板 JSON 文本已复制到剪贴板。');
+    } catch (error) {
+      setShareError(describeError(error));
+    } finally {
+      setShareBusy(null);
+    }
+  };
+
   const handleStartWorkout = async () => {
     if (!planId || starting) {
       return;
@@ -607,6 +677,21 @@ export default function PlanDetailScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
+        <Pressable
+          onPress={handleOpenShare}
+          accessibilityRole="button"
+          accessibilityLabel="分享训练计划模板"
+          style={({ pressed }) => [styles.shareEntry, pressed && styles.pressed]}
+        >
+          <View style={styles.shareEntryText}>
+            <Text style={styles.shareEntryTitle}>分享模板</Text>
+            <Text style={styles.shareEntryHint}>
+              仅动作清单与目标组次 · 不含重量与个人训练记录
+            </Text>
+          </View>
+          <Text style={styles.shareEntryGlyph}>→</Text>
+        </Pressable>
+
         <View style={styles.weekTypeCard}>
           {cycleModeEnabled ? (
             <>
@@ -1034,6 +1119,40 @@ export default function PlanDetailScreen() {
           {renameError ? <Text style={styles.errorText}>{renameError}</Text> : null}
         </View>
       </SheetModal>
+
+      <SheetModal
+        visible={shareVisible}
+        title="分享训练计划模板"
+        onClose={() => {
+          if (shareBusy == null) {
+            setShareVisible(false);
+          }
+        }}
+      >
+        <View style={styles.shareSheet}>
+          <Text style={styles.sharePlanName}>{plan.name}</Text>
+          <View style={styles.shareNotice}>
+            <Text style={styles.shareNoticeText}>
+              仅包含动作清单与目标组次，不含任何重量与个人训练记录
+            </Text>
+          </View>
+          <PrimaryButton
+            label="分享模板文件"
+            loading={shareBusy === 'file'}
+            disabled={shareBusy != null}
+            onPress={() => void handleShareTemplateFile()}
+            accessibilityLabel="分享模板文件"
+          />
+          <SecondaryButton
+            label="复制模板 JSON 文本"
+            loading={shareBusy === 'clipboard'}
+            disabled={shareBusy != null}
+            onPress={() => void handleCopyTemplateJson()}
+            accessibilityLabel="复制模板 JSON 文本"
+          />
+          {shareError ? <Text style={styles.errorText}>{shareError}</Text> : null}
+        </View>
+      </SheetModal>
     </Screen>
   );
 }
@@ -1163,6 +1282,38 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     color: colors.textMuted,
+  },
+  shareEntry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 60,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  shareEntryText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  shareEntryTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  shareEntryHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textMuted,
+  },
+  shareEntryGlyph: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: colors.accent,
   },
   itemList: {
     gap: spacing.md,
@@ -1414,6 +1565,28 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.danger,
+  },
+  shareSheet: {
+    gap: spacing.sm,
+  },
+  sharePlanName: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  shareNotice: {
+    marginBottom: spacing.xs,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.warmupSoft,
+    borderWidth: 1,
+    borderColor: colors.warmupBorder,
+  },
+  shareNoticeText: {
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: '600',
+    color: colors.warmup,
   },
   pressed: {
     opacity: 0.6,

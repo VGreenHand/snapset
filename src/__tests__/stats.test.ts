@@ -1,0 +1,396 @@
+import {
+  buildExerciseChartSeries,
+  computeExercisePRs,
+  type ExerciseHistoryRow,
+} from '../domain/stats';
+import { calculateSetVolume } from '../domain/workout';
+import {
+  getDaySessionSummaries,
+  getMonthlyCalendar,
+} from '../db/repositories/statsRepo';
+import {
+  createSeededTestDb,
+  SEED_EXERCISE_IDS,
+  testUuid,
+  type SeededTestDb,
+} from './helpers/nodeSqliteAdapter';
+
+function makeHistoryRow(overrides: Partial<ExerciseHistoryRow> = {}): ExerciseHistoryRow {
+  return {
+    id: overrides.id ?? testUuid(),
+    sessionId: overrides.sessionId ?? 'sess-1',
+    sessionExerciseId: overrides.sessionExerciseId ?? 'se-1',
+    exerciseId: overrides.exerciseId ?? SEED_EXERCISE_IDS.benchPress,
+    localDate: overrides.localDate ?? '2026-12-10',
+    weekTypeName: overrides.weekTypeName ?? '力量周',
+    sessionTitle: overrides.sessionTitle ?? '胸肩日',
+    sessionStartedAt: overrides.sessionStartedAt ?? '2026-12-10T10:00:00.000Z',
+    sessionEndedAt: overrides.sessionEndedAt ?? '2026-12-10T11:00:00.000Z',
+    setIndex: overrides.setIndex ?? 1,
+    setType: overrides.setType ?? 'normal',
+    targetReps: overrides.targetReps ?? 8,
+    weightKg: overrides.weightKg ?? 80,
+    reps: overrides.reps ?? 8,
+    repsLeft: overrides.repsLeft ?? null,
+    repsRight: overrides.repsRight ?? null,
+    durationSeconds: overrides.durationSeconds ?? null,
+    assistWeightKg: overrides.assistWeightKg ?? null,
+    isCompleted: overrides.isCompleted ?? true,
+    isWarmup: overrides.isWarmup ?? (overrides.setType === 'warmup'),
+    completedAt: overrides.completedAt ?? '2026-12-10T10:05:00.000Z',
+    createdAt: overrides.createdAt ?? '2026-12-10T10:05:00.000Z',
+    updatedAt: overrides.updatedAt ?? '2026-12-10T10:05:00.000Z',
+    deletedAt: overrides.deletedAt ?? null,
+    serverSeq: overrides.serverSeq ?? 0,
+  };
+}
+
+describe('M3 统计与总容量算法（DoD #2）', () => {
+  test('双侧负重动作容量手算对拍：80kg × 8次 = 640kg', () => {
+    const vol = calculateSetVolume(
+      { setType: 'normal', isCompleted: true, weightKg: 80, reps: 8, repsLeft: null, repsRight: null },
+      { trackingType: 'weight_reps', isUnilateral: false }
+    );
+    expect(vol).toBe(640);
+  });
+
+  test('单侧动作容量按双侧计算：未分侧 20kg × 10次 × 2 = 400kg；分侧 20kg × (10+9) = 380kg', () => {
+    const symmetricVol = calculateSetVolume(
+      { setType: 'normal', isCompleted: true, weightKg: 20, reps: 10, repsLeft: null, repsRight: null },
+      { trackingType: 'weight_reps', isUnilateral: true }
+    );
+    expect(symmetricVol).toBe(400);
+
+    const splitVol = calculateSetVolume(
+      { setType: 'normal', isCompleted: true, weightKg: 20, reps: 10, repsLeft: 10, repsRight: 9 },
+      { trackingType: 'weight_reps', isUnilateral: true }
+    );
+    expect(splitVol).toBe(380);
+  });
+
+  test('热身组与未完成组容量恒为 0', () => {
+    const warmupVol = calculateSetVolume(
+      { setType: 'warmup', isCompleted: true, weightKg: 60, reps: 10, repsLeft: null, repsRight: null },
+      { trackingType: 'weight_reps', isUnilateral: false }
+    );
+    expect(warmupVol).toBe(0);
+
+    const incompleteVol = calculateSetVolume(
+      { setType: 'normal', isCompleted: false, weightKg: 100, reps: 5, repsLeft: null, repsRight: null },
+      { trackingType: 'weight_reps', isUnilateral: false }
+    );
+    expect(incompleteVol).toBe(0);
+  });
+
+  test('计时动作与助力动作不混入负重容量', () => {
+    const durationVol = calculateSetVolume(
+      { setType: 'normal', isCompleted: true, weightKg: 50, reps: 10, repsLeft: null, repsRight: null },
+      { trackingType: 'duration', isUnilateral: false }
+    );
+    expect(durationVol).toBe(0);
+
+    const assistVol = calculateSetVolume(
+      { setType: 'normal', isCompleted: true, weightKg: 25, reps: 8, repsLeft: null, repsRight: null },
+      { trackingType: 'assist_reps', isUnilateral: false }
+    );
+    expect(assistVol).toBe(0);
+  });
+
+  test('软删除组、热身组与未完成组在曲线聚合与 PR 计算中全部排除', () => {
+    const rows: ExerciseHistoryRow[] = [
+      makeHistoryRow({ id: 'w1', setType: 'warmup', isWarmup: true, weightKg: 200, reps: 12 }),
+      makeHistoryRow({ id: 'd1', deletedAt: '2026-12-10T12:00:00.000Z', weightKg: 180, reps: 5 }),
+      makeHistoryRow({ id: 'u1', isCompleted: false, weightKg: 150, reps: 5 }),
+      makeHistoryRow({ id: 'n1', weightKg: 80, reps: 8, setIndex: 1 }),
+      makeHistoryRow({ id: 'n2', weightKg: 85, reps: 6, setIndex: 2 }),
+    ];
+
+    const series = buildExerciseChartSeries(rows, 'weight_reps', false, 'all');
+    expect(series).toHaveLength(1);
+    expect(series[0].weight).toBe(85);
+    expect(series[0].reps).toBe(8);
+    expect(series[0].volume).toBe(80 * 8 + 85 * 6); // 640 + 510 = 1150
+    expect(series[0].totalWorkingSets).toBe(2);
+
+    const prs = computeExercisePRs(rows, 'weight_reps', false);
+    expect(prs.maxWeight).toEqual({ weightKg: 85, reps: 6, localDate: '2026-12-10' });
+    expect(prs.maxVolume).toEqual({ volumeKg: 1150, sessionId: 'sess-1', localDate: '2026-12-10' });
+  });
+});
+
+describe('M3 单动作历史曲线与 PR 计算（DoD #3）', () => {
+  test('负重 × 次数：重量 / 次数(MAX) / 容量三口径、时间范围过滤及同次数最大重量 PR', () => {
+    const rows: ExerciseHistoryRow[] = [
+      // 4 个月前（近 3 月范围应排除）
+      makeHistoryRow({
+        id: 'old-1',
+        sessionId: 's-old',
+        localDate: '2026-07-01',
+        weightKg: 70,
+        reps: 10,
+      }),
+      // 11 月 1 日
+      makeHistoryRow({
+        id: 'nov-1',
+        sessionId: 's-nov',
+        localDate: '2026-11-01',
+        weightKg: 80,
+        reps: 8,
+        setIndex: 1,
+      }),
+      makeHistoryRow({
+        id: 'nov-2',
+        sessionId: 's-nov',
+        localDate: '2026-11-01',
+        weightKg: 90,
+        reps: 5,
+        setIndex: 2,
+      }),
+      // 12 月 10 日（同次数 8 次刷新至 85kg，5 次刷新至 95kg）
+      makeHistoryRow({
+        id: 'dec-1',
+        sessionId: 's-dec',
+        localDate: '2026-12-10',
+        weightKg: 85,
+        reps: 8,
+        setIndex: 1,
+      }),
+      makeHistoryRow({
+        id: 'dec-2',
+        sessionId: 's-dec',
+        localDate: '2026-12-10',
+        weightKg: 95,
+        reps: 5,
+        setIndex: 2,
+      }),
+      makeHistoryRow({
+        id: 'dec-3',
+        sessionId: 's-dec',
+        localDate: '2026-12-10',
+        weightKg: 75,
+        reps: 10,
+        setIndex: 3,
+      }),
+    ];
+
+    const allSeries = buildExerciseChartSeries(rows, 'weight_reps', false, 'all');
+    expect(allSeries).toHaveLength(3);
+    expect(allSeries[2]).toMatchObject({
+      localDate: '2026-12-10',
+      weight: 95,
+      reps: 10, // MAX(reps)
+      volume: 85 * 8 + 95 * 5 + 75 * 10, // 680 + 475 + 750 = 1905
+      totalWorkingSets: 3,
+      totalReps: 23,
+    });
+
+    const threeMonthSeries = buildExerciseChartSeries(rows, 'weight_reps', false, '3m');
+    expect(threeMonthSeries.map((p) => p.localDate)).toEqual(['2026-11-01', '2026-12-10']);
+
+    const prs = computeExercisePRs(rows, 'weight_reps', false);
+    expect(prs.maxWeight).toEqual({ weightKg: 95, reps: 5, localDate: '2026-12-10' });
+    expect(prs.maxVolume).toEqual({ volumeKg: 1905, sessionId: 's-dec', localDate: '2026-12-10' });
+    expect(prs.maxWeightByReps).toEqual([
+      { reps: 5, weightKg: 95, localDate: '2026-12-10' },
+      { reps: 8, weightKg: 85, localDate: '2026-12-10' },
+      { reps: 10, weightKg: 75, localDate: '2026-12-10' },
+    ]);
+  });
+
+  test('计时动作与助力动作曲线与 PR 口径正确', () => {
+    const durationRows: ExerciseHistoryRow[] = [
+      makeHistoryRow({
+        id: 'p1',
+        sessionId: 's-p1',
+        exerciseId: SEED_EXERCISE_IDS.plank,
+        localDate: '2026-12-01',
+        weightKg: null,
+        reps: null,
+        durationSeconds: 60,
+        setIndex: 1,
+      }),
+      makeHistoryRow({
+        id: 'p2',
+        sessionId: 's-p1',
+        exerciseId: SEED_EXERCISE_IDS.plank,
+        localDate: '2026-12-01',
+        weightKg: null,
+        reps: null,
+        durationSeconds: 75,
+        setIndex: 2,
+      }),
+    ];
+
+    const dSeries = buildExerciseChartSeries(durationRows, 'duration', false, 'all');
+    expect(dSeries[0].maxDuration).toBe(75);
+    expect(dSeries[0].totalDuration).toBe(135);
+    expect(dSeries[0].volume).toBeNull();
+
+    const dPrs = computeExercisePRs(durationRows, 'duration', false);
+    expect(dPrs.longestSet).toEqual({ durationSeconds: 75, localDate: '2026-12-01' });
+    expect(dPrs.maxSessionDuration).toEqual({
+      totalDurationSeconds: 135,
+      sessionId: 's-p1',
+      localDate: '2026-12-01',
+    });
+
+    const assistRows: ExerciseHistoryRow[] = [
+      makeHistoryRow({
+        id: 'a1',
+        sessionId: 's-a1',
+        exerciseId: SEED_EXERCISE_IDS.assistedPullUp,
+        localDate: '2026-12-02',
+        weightKg: null,
+        assistWeightKg: 20,
+        reps: 10,
+        setIndex: 1,
+      }),
+      makeHistoryRow({
+        id: 'a2',
+        sessionId: 's-a1',
+        exerciseId: SEED_EXERCISE_IDS.assistedPullUp,
+        localDate: '2026-12-02',
+        weightKg: null,
+        assistWeightKg: 10,
+        reps: 8,
+        setIndex: 2,
+      }),
+    ];
+
+    const aSeries = buildExerciseChartSeries(assistRows, 'assist_reps', false, 'all');
+    expect(aSeries[0].minAssist).toBe(10);
+    expect(aSeries[0].reps).toBe(10);
+    expect(aSeries[0].volume).toBeNull();
+
+    const aPrs = computeExercisePRs(assistRows, 'assist_reps', false);
+    expect(aPrs.minAssist).toEqual({ assistWeightKg: 10, reps: 8, localDate: '2026-12-02' });
+    expect(aPrs.maxReps).toEqual({ reps: 10, assistWeightKg: 20, localDate: '2026-12-02' });
+  });
+});
+
+describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', () => {
+  let db: SeededTestDb;
+
+  beforeEach(async () => {
+    db = await createSeededTestDb();
+  });
+
+  afterEach(async () => {
+    await db.closeAsync();
+  });
+
+  test('getMonthlyCalendar 与 getDaySessionSummaries 口径一致（热身/软删除排除、单侧×2、计时独立）', async () => {
+    const s1 = testUuid();
+    const se1 = testUuid();
+    const se2 = testUuid();
+    const se3 = testUuid();
+    const now = '2026-12-15T10:00:00.000Z';
+
+    await db.runAsync(
+      `INSERT INTO workout_sessions (id, title, local_date, started_at, ended_at, status, created_at, updated_at)
+       VALUES (?, '胸背日', '2026-12-15', ?, ?, 'done', ?, ?)`,
+      [s1, now, now, now, now]
+    );
+    await db.runAsync(
+      `INSERT INTO session_exercises (id, session_id, exercise_id, position, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, ?), (?, ?, ?, 1, ?, ?), (?, ?, ?, 2, ?, ?)`,
+      [
+        se1, s1, SEED_EXERCISE_IDS.benchPress, now, now,
+        se2, s1, SEED_EXERCISE_IDS.oneArmDumbbellRow, now, now,
+        se3, s1, SEED_EXERCISE_IDS.plank, now, now,
+      ]
+    );
+    // 卧推正式组 80*8=640 + 卧推热身组(排除) + 单臂划船单侧 20*10*2=400 + 平板支撑 90s + 软删除组(排除)
+    await db.runAsync(
+      `INSERT INTO workout_sets
+         (id, session_id, session_exercise_id, exercise_id, set_index, set_type, weight_kg, reps, duration_seconds, is_completed, created_at, updated_at, deleted_at)
+       VALUES
+         (?, ?, ?, ?, 1, 'normal', 80, 8, NULL, 1, ?, ?, NULL),
+         (?, ?, ?, ?, 2, 'warmup', 60, 10, NULL, 1, ?, ?, NULL),
+         (?, ?, ?, ?, 3, 'normal', 20, 10, NULL, 1, ?, ?, NULL),
+         (?, ?, ?, ?, 4, 'normal', NULL, NULL, 90, 1, ?, ?, NULL),
+         (?, ?, ?, ?, 5, 'normal', 100, 10, NULL, 1, ?, ?, ?)`,
+      [
+        testUuid(), s1, se1, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), s1, se1, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), s1, se2, SEED_EXERCISE_IDS.oneArmDumbbellRow, now, now,
+        testUuid(), s1, se3, SEED_EXERCISE_IDS.plank, now, now,
+        testUuid(), s1, se1, SEED_EXERCISE_IDS.benchPress, now, now, now,
+      ]
+    );
+
+    const month = await getMonthlyCalendar(db, '2026-12');
+    expect(month).toHaveLength(1);
+    expect(month[0]).toMatchObject({
+      localDate: '2026-12-15',
+      sessionCount: 1,
+      workingSetCount: 3,
+      totalVolumeKg: 1040, // 640 + 400
+      totalDurationSeconds: 90,
+      summaryTitles: ['胸背日'],
+    });
+
+    const dayCards = await getDaySessionSummaries(db, '2026-12-15');
+    expect(dayCards).toHaveLength(1);
+    expect(dayCards[0]).toMatchObject({
+      sessionId: s1,
+      title: '胸背日',
+      workingSetCount: 3,
+      totalVolumeKg: 1040,
+      totalDurationSeconds: 90,
+      exerciseNames: ['杠铃卧推', '单臂哑铃划船', '平板支撑'],
+    });
+  });
+
+  test('10,000 组数据集下训练日历切月查询 ≤ 200ms 且 EXPLAIN QUERY PLAN 命中索引', async () => {
+    const TOTAL_SESSIONS = 200; // 分布 10 个月，每月 20 场，每场 50 组 = 10,000 组
+    const SETS_PER_SESSION = 50;
+    const now = '2026-12-15T10:00:00.000Z';
+
+    await db.withTransactionAsync(async () => {
+      for (let s = 0; s < TOTAL_SESSIONS; s += 1) {
+        const month = (s % 10) + 1;
+        const day = (Math.floor(s / 10) % 28) + 1;
+        const localDate = `2026-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const sid = `bench-sess-${s}`;
+        await db.runAsync(
+          `INSERT INTO workout_sessions (id, title, local_date, started_at, ended_at, status, created_at, updated_at)
+           VALUES (?, '性能测试日', ?, ?, ?, 'done', ?, ?)`,
+          [sid, localDate, now, now, now, now]
+        );
+        for (let k = 0; k < SETS_PER_SESSION; k += 1) {
+          await db.runAsync(
+            `INSERT INTO workout_sets
+               (id, session_id, exercise_id, set_index, set_type, weight_kg, reps, is_completed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'normal', 80, 8, 1, ?, ?)`,
+            [`bench-set-${s}-${k}`, sid, SEED_EXERCISE_IDS.benchPress, k + 1, now, now]
+          );
+        }
+      }
+    });
+
+    const countRow = await db.getFirstAsync<{ c: number }>('SELECT COUNT(*) AS c FROM workout_sets');
+    expect(countRow?.c).toBe(10000);
+
+    const planRows = await db.getAllAsync<{ detail: string }>(
+      `EXPLAIN QUERY PLAN
+       SELECT s.local_date, COUNT(DISTINCT s.id), COUNT(ws.id)
+       FROM workout_sessions s
+       LEFT JOIN workout_sets ws
+         ON ws.session_id = s.id AND ws.deleted_at IS NULL AND ws.is_completed = 1 AND ws.set_type = 'normal'
+       LEFT JOIN exercises e ON e.id = ws.exercise_id
+       WHERE s.deleted_at IS NULL AND s.local_date >= '2026-06-01' AND s.local_date < '2026-07-01'
+       GROUP BY s.local_date
+       ORDER BY s.local_date ASC`
+    );
+    const planText = planRows.map((r) => r.detail).join(' | ');
+    expect(planText).toMatch(/USING (COVERING )?INDEX/i);
+
+    const t0 = Date.now();
+    const june = await getMonthlyCalendar(db, '2026-06');
+    const elapsedMs = Date.now() - t0;
+
+    expect(june.length).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThanOrEqual(200);
+  });
+});

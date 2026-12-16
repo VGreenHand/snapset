@@ -1,4 +1,4 @@
-import { V1_MIGRATION_SQL, V2_MIGRATION_SQL } from './schema';
+import { V1_MIGRATION_SQL, V2_MIGRATION_SQL, V3_MIGRATION_SQL } from './schema';
 
 /** 迁移所需的最小数据库能力，便于不依赖原生模块做单元测试 */
 export interface MigrationDatabase {
@@ -24,12 +24,20 @@ export const MIGRATIONS: readonly Migration[] = [
     name: 'v2_m2_plans_and_inheritance_indexes',
     sql: V2_MIGRATION_SQL,
   },
+  {
+    version: 3,
+    name: 'v3_m3_stats_indexes',
+    sql: V3_MIGRATION_SQL,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(
   (max, migration) => Math.max(max, migration.version),
   0
 );
+
+/** 当前应用支持的 schema 版本（LATEST_SCHEMA_VERSION 的别名，便于按 CURRENT_SCHEMA_VERSION 语义引用） */
+export const CURRENT_SCHEMA_VERSION = LATEST_SCHEMA_VERSION;
 
 /** 开启 WAL 与外键约束（每个连接都要执行一次） */
 export async function applyConnectionPragmas(
@@ -56,7 +64,7 @@ export function getPendingMigrations(currentVersion: number): Migration[] {
 }
 
 /**
- * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v2）。
+ * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v3）。
  * 每个版本一个事务，迁移 SQL 与 `PRAGMA user_version` 同事务提交；
  * 版本已是最新时不写任何 SQL，可安全重复调用。
  */

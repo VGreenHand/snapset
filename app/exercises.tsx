@@ -182,11 +182,24 @@ export default function ExercisesScreen() {
                   {trackingTypeLabel(exercise.trackingType)}
                 </Text>
               </View>
-              <View style={styles.tags}>
-                {exercise.isUnilateral ? (
-                  <Tag label="单侧" tone="accent" />
-                ) : null}
-                {!seedIds.has(exercise.id) ? <Tag label="自定义" /> : null}
+              <View style={styles.rowActions}>
+                <View style={styles.tags}>
+                  {exercise.isUnilateral ? (
+                    <Tag label="单侧" tone="accent" />
+                  ) : null}
+                  {!seedIds.has(exercise.id) ? <Tag label="自定义" /> : null}
+                </View>
+                <Pressable
+                  onPress={() => router.push(`/stats/exercise/${exercise.id}`)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`查看${exercise.name}的历史曲线与 PR`}
+                  style={({ pressed }) => [
+                    styles.historyButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.historyButtonLabel}>历史曲线 / PR</Text>
+                </Pressable>
               </View>
             </View>
           ))
@@ -370,6 +383,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
+  },
+  rowActions: {
+    alignItems: 'flex-end',
+    gap: spacing.xs,
+  },
+  historyButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyButtonLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.accent,
   },
   bottomBar: {
     paddingHorizontal: spacing.lg,

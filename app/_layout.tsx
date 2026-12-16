@@ -23,6 +23,8 @@ export default function RootLayout() {
         <Stack.Screen name="exercises" />
         <Stack.Screen name="plans/index" />
         <Stack.Screen name="plans/[id]" />
+        <Stack.Screen name="stats/index" />
+        <Stack.Screen name="stats/exercise/[id]" />
       </Stack>
       <StatusBar style="dark" />
     </SafeAreaProvider>
