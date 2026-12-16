@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享（来源：流水 9）
-- 当前状态：🔶 待验收（来源：流水 9）
-- 最近刷新：流水 9（来源：流水 9）
-- 最新基线：M3 功能与自动化验证已完成（`npm run typecheck` 通过，14 套件 / 150 条单测全绿），并已打 `x86_64` Release APK 在 MuMu（Android 15）完成首轮手测；已定位 3 项体验问题并确认第 4 项跟进策略，待落地修复与复测（来源：流水 9）
-- 下一步：先落地首轮 MuMu 手测确认的 4 项修复（历史日志只读复盘页、返回动画改为 pop 左到右、删除历史训练日志、正式组完成后重量跟进后续未完成正式组）并补齐回归单测，重装 MuMu 复测通过后验收 M3（来源：流水 9）
-- 阻塞项 / 去向：无（来源：流水 9）
+- 当前阶段 / 任务：M3 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享（来源：流水 10）
+- 当前状态：🔶 待验收（来源：流水 10）
+- 最近刷新：流水 10（来源：流水 10）
+- 最新基线：M3 首轮 MuMu 手测 4 项修复与 12 条回归单测已全部落地（`npm run typecheck` 退出码 `0`；Jest **15 套件 / 162 用例**全通过；`GLOSSARY.md` 禁用术语 0 命中）；已按 Obsidian 经验编好 `x86_64` Debug 包（`85,069,265` 字节）装入 MuMu（Android 15）并跑通 Metro 热重载，完成计划创建、模板分享/导入预览、计划详情返回与按计划开练实测，剩余清单项暂停待续测（来源：流水 10）
+- 下一步：通过 `dsh --profile headless --permission-mode danger-full-access --approval-policy never`（PowerShell 7.7）在 MuMu（Debug + Metro）完成剩余 7 项端到端清单复测（正式组重量向后跟进核验、历史训练日志只读复盘页、统计日历与单动作曲线、数据备份、删除历史训练日志刷新、`logcat` 零报错、还原 `displayId=2` 分辨率），确认无误后打包最终 `x86_64` Release APK 并验收 M3（来源：流水 10）
+- 阻塞项 / 去向：无（来源：流水 10）
 
 ## 2. 里程碑任务清单
 
@@ -319,3 +319,36 @@
 1. **首轮 MuMu 手测 4 项修复尚未实施**：上述复盘只读视图、返回动画、删历史记录、正式组重量跟进 4 项已在交接前暂停实施，工作区保持在 M3 基线（14 套件 / 150 用例全绿）；下轮会话可直接开工修复并补回归单测。
 2. **M3 其余真机项待复测**：1 万组日历切月真机冷渲染计时、SVG 折线图触摸、系统文件分享/导入与双通道模板分享待下轮重装 MuMu 一并验证。
 3. **外层统一提交**：按 `AGENTS.md` 纪律未自行执行 `git commit` / `git push`，留待外层提交（收尾提交建议：`docs(ledger): 流水 9 — 完成 M3 统计视图、JSON 备份与模板分享`）。
+
+## 流水 10 — 2026-12-17 落地 M3 首轮手测 4 项修复、补齐回归单测并打通 Debug 包 + Metro 调试流
+
+**类型**：实现方收尾与模拟器阶段复测（M3 保持 `🔶 待验收`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **落地首轮 MuMu 手测确认的 4 项修复**：
+  1. **历史训练日志只读复盘页**：在 `src/db/repositories/sessionRepo.ts` 新增 `getSessionReview(id)`（按 `id` 读取已完成/历史训练日志、未软删训练组及对应动作含已归档动作，不干扰进行中会话）；在 `app/workout/[id].tsx` 区分进行中与历史只读复盘视图，不存在或已软删时展示空态与返回按钮。
+  2. **返回动画改为从左到右 pop**：在 `app/_layout.tsx` 增补 `animationTypeForReplace: 'pop'`，并将 `app/workout/[id].tsx`、`app/stats/exercise/[id].tsx`、`app/plans/[id].tsx` 的返回按钮统一改为 `router.canGoBack() ? router.back() : router.replace(...)`。
+  3. **单事务删除历史训练日志与联动刷新**：在 `src/db/repositories/sessionRepo.ts` 新增单事务 `softDeleteSession(sessionId)`（同步软删 `workout_sessions` 与对应 `workout_sets`，不触碰其他会话）；在 `src/store/workoutStore.ts` 新增 `deleteHistorySession` 与 `refreshRecentSessions`；在 `app/workout/[id].tsx` 复盘页提供二次确认删除入口，删除返回后首页「最近完成」（`app/index.tsx`）与统计日历（`app/stats/index.tsx` `useFocusEffect`）自动刷新。
+  4. **正式组完成后重量向后跟进（方案 A）**：在 `src/domain/workout.ts` 抽离纯函数 `computeWeightFollowForwardUpdates`（仅正式组打勾完成触发，将 `weightKg` / `assistWeightKg` 同步给同动作后续未完成正式组，保留用户手改过的非空后续组，热身组与计时动作不触发）；在 `src/store/workoutStore.ts` 追踪会话内手改记录并在 `completeSet` 时同步落盘 SQLite。
+- **补齐回归单测**：新增 `src/__tests__/m3.fixes.test.ts`（+12 条用例，覆盖历史复盘读取、单事务软删与隔离、删除后统计/首页排除、重量向后跟进纯函数与 Store + SQLite 落盘）。
+- **Android 调试流优化与 MuMu（Android 15）阶段实测**：
+  - 采纳本地经验加固 `android/build.gradle`（CMake 短路径 `D:/s/<module>`、`-DCMAKE_OBJECT_PATH_MAX=240`、阿里云 Maven 镜像）与 `android/gradle.properties`（`-Xmx4096m`），编出 `x86_64` Debug APK 装入 MuMu（`127.0.0.1:16384`）并跑通 `npx expo start --port 8081 --localhost` Metro 热重载。
+  - 已在 MuMu 实测通过：首次开库 `dbOpenMs=223ms` 且零 JS 报错；新建训练计划 `PushDay` 并添加「杠铃卧推」；模板分享（剪贴板 JSON 导出，零重量字段、零个人记录）；`app/plans/[id].tsx` 返回按钮（pop）；导入模板（剪贴板粘贴预览）；按计划开练生成 3 组「杠铃卧推」。
+  - 后续清单实测按用户指令暂停（已确认 `dsh` 在 Windows 下通过 `--permission-mode danger-full-access --approval-policy never` 调用 PowerShell 7.7 可完整接管长程 `adb` 测试）。
+
+### 证据指针
+
+- 4 项修复实现：`src/db/repositories/sessionRepo.ts:191,328`、`src/domain/workout.ts:173`、`src/store/workoutStore.ts:20,388,390,795,1017,1022`、`app/_layout.tsx:19`、`app/workout/[id].tsx`、`app/plans/[id].tsx`、`app/stats/exercise/[id].tsx`、`app/index.tsx`
+- 回归单测套件：`src/__tests__/m3.fixes.test.ts`
+- 类型检查：`npm run typecheck`（`tsc --noEmit`）→ 退出码 `0`
+- 单元测试：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**15 suites / 162 tests 全通过**）
+- 术语扫描：改动及新增 9 个文件扫描 `GLOSSARY.md` `_Avoid_` 禁用词 → `0` 命中
+- Debug APK 产物（本地构建，不入库）：`android/app/build/outputs/apk/debug/app-debug.apk`（`85,069,265` 字节，2026-12-16 `23:50:29`，`x86_64`；MuMu Android 15 首次开库 `dbOpenMs=223ms`）
+
+### 未验证 / 待办项
+
+1. **MuMu 剩余清单项待续测**：正式组重量向后跟进结果核验、完成训练 → 历史训练日志只读复盘页、统计日历 / 单动作曲线（SVG 折线图触摸与维度切换）、数据备份页、删除历史训练日志与首页/统计刷新、全程 `logcat` 校验，以及还原 MuMu `displayId=2` 临时分辨率（`wm size reset -d 2` / `wm density reset -d 2`）。
+2. **M3 封版 Release APK 未重打**：上述调试阶段使用的是 Debug + Metro 包，待全部清单复测通过后，再按单引号锁定 `'-PreactNativeArchitectures=x86_64'` 重打最终 Release APK 供 M3 验收。
+3. **工作区未提交文件**：含本次修复改动与回归单测，以及 Expo 自动更新的 `tsconfig.json` 与既有未提交 `package-lock.json`；按 `AGENTS.md` 纪律未执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 10 — 落地 M3 首轮手测 4 项修复与回归单测`）。

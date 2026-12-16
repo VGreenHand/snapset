@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type {
+  Exercise,
   SessionExercise,
   SessionStatus,
   WorkoutSession,
@@ -10,10 +11,18 @@ import { getDatabase, withTransactionAsync } from '../database';
 import { newId, nowIso, toLocalDate } from '../ids';
 import { WEEK_TYPE_IDS } from '../schema';
 import { getWeekTypeById } from './cycleRepo';
-import { getExerciseById } from './exerciseRepo';
+import {
+  getExerciseById,
+  mapExerciseRow,
+  type ExerciseRow,
+} from './exerciseRepo';
 import { queryInheritedWeight } from './inheritanceRepo';
 import { getPlanWithDetails } from './planRepo';
-import { mapWorkoutSetRow, type WorkoutSetRow } from './setRepo';
+import {
+  listSetsBySession,
+  mapWorkoutSetRow,
+  type WorkoutSetRow,
+} from './setRepo';
 import {
   clearRestTimerState,
   getActivePhaseId,
@@ -164,6 +173,76 @@ export async function getSessionById(
   return row ? mapSessionRow(row) : null;
 }
 
+/** 历史训练日志只读复盘所需的数据快照 */
+export interface SessionReview {
+  session: WorkoutSession;
+  sessionExercises: SessionExercise[];
+  /** 该训练日志下未软删除的训练组 */
+  sets: WorkoutSet[];
+  /** 训练组 / 动作快照引用的动作信息（含已归档动作，便于历史复盘展示名称） */
+  exercises: Exercise[];
+}
+
+/**
+ * 按 id 读取任一份训练日志的只读复盘数据：训练日志本体 + 未软删除的动作快照与训练组。
+ * 不要求 status='active'，也不读写 app_settings.active_session_id，因此查看历史不会干扰
+ * 正在进行的训练日志；训练日志不存在或已软删除时返回 null。
+ */
+export async function getSessionReview(
+  id: string,
+  db?: SQLiteDatabase
+): Promise<SessionReview | null> {
+  const database = db ?? (await getDatabase());
+  const sessionRow = await database.getFirstAsync<SessionRow>(
+    'SELECT * FROM workout_sessions WHERE id = ? AND deleted_at IS NULL',
+    [id]
+  );
+  if (!sessionRow) {
+    return null;
+  }
+
+  const [sessionExercises, sets] = await Promise.all([
+    listSessionExercises(id, database),
+    listSetsBySession(id, database),
+  ]);
+
+  const exerciseIds: string[] = [];
+  const seenExerciseIds = new Set<string>();
+  for (const sessionExercise of sessionExercises) {
+    if (seenExerciseIds.has(sessionExercise.exerciseId)) {
+      continue;
+    }
+    seenExerciseIds.add(sessionExercise.exerciseId);
+    exerciseIds.push(sessionExercise.exerciseId);
+  }
+  for (const set of sets) {
+    if (seenExerciseIds.has(set.exerciseId)) {
+      continue;
+    }
+    seenExerciseIds.add(set.exerciseId);
+    exerciseIds.push(set.exerciseId);
+  }
+
+  const exercises: Exercise[] = [];
+  for (const exerciseId of exerciseIds) {
+    // 历史日志可能引用已归档 / 已软删除的动作，复盘仍应展示当时的动作名称。
+    const row = await database.getFirstAsync<ExerciseRow>(
+      'SELECT * FROM exercises WHERE id = ?',
+      [exerciseId]
+    );
+    if (row) {
+      exercises.push(mapExerciseRow(row));
+    }
+  }
+
+  return {
+    session: mapSessionRow(sessionRow),
+    sessionExercises,
+    sets,
+    exercises,
+  };
+}
+
 /** 当前进行中的训练日志（重启后恢复入口） */
 export async function getActiveSession(
   db?: SQLiteDatabase
@@ -232,6 +311,38 @@ export async function discardSession(
     );
     await setActiveSessionId(null, database);
     await clearRestTimerState(database);
+  };
+
+  if (db) {
+    await run(db);
+    return;
+  }
+  await withTransactionAsync(run);
+}
+
+/**
+ * 删除历史训练日志：单事务内同时软删除 workout_sessions 与该会话下的 workout_sets，
+ * 统一写入 deleted_at / updated_at；不触碰其他训练日志（含进行中的会话），
+ * 也不清空 active_session_id 或倒计时运行态。
+ */
+export async function softDeleteSession(
+  sessionId: string,
+  db?: SQLiteDatabase
+): Promise<void> {
+  const run = async (database: SQLiteDatabase): Promise<void> => {
+    const timestamp = nowIso();
+    await database.runAsync(
+      `UPDATE workout_sessions
+       SET deleted_at = ?, updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+      [timestamp, timestamp, sessionId]
+    );
+    await database.runAsync(
+      `UPDATE workout_sets
+       SET deleted_at = ?, updated_at = ?
+       WHERE session_id = ? AND deleted_at IS NULL`,
+      [timestamp, timestamp, sessionId]
+    );
   };
 
   if (db) {

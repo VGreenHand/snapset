@@ -593,7 +593,9 @@ export default function PlanDetailScreen() {
           action={
             <PrimaryButton
               label="返回训练计划列表"
-              onPress={() => router.replace('/plans')}
+              onPress={() =>
+                router.canGoBack() ? router.back() : router.replace('/plans')
+              }
             />
           }
         />

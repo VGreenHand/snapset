@@ -1,4 +1,9 @@
-import type { ExerciseTrackingInfo, SetType, WorkoutSet } from '../types/domain';
+import type {
+  ExerciseTrackingInfo,
+  SetType,
+  TrackingType,
+  WorkoutSet,
+} from '../types/domain';
 
 /** 负重 / 助力步进（kg） */
 export const WEIGHT_STEP_SMALL_KG = 2.5;
@@ -126,6 +131,106 @@ export function calculateSessionStats(items: readonly SessionStatsItem[]): Sessi
 
   stats.totalVolumeKg = roundTo(stats.totalVolumeKg, 2);
   return stats;
+}
+
+/** 重量向后跟进判定所需的最小组信息 */
+export interface WeightFollowForwardSet {
+  id: string;
+  exerciseId: string;
+  setIndex: number;
+  setType: SetType;
+  isCompleted: boolean;
+  deletedAt: string | null;
+  weightKg: number | null;
+  assistWeightKg: number | null;
+}
+
+/** 一条待落盘的重量 / 助力同步补丁 */
+export interface WeightFollowForwardUpdate {
+  setId: string;
+  patch: { weightKg: number } | { assistWeightKg: number };
+}
+
+export interface WeightFollowForwardInput {
+  /** 刚完成打勾的训练组 */
+  completedSet: WeightFollowForwardSet;
+  /** 该动作的记录方式：负重 × 次数同步 weightKg，助力 × 次数同步 assistWeightKg */
+  trackingType: TrackingType;
+  /** 同一训练日志下的全部训练组（可含其他动作） */
+  sets: readonly WeightFollowForwardSet[];
+  /** 本次训练日志中用户手动改过重量 / 助力的训练组 id */
+  manuallyEditedSetIds?: ReadonlySet<string>;
+}
+
+/**
+ * 「正式组完成后重量向后跟进」纯判定（方案 A）：
+ * - 仅正式组打勾完成时触发；热身组、计时动作、未完成 / 已软删除组不触发；
+ * - 只同步给同训练日志、同动作、setIndex 更大的未完成正式组；
+ * - 重量为空的后续组始终补齐；非空但本次会话未被用户手动改过的组也覆盖；
+ * - 已完成组、已软删除组与用户手动改过的非空组保持原值；
+ * - 助力 × 次数动作只读写 assistWeightKg，负重 × 次数动作只读写 weightKg。
+ */
+export function computeWeightFollowForwardUpdates(
+  input: WeightFollowForwardInput
+): WeightFollowForwardUpdate[] {
+  const { completedSet, trackingType, sets } = input;
+  if (
+    completedSet.setType !== 'normal' ||
+    !completedSet.isCompleted ||
+    completedSet.deletedAt != null
+  ) {
+    return [];
+  }
+  if (trackingType === 'duration') {
+    return [];
+  }
+
+  const isAssist = trackingType === 'assist_reps';
+  const sourceWeight = isAssist
+    ? completedSet.assistWeightKg
+    : completedSet.weightKg;
+  if (sourceWeight == null || !Number.isFinite(sourceWeight)) {
+    return [];
+  }
+
+  const manuallyEdited = input.manuallyEditedSetIds ?? new Set<string>();
+  const updates: WeightFollowForwardUpdate[] = [];
+  const ordered = [...sets].sort(
+    (left, right) => left.setIndex - right.setIndex
+  );
+
+  for (const set of ordered) {
+    if (set.id === completedSet.id) {
+      continue;
+    }
+    if (set.exerciseId !== completedSet.exerciseId) {
+      continue;
+    }
+    if (set.deletedAt != null || set.setType !== 'normal' || set.isCompleted) {
+      continue;
+    }
+    if (set.setIndex <= completedSet.setIndex) {
+      continue;
+    }
+
+    const currentWeight = isAssist ? set.assistWeightKg : set.weightKg;
+    // 非空且本次会话被用户手动改过：尊重用户填写的值；空值仍按需求补齐。
+    if (currentWeight != null && manuallyEdited.has(set.id)) {
+      continue;
+    }
+    if (currentWeight === sourceWeight) {
+      continue;
+    }
+
+    updates.push({
+      setId: set.id,
+      patch: isAssist
+        ? { assistWeightKg: sourceWeight }
+        : { weightKg: sourceWeight },
+    });
+  }
+
+  return updates;
 }
 
 export interface RestDurationOptions {

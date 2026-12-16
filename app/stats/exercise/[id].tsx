@@ -580,7 +580,9 @@ export default function ExerciseStatsScreen() {
             action={
               <SecondaryButton
                 label="返回统计"
-                onPress={() => router.replace('/stats')}
+                onPress={() =>
+                  router.canGoBack() ? router.back() : router.replace('/stats')
+                }
               />
             }
           />

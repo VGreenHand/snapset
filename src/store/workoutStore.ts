@@ -17,6 +17,7 @@ import type {
 import {
   adjustRestTimestamp,
   computeRemainingRestSeconds,
+  computeWeightFollowForwardUpdates,
   getRestDurationSeconds,
   retargetRestTimestamp,
   REST_EXTEND_SECONDS,
@@ -56,6 +57,7 @@ import {
   getActiveSession,
   listRecentSessions,
   listSessionExercises,
+  softDeleteSession,
   startSessionFromPlan,
   switchSessionWeekType,
   updateSessionExerciseTargets,
@@ -97,6 +99,18 @@ import {
 
 /** `bootstrap()` 去重，避免 React 重复挂载时并发打开数据库 */
 let bootstrapPromise: Promise<void> | null = null;
+
+/**
+ * 本次训练日志中用户手动改过重量 / 助力的训练组 id。
+ * 只服务于「正式组完成后重量向后跟进」：手动改过的后续组不被覆盖；
+ * 仅内存态，不落库、不参与同步（重启后按继承值重新开始本次会话）。
+ */
+const manuallyEditedWeightSetIds = new Set<string>();
+
+/** 开练 / 结束 / 放弃时清空手动重量编辑标记 */
+function clearManuallyEditedWeightSetIds(): void {
+  manuallyEditedWeightSetIds.clear();
+}
 
 function findSet(
   setsBySessionExercise: Record<string, WorkoutSet[]>,
@@ -370,6 +384,10 @@ export interface WorkoutStoreActions {
   finishWorkout: () => Promise<void>;
   /** 放弃训练：软删除当前训练日志与训练组，清空进行中日志、内存状态与倒计时 */
   discardWorkout: () => Promise<void>;
+  /** 重新读取最近完成的训练日志（返回首页聚焦时刷新） */
+  refreshRecentSessions: () => Promise<void>;
+  /** 删除历史训练日志（软删除），只刷新最近完成列表，不触碰进行中的训练日志 */
+  deleteHistorySession: (sessionId: string) => Promise<void>;
   /** 新建自定义动作并刷新动作列表 */
   createCustomExercise: (input: CreateExerciseInput) => Promise<Exercise>;
   /** 开启 / 关闭周期模式，重算本周生效训练周类型与待确认状态 */
@@ -517,6 +535,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
               })
             : {};
 
+          clearManuallyEditedWeightSetIds();
           set({
             exercises,
             recentSessions,
@@ -564,6 +583,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
     await clearRestTimerState();
     void cancelRestNotification();
+    clearManuallyEditedWeightSetIds();
 
     set({
       activeSession: session,
@@ -616,6 +636,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       excludeSessionId: session.id,
     });
 
+    clearManuallyEditedWeightSetIds();
     set({
       activeSession: session,
       sessionExercises: [sessionExercise],
@@ -706,6 +727,10 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   updateSetFields: async (setId, patch) => {
     const updated = await updateSet(setId, patch);
     if (updated) {
+      // 用户手动改过重量 / 助力：后续正式组完成时不覆盖该组的非空值。
+      if (patch.weightKg !== undefined || patch.assistWeightKg !== undefined) {
+        manuallyEditedWeightSetIds.add(setId);
+      }
       set((state) => ({
         setsBySessionExercise: upsertSet(state.setsBySessionExercise, updated),
       }));
@@ -763,6 +788,38 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     const exercise = get().exercises.find(
       (item) => item.id === completed.exerciseId
     );
+
+    // 正式组完成后重量向后跟进（方案 A）：同会话、同动作、后续未完成正式组。
+    // 仅正式组触发；热身组 / 计时动作返回空；用户手动改过的非空后续组保留原值。
+    if (exercise) {
+      const followForwardUpdates = computeWeightFollowForwardUpdates({
+        completedSet: completed,
+        trackingType: exercise.trackingType,
+        sets: Object.values(get().setsBySessionExercise).flat(),
+        manuallyEditedSetIds: manuallyEditedWeightSetIds,
+      });
+      const syncedSets: WorkoutSet[] = [];
+      for (const update of followForwardUpdates) {
+        try {
+          const saved = await updateSet(update.setId, update.patch);
+          if (saved) {
+            syncedSets.push(saved);
+          }
+        } catch {
+          // 重量跟进是打勾后的增强；单组落盘失败不阻塞完成状态与倒计时。
+        }
+      }
+      if (syncedSets.length > 0) {
+        set((state) => {
+          let next = state.setsBySessionExercise;
+          for (const saved of syncedSets) {
+            next = upsertSet(next, saved);
+          }
+          return { setsBySessionExercise: next };
+        });
+      }
+    }
+
     const sessionExercise = get().sessionExercises.find(
       (item) => item.id === completed.sessionExerciseId
     );
@@ -926,6 +983,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       ? await listRecentSessions()
       : get().recentSessions;
 
+    clearManuallyEditedWeightSetIds();
     set({
       activeSession: null,
       sessionExercises: [],
@@ -944,6 +1002,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     }
     await clearRestTimerState();
     void cancelRestNotification();
+    clearManuallyEditedWeightSetIds();
     set({
       activeSession: null,
       sessionExercises: [],
@@ -953,6 +1012,21 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       restStartTimestamp: null,
       remainingRestSeconds: 0,
     });
+  },
+
+  refreshRecentSessions: async () => {
+    const recentSessions = await listRecentSessions();
+    set({ recentSessions });
+  },
+
+  deleteHistorySession: async (sessionId) => {
+    // 只允许删除历史训练日志；进行中的会话绝不能从复盘入口删除。
+    if (get().activeSession?.id === sessionId) {
+      return;
+    }
+    await softDeleteSession(sessionId);
+    const recentSessions = await listRecentSessions();
+    set({ recentSessions });
   },
 
   createCustomExercise: async (input) => {
@@ -1135,6 +1209,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       excludeSessionId: session.id,
     });
 
+    clearManuallyEditedWeightSetIds();
     set({
       activeSession: session,
       sessionExercises,

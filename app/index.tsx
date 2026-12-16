@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 
 import { WEEK_TYPE_IDS } from '../src/db/schema';
 import { useWorkoutStore } from '../src/store/workoutStore';
@@ -78,6 +78,9 @@ export default function IndexScreen() {
   const needsWeeklyConfirm = useWorkoutStore((state) => state.needsWeeklyConfirm);
   const activePhase = useWorkoutStore((state) => state.activePhase);
   const bootstrap = useWorkoutStore((state) => state.bootstrap);
+  const refreshRecentSessions = useWorkoutStore(
+    (state) => state.refreshRecentSessions
+  );
   const startBlankWorkout = useWorkoutStore((state) => state.startBlankWorkout);
   const startSoloWorkout = useWorkoutStore((state) => state.startSoloWorkout);
   const startWorkoutFromPlan = useWorkoutStore((state) => state.startWorkoutFromPlan);
@@ -96,6 +99,18 @@ export default function IndexScreen() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 从历史训练日志复盘（含删除）返回时刷新「最近完成」，首次聚焦由 bootstrap 负责
+  const focusedOnceRef = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (!focusedOnceRef.current) {
+        focusedOnceRef.current = true;
+        return;
+      }
+      void refreshRecentSessions();
+    }, [refreshRecentSessions])
+  );
 
   const filteredSoloExercises = useMemo(
     () => filterExercises(exercises, soloQuery, soloMuscleFilter),
