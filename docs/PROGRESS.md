@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享（待启动；M2 已验收通过）（来源：流水 8）
-- 当前状态：⬜ 未开始（M2 已验收）（来源：流水 8）
-- 最近刷新：流水 8（来源：流水 8）
-- 最新基线：M2 完整闭环 + MuMu 真人多轮手测反馈打磨（提交 `2a8c457`）已于 2026-12-16 由用户验收通过；11 套件 / 128 条单测与 `npm run typecheck` 全绿，`EXPLAIN QUERY PLAN` 实证命中 `ix_sets_inheritance` 索引，MuMu Android 15 实测通过（来源：流水 8）
-- 下一步：参考 Skulpt / Flex 成熟交互先对齐 M3 页面交互稿，确认后按 `docs/PLAN.md` §4.4 启动 M3 实现（来源：流水 8）
-- 阻塞项 / 去向：无（来源：流水 8）
+- 当前阶段 / 任务：M3 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享（来源：流水 9）
+- 当前状态：🔶 待验收（来源：流水 9）
+- 最近刷新：流水 9（来源：流水 9）
+- 最新基线：M3 功能与自动化验证已完成（`npm run typecheck` 通过，14 套件 / 150 条单测全绿），并已打 `x86_64` Release APK 在 MuMu（Android 15）完成首轮手测；已定位 3 项体验问题并确认第 4 项跟进策略，待落地修复与复测（来源：流水 9）
+- 下一步：先落地首轮 MuMu 手测确认的 4 项修复（历史日志只读复盘页、返回动画改为 pop 左到右、删除历史训练日志、正式组完成后重量跟进后续未完成正式组）并补齐回归单测，重装 MuMu 复测通过后验收 M3（来源：流水 9）
+- 阻塞项 / 去向：无（来源：流水 9）
 
 ## 2. 里程碑任务清单
 
@@ -18,7 +18,7 @@
 | M0 | 设计冻结与工程初始化：`.gitignore`、`AGENTS.md`、账本、`PLAN.md`、目录规范 | ✅ 已验收 | `docs/PLAN.md` §4.1 |
 | M1 | Expo 骨架 + 本地 SQLite + 核心记录闭环（秒开、三种记录方式、单侧、热身组、倒计时） | ✅ 已验收 | `docs/PLAN.md` §4.2 |
 | M2 | 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段 | ✅ 已验收 | `docs/PLAN.md` §4.3 |
-| M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | ⬜ 未开始 | `docs/PLAN.md` §4.4 |
+| M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | 🔶 待验收 | `docs/PLAN.md` §4.4 |
 | M4 | 轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署 | ⬜ 未开始 | `docs/PLAN.md` §4.5 |
 
 ## 流水 1 — 2026-12-11 项目初始化、接入 session-handover 与开发计划定稿
@@ -277,3 +277,45 @@
 ### 交接说明
 
 - M2 已正式收口；启动 M3 前建议先参考 Skulpt / Flex 成熟方案用简短交互稿对齐训练日历、单动作曲线/PR 与 JSON 导出导入页面，再进入编码（日常 UI 调试优先走 Dev 包 + Metro 热重载提速）。
+
+## 流水 9 — 2026-12-16 完成 M3 统计视图、JSON 全量备份与训练计划模板分享
+
+**类型**：实现方收尾（M3 → `🔶 待验收`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **交互对齐与依赖安装**：确认保持轻量 Stack 导航（首页新增「统计」与「数据备份」快捷入口、「最近完成」支持点击复盘）、单动作「次数」曲线按单组最高次数 `MAX(reps)` 聚合（节点详情附当日总正式组数与总次数）、模板分享采用系统文件 + 剪贴板文本双通道；安装 Expo SDK 58 官方兼容依赖 `react-native-svg`、`expo-file-system`、`expo-sharing`、`expo-document-picker`、`expo-clipboard`。
+- **统计、训练日历与 PR 数据层**：
+  - 数据库 schema 升级至 v3（`src/db/schema.ts`、`src/db/migrations.ts`），补齐月度日历与单动作历史查询索引。
+  - 新增 `src/domain/stats.ts` 与 `src/db/repositories/statsRepo.ts`：总容量严格排除热身组、未完成组与软删除组，单侧动作按双侧计，计时动作单独统计不混入容量；日历按月聚合走单条 `GROUP BY local_date` SQL（无 N+1）；单动作曲线支持 `重量 / 次数 / 容量`（及计时/助力适配）与 `近1月 / 近3月 / 近1年 / 全部` 切换；PR 覆盖最大重量、单次最大容量、同次数最大重量列表及计时/助力 PR。
+- **JSON 全量备份与训练计划模板分享服务**：
+  - 新增 `src/domain/backup.ts` 与 `src/db/repositories/backupRepo.ts`：导出带 `kind: 'full_backup'`、`schema_version`、`exported_at` 与 10 张业务表（`app_settings` 白名单过滤敏感键、不含 `sync_state`）；导入支持严格格式校验、导入前预览与单事务 LWW 合并（`deleted_at` 非空绝不复活，异常整事务回滚），事务内预加载状态 Map 保证 1 万组导入 ≤ 5s。
+  - 新增 `src/domain/templateShare.ts` 与 `src/db/repositories/templateShareRepo.ts`：导出带 `kind: 'template'` 与白名单字段（严格遵守 ADR 0001，零重量字段、零个人记录），导入做白名单硬校验与缺失动作/周类型预览，单事务落盘保证动作清单、顺序与周类型目标组次完全一致。
+- **M3 页面与交互闭环**：
+  - 新增 `src/ui/LineChart.tsx`（`react-native-svg` 轻量折线图）、`app/stats/index.tsx`（训练日历月视图 + 选中日训练卡片 + 动作曲线列表）、`app/stats/exercise/[id].tsx`（PR 摘要、同次数 PR 芯片条、多口径折线图、历史记录时间线）、`app/settings/data.tsx`（数据概览、JSON 导出与导入预览 Sheet）。
+  - 更新 `app/index.tsx`（新增「统计」「数据备份」入口，「最近完成」可点击复盘）、`app/exercises.tsx`（动作行直达历史曲线/PR）、`app/plans/[id].tsx`（双通道「分享模板」）、`app/plans/index.tsx`（双通道「导入模板」与预览 Sheet）、`app/_layout.tsx`。
+
+- **MuMu Android 15 首轮构建与手测反馈（已定位根因，待下轮修复）**：
+  - 本地打包 `x86_64` Release APK 并安装启动成功（`dbOpenMs=49ms`，`logcat` 零 JS 报错/闪退）。
+  - 正向确认：第二次训练重量正常继承。
+  - 待修复 4 项（均已定位至精确行号并对齐方案）：
+    1. **历史训练日志复盘不显示**：`app/workout/[id].tsx:56` 只读 `activeSession`（`getActiveSession` 仅查 `status='active'`），缺少按 `id` 加载已完成训练日志的只读复盘视图；
+    2. **返回动画方向错误（从右到左而非从左到右）**：`app/workout/[id].tsx:384`、`app/stats/exercise/[id].tsx:583`、`app/plans/[id].tsx:596` 返回按钮误用 `router.replace`，需统一改为 `router.canGoBack() ? router.back() : router.replace(...)` 并在 `app/_layout.tsx` 增补 `animationTypeForReplace: 'pop'`；
+    3. **新增删除历史训练日志**：在 `sessionRepo.ts` 新增单事务 `softDeleteSession`（同时软删 `workout_sessions` 与 `workout_sets`，不动其他进行中会话），在复盘页提供二次确认删除入口并刷新首页与统计日历；
+    4. **正式组重量向后跟进（用户已确认方案 A）**：正式组打勾完成后自动将 `weightKg` / `assistWeightKg` 同步给同动作后续未完成正式组（仅覆盖空值或未手动改过的组，热身组不触发）。
+
+### 证据指针
+
+- 统计与日历实现：`src/domain/stats.ts`、`src/db/repositories/statsRepo.ts`、`src/ui/LineChart.tsx`、`app/stats/index.tsx`、`app/stats/exercise/[id].tsx`
+- 备份与模板分享实现：`src/domain/backup.ts`、`src/db/repositories/backupRepo.ts`、`src/domain/templateShare.ts`、`src/db/repositories/templateShareRepo.ts`、`app/settings/data.tsx`、`app/plans/index.tsx`、`app/plans/[id].tsx`
+- 迁移与测试套件：`src/db/schema.ts`、`src/db/migrations.ts`、`src/__tests__/stats.test.ts`、`src/__tests__/backup.test.ts`、`src/__tests__/templateShare.test.ts`
+- 类型检查：`npm run typecheck`（`tsc --noEmit`）→ 退出码 `0`
+- 单元测试与基准：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**14 suites / 150 tests 全通过**，含 1 万组日历切月查询 ≤ 200ms + `EXPLAIN QUERY PLAN` 命中索引、1 万组 JSON 导入 ≤ 5s、`导出→清库→导入→再导出` 逐表对拍、3 条非法/半截/外键异常回滚用例、双干净环境模板导入一致性与零重量字段校验）
+- MuMu Android 15 首轮实测包（本机产物，不入库）：`android/app/build/outputs/apk/release/app-release.apk`（`30,686,844` 字节，2026-12-16 `17:10:01`，`x86_64` 单 ABI，启动 `dbOpenMs=49ms`，`logcat` 零 JS 报错/闪退）
+
+### 未验证 / 待办项
+
+1. **首轮 MuMu 手测 4 项修复尚未实施**：上述复盘只读视图、返回动画、删历史记录、正式组重量跟进 4 项已在交接前暂停实施，工作区保持在 M3 基线（14 套件 / 150 用例全绿）；下轮会话可直接开工修复并补回归单测。
+2. **M3 其余真机项待复测**：1 万组日历切月真机冷渲染计时、SVG 折线图触摸、系统文件分享/导入与双通道模板分享待下轮重装 MuMu 一并验证。
+3. **外层统一提交**：按 `AGENTS.md` 纪律未自行执行 `git commit` / `git push`，留待外层提交（收尾提交建议：`docs(ledger): 流水 9 — 完成 M3 统计视图、JSON 备份与模板分享`）。
