@@ -61,6 +61,7 @@ export function ExerciseCard({
   onPatchSet,
   onToggleWarmup,
   onCompleteSet,
+  onDeleteSet,
   inheritanceContext,
   activePhaseKind = null,
   onUpdateTargets,
@@ -70,15 +71,27 @@ export function ExerciseCard({
   sets: readonly WorkoutSet[] | undefined;
   addingSet: boolean;
   onAddSet: () => void;
-  onPatchSet: (setId: string, patch: WorkoutSetPatch) => void;
+  onPatchSet: (setId: string, patch: WorkoutSetPatch) => void | Promise<void>;
   onToggleWarmup: (setId: string) => void;
   onCompleteSet: (setId: string) => void;
+  onDeleteSet: (setId: string) => void;
   inheritanceContext?: ExerciseInheritanceContext;
   activePhaseKind?: TrainingPhaseKind | null;
   onUpdateTargets?: (patch: ExerciseTargetPatch) => void;
 }) {
   const visibleSets = sets ?? EMPTY_SETS;
-  const completedCount = visibleSets.filter((set) => set.isCompleted).length;
+  // 正式组进度：热身组不计入；动态展示序号按当前卡片内剩余未删正式组从 1 编排
+  const normalSets = visibleSets.filter(
+    (set) => !set.deletedAt && set.setType === 'normal'
+  );
+  const completedNormalCount = normalSets.filter((set) => set.isCompleted).length;
+  const progressTotal =
+    sessionExercise.targetSets != null ? sessionExercise.targetSets : normalSets.length;
+  const progressLabel = `${completedNormalCount}/${progressTotal} 组`;
+  const displayIndexBySetId = new Map<string, number>();
+  normalSets.forEach((set, index) => {
+    displayIndexBySetId.set(set.id, index + 1);
+  });
 
   // 当天临时目标微调：默认收起；外部目标变化时同步草稿
   const [editingTargets, setEditingTargets] = useState(false);
@@ -113,7 +126,9 @@ export function ExerciseCard({
   const targetRepsLabel = exercise.trackingType === 'duration' ? '目标秒数' : '目标次数';
   const targetSummary =
     sessionExercise.targetSets != null && sessionExercise.targetReps != null
-      ? `目标 ${sessionExercise.targetSets}×${sessionExercise.targetReps}`
+      ? `目标 ${sessionExercise.targetSets}×${sessionExercise.targetReps}${
+          exercise.trackingType === 'duration' ? '秒' : ''
+        }`
       : sessionExercise.targetSets != null
         ? `目标 ${sessionExercise.targetSets} 组`
         : sessionExercise.targetReps != null
@@ -145,7 +160,7 @@ export function ExerciseCard({
         </View>
         <View style={styles.tags}>
           {exercise.isUnilateral ? <Tag label="单侧" tone="accent" /> : null}
-          <Tag label={`${completedCount}/${visibleSets.length} 完成`} />
+          <Tag label={progressLabel} />
         </View>
       </View>
 
@@ -193,6 +208,7 @@ export function ExerciseCard({
                   value={draftSets}
                   placeholder="—"
                   accessibilityLabel={`${exercise.name} 当天目标组数`}
+                  integerOnly
                   onValueChange={setDraftSets}
                 />
               </View>
@@ -202,6 +218,7 @@ export function ExerciseCard({
                   value={draftReps}
                   placeholder="—"
                   accessibilityLabel={`${exercise.name} ${targetRepsLabel}`}
+                  integerOnly
                   onValueChange={setDraftReps}
                 />
               </View>
@@ -241,9 +258,11 @@ export function ExerciseCard({
             key={set.id}
             set={set}
             exercise={exercise}
+            displayIndex={displayIndexBySetId.get(set.id) ?? set.setIndex}
             onPatch={(patch) => onPatchSet(set.id, patch)}
             onToggleWarmup={() => onToggleWarmup(set.id)}
             onComplete={() => onCompleteSet(set.id)}
+            onDelete={() => onDeleteSet(set.id)}
           />
         ))}
       </View>

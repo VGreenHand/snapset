@@ -114,6 +114,13 @@ export interface CycleSettings {
   cycleSequenceIndex: number;
 }
 
+/** 自定义周期预设：仅本地 app_settings，不参与同步；sequence 为训练周类型 id 有序列表 */
+export interface CustomCyclePreset {
+  id: string;
+  name: string;
+  sequence: string[];
+}
+
 /** 渐进提示文案（受训练阶段影响，ADR 0001:17） */
 export type ProgressionHintText =
   | '可尝试加重'

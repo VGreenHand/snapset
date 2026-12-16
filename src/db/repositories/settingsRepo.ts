@@ -1,7 +1,8 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import type { CycleSettings } from '../../types/domain';
+import type { CustomCyclePreset, CycleSettings } from '../../types/domain';
 import { getDatabase, withTransactionAsync } from '../database';
+import { newId } from '../ids';
 import { WEEK_TYPE_IDS } from '../schema';
 
 /**
@@ -14,9 +15,11 @@ export const SETTING_KEYS = {
   weekTypeConfirmedWeek: 'week_type_confirmed_week',
   cycleSequence: 'cycle_sequence',
   cycleSequenceIndex: 'cycle_sequence_index',
+  customCyclePresets: 'custom_cycle_presets',
   activePhaseId: 'active_phase_id',
   activeSessionId: 'active_session_id',
   restEndTimestamp: 'rest_end_timestamp',
+  restStartTimestamp: 'rest_start_timestamp',
   restSessionId: 'rest_session_id',
 } as const;
 
@@ -25,6 +28,8 @@ export type SettingKey = (typeof SETTING_KEYS)[keyof typeof SETTING_KEYS];
 export interface RestTimerState {
   /** 倒计时结束时间戳（毫秒）；空表示没有进行中的倒计时 */
   restEndTimestamp: number | null;
+  /** 本轮休息开始时间戳（毫秒）；preset 重设时长时据此按已休息时间连续计算 */
+  restStartTimestamp?: number | null;
   /** 倒计时归属的训练日志 */
   restSessionId: string | null;
 }
@@ -93,17 +98,22 @@ export async function getRestTimerState(
 ): Promise<RestTimerState> {
   const database = db ?? (await getDatabase());
   const rows = await database.getAllAsync<{ key: string; value: string | null }>(
-    'SELECT key, value FROM app_settings WHERE key IN (?, ?)',
-    [SETTING_KEYS.restEndTimestamp, SETTING_KEYS.restSessionId]
+    'SELECT key, value FROM app_settings WHERE key IN (?, ?, ?)',
+    [
+      SETTING_KEYS.restEndTimestamp,
+      SETTING_KEYS.restStartTimestamp,
+      SETTING_KEYS.restSessionId,
+    ]
   );
   const values = new Map(rows.map((row) => [row.key, row.value]));
   return {
     restEndTimestamp: parseTimestamp(values.get(SETTING_KEYS.restEndTimestamp)),
+    restStartTimestamp: parseTimestamp(values.get(SETTING_KEYS.restStartTimestamp)),
     restSessionId: values.get(SETTING_KEYS.restSessionId) ?? null,
   };
 }
 
-/** 同事务写入结束时间戳与归属日志，避免只恢复一半 */
+/** 同事务写入结束时间戳、本轮开始时间戳与归属日志，避免只恢复一半 */
 export async function setRestTimerState(
   state: RestTimerState,
   db?: SQLiteDatabase
@@ -113,6 +123,16 @@ export async function setRestTimerState(
       await removeSetting(tx, SETTING_KEYS.restEndTimestamp);
     } else {
       await writeSetting(tx, SETTING_KEYS.restEndTimestamp, String(state.restEndTimestamp));
+    }
+
+    if (state.restStartTimestamp == null) {
+      await removeSetting(tx, SETTING_KEYS.restStartTimestamp);
+    } else {
+      await writeSetting(
+        tx,
+        SETTING_KEYS.restStartTimestamp,
+        String(state.restStartTimestamp)
+      );
     }
 
     if (state.restSessionId == null) {
@@ -133,6 +153,7 @@ export async function setRestTimerState(
 export async function clearRestTimerState(db?: SQLiteDatabase): Promise<void> {
   const apply = async (tx: SQLiteDatabase): Promise<void> => {
     await removeSetting(tx, SETTING_KEYS.restEndTimestamp);
+    await removeSetting(tx, SETTING_KEYS.restStartTimestamp);
     await removeSetting(tx, SETTING_KEYS.restSessionId);
   };
 
@@ -287,6 +308,106 @@ export async function saveCycleSettings(
     return;
   }
   await withTransactionAsync(apply);
+}
+
+/** 解析 app_settings.custom_cycle_presets：非法 JSON 或字段不完整时静默跳过 */
+function parseCustomCyclePresets(raw: string | null | undefined): CustomCyclePreset[] {
+  if (raw == null || raw.trim() === '') {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const presets: CustomCyclePreset[] = [];
+    for (const item of parsed) {
+      if (item == null || typeof item !== 'object') {
+        continue;
+      }
+      const record = item as Record<string, unknown>;
+      const id = typeof record.id === 'string' ? record.id.trim() : '';
+      const name = typeof record.name === 'string' ? record.name.trim() : '';
+      const sequence = Array.isArray(record.sequence)
+        ? record.sequence
+            .filter((entry): entry is string => typeof entry === 'string')
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0)
+        : [];
+      if (id.length > 0 && name.length > 0 && sequence.length > 0) {
+        presets.push({ id, name, sequence });
+      }
+    }
+    return presets;
+  } catch {
+    return [];
+  }
+}
+
+/** 读取已保存的自定义周期预设（仅本地 app_settings，不参与同步） */
+export async function getCustomCyclePresets(
+  db?: SQLiteDatabase
+): Promise<CustomCyclePreset[]> {
+  const raw = await getSetting(SETTING_KEYS.customCyclePresets, db);
+  return parseCustomCyclePresets(raw);
+}
+
+/** 覆盖写入自定义周期预设列表 */
+export async function saveCustomCyclePresets(
+  presets: readonly CustomCyclePreset[],
+  db?: SQLiteDatabase
+): Promise<void> {
+  await setSetting(SETTING_KEYS.customCyclePresets, JSON.stringify(presets), db);
+}
+
+/**
+ * 追加一个自定义周期预设并立即持久化。
+ * name 留空时按已有数量自动命名（如「自定义循环 2」）；sequence 为空时拒绝保存。
+ */
+export async function saveCustomCyclePreset(
+  name: string,
+  sequence: readonly string[],
+  db?: SQLiteDatabase
+): Promise<CustomCyclePreset> {
+  const cleanedSequence = sequence
+    .map((weekTypeId) => weekTypeId.trim())
+    .filter((weekTypeId) => weekTypeId.length > 0);
+  if (cleanedSequence.length === 0) {
+    throw new Error('自定义循环不能为空');
+  }
+  const existing = await getCustomCyclePresets(db);
+  const trimmedName = name.trim();
+  let resolvedName = trimmedName;
+  if (resolvedName.length === 0) {
+    const usedNames = new Set(existing.map((preset) => preset.name));
+    let index = existing.length + 1;
+    resolvedName = `自定义循环 ${index}`;
+    while (usedNames.has(resolvedName)) {
+      index += 1;
+      resolvedName = `自定义循环 ${index}`;
+    }
+  }
+  const preset: CustomCyclePreset = {
+    id: newId(),
+    name: resolvedName,
+    sequence: cleanedSequence,
+  };
+  await saveCustomCyclePresets([...existing, preset], db);
+  return preset;
+}
+
+/** 删除指定自定义周期预设；返回是否命中并持久化新列表 */
+export async function deleteCustomCyclePreset(
+  id: string,
+  db?: SQLiteDatabase
+): Promise<boolean> {
+  const existing = await getCustomCyclePresets(db);
+  const next = existing.filter((preset) => preset.id !== id);
+  if (next.length === existing.length) {
+    return false;
+  }
+  await saveCustomCyclePresets(next, db);
+  return true;
 }
 
 /** 当前生效的训练阶段 id；未设置时为空 */

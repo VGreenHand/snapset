@@ -178,7 +178,8 @@ export async function queryInheritedWeight(
 /**
  * 其他训练周类型最近记录的灰字提示（ADR 0001:16）：
  * 查询 `COALESCE(s.week_type_id, plain) != ?` 的最近一条已完成正式组，格式化返回
- * `其他周类型最近：力量周 5次 @ 80kg`（助力 / 计时对应文案），无记录返回 null。
+ * `其他周类型最近：力量周 5次 @ 80kg`（助力 / 计时对应文案）；负重 × 次数且负重为 0
+ * 时返回 `其他周类型最近：力量周 5次 · 自重`，不显示 `@ 0kg`；无记录返回 null。
  */
 export async function queryOtherWeekTypeHint(
   input: QueryOtherWeekTypeHintInput,
@@ -228,6 +229,9 @@ export async function queryOtherWeekTypeHint(
   const isAssist = input.exercise.trackingType === 'assist_reps';
   const weight = isAssist ? set.assistWeightKg : set.weightKg;
   const repsPart = set.reps == null ? '' : `${set.reps}次 `;
+  if (!isAssist && weight === 0) {
+    return `其他周类型最近：${weekTypeName} ${repsPart}· 自重`;
+  }
   const weightPart = weight == null ? '空' : `${weight}kg`;
   const weightLabel = isAssist ? `助力${weightPart}` : weightPart;
   return `其他周类型最近：${weekTypeName} ${repsPart}@ ${weightLabel}`;

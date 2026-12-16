@@ -378,7 +378,8 @@ function repsAtMaxWeight(
  * 动作旁灰字「上次实际执行情况」（ADR 0001:16）：
  * - 只统计未软删除、已完成、`setType === 'normal'` 的正式组；无则返回 null；
  * - 负重 × 次数：组次与重量完全一致时 `上次：3×3 @ 90kg`，
- *   否则 `上次：4组（最高 90kg × 3）`；
+ *   所有组负重均为 0（自重）时 `上次：3×10 · 自重`（次数不一致时 `上次：3组 · 自重`），不显示 `@ 0kg`；
+ *   其余不一致场景 `上次：4组（最高 90kg × 3）`；
  * - 助力 × 次数：一致时 `上次：3×6 @ 助力10kg`，否则同样按最高重量汇总；
  * - 计时：一致时 `上次：3×60s`，否则 `上次：4组（最长 60s）`；
  * - 单侧动作在次数后标注 `(每侧)`：`上次：3×8(每侧) @ 20kg`；
@@ -421,6 +422,15 @@ export function formatLastPerformance(
   }
 
   const numericWeights = weights.map((weight) => weight ?? 0);
+  const isBodyweight =
+    !isAssist && numericWeights.every((weight) => weight === 0);
+  if (isBodyweight) {
+    if (allEqual(repsList)) {
+      return `上次：${count}×${repsList[0]}${unilateralSuffix} · 自重`;
+    }
+    return `上次：${groupCountLabel(count)} · 自重`;
+  }
+
   const weightLabel = isAssist ? `助力${numericWeights[0]}kg` : `${numericWeights[0]}kg`;
   if (numericWeights.every((weight) => weight === numericWeights[0]) && allEqual(repsList)) {
     return `上次：${count}×${repsList[0]}${unilateralSuffix} @ ${weightLabel}`;

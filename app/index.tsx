@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,19 +10,25 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
+import { WEEK_TYPE_IDS } from '../src/db/schema';
 import { useWorkoutStore } from '../src/store/workoutStore';
-import type { Plan, WeekType } from '../src/types/domain';
+import type { Exercise, Plan, WeekType } from '../src/types/domain';
+import { ExerciseFilterBar } from '../src/ui/ExerciseFilterBar';
 import {
   EmptyState,
   PrimaryButton,
   Screen,
   SectionTitle,
+  SheetModal,
   Tag,
   TopBar,
 } from '../src/ui/components';
 import {
+  filterExercises,
   formatSessionDate,
   formatSessionDuration,
+  trackingTypeLabel,
+  type MuscleFilter,
 } from '../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../src/ui/theme';
 
@@ -31,6 +37,13 @@ const PHASE_LABELS: Record<string, string> = {
   bodybuilding: '增肌期',
   cutting: '减脂期',
 };
+
+/** 首页训练周类型直切分段：力量周 / 耐力周 / 减载周 */
+const HOME_CYCLE_WEEK_TYPES: readonly { id: string; label: string }[] = [
+  { id: WEEK_TYPE_IDS.strength, label: '力量周' },
+  { id: WEEK_TYPE_IDS.endurance, label: '耐力周' },
+  { id: WEEK_TYPE_IDS.deload, label: '减载周' },
+];
 
 function resolvePhaseLabel(name: string | null | undefined, kind: string | null | undefined): string {
   if (kind && PHASE_LABELS[kind]) {
@@ -54,6 +67,7 @@ export default function IndexScreen() {
 
   const initialized = useWorkoutStore((state) => state.initialized);
   const dbOpenMs = useWorkoutStore((state) => state.dbOpenMs);
+  const exercises = useWorkoutStore((state) => state.exercises);
   const activeSession = useWorkoutStore((state) => state.activeSession);
   const recentSessions = useWorkoutStore((state) => state.recentSessions);
   const plans = useWorkoutStore((state) => state.plans);
@@ -65,16 +79,28 @@ export default function IndexScreen() {
   const activePhase = useWorkoutStore((state) => state.activePhase);
   const bootstrap = useWorkoutStore((state) => state.bootstrap);
   const startBlankWorkout = useWorkoutStore((state) => state.startBlankWorkout);
+  const startSoloWorkout = useWorkoutStore((state) => state.startSoloWorkout);
   const startWorkoutFromPlan = useWorkoutStore((state) => state.startWorkoutFromPlan);
   const confirmCurrentWeekType = useWorkoutStore((state) => state.confirmCurrentWeekType);
+  const setCurrentWeekType = useWorkoutStore((state) => state.setCurrentWeekType);
 
   const [starting, setStarting] = useState(false);
   const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
+  const [soloPickerVisible, setSoloPickerVisible] = useState(false);
+  const [soloQuery, setSoloQuery] = useState('');
+  const [soloMuscleFilter, setSoloMuscleFilter] = useState<MuscleFilter>('全部');
+  const [startingSoloExerciseId, setStartingSoloExerciseId] = useState<string | null>(null);
   const [confirmingWeek, setConfirmingWeek] = useState(false);
+  const [switchingWeekType, setSwitchingWeekType] = useState<string | null>(null);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  const filteredSoloExercises = useMemo(
+    () => filterExercises(exercises, soloQuery, soloMuscleFilter),
+    [exercises, soloMuscleFilter, soloQuery]
+  );
 
   const handleStart = async () => {
     if (starting) {
@@ -123,6 +149,51 @@ export default function IndexScreen() {
     })();
   };
 
+  const handleOpenSoloPicker = () => {
+    if (starting || startingSoloExerciseId) {
+      return;
+    }
+    if (activeSession) {
+      Alert.alert('已有进行中的训练', '请先继续或完成当前训练，再单独加练。', [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '继续训练',
+          onPress: () => router.push(`/workout/${activeSession.id}`),
+        },
+      ]);
+      return;
+    }
+    setSoloQuery('');
+    setSoloMuscleFilter('全部');
+    setSoloPickerVisible(true);
+  };
+
+  const handleSelectSoloExercise = (exercise: Exercise) => {
+    if (starting || startingSoloExerciseId) {
+      return;
+    }
+    setStartingSoloExerciseId(exercise.id);
+    void (async () => {
+      try {
+        const session = await startSoloWorkout(exercise.id, exercise.name);
+        setSoloPickerVisible(false);
+        router.push(`/workout/${session.id}`);
+      } catch {
+        Alert.alert('无法开始训练', '单独加练开练失败，请稍后重试。');
+      } finally {
+        setStartingSoloExerciseId(null);
+      }
+    })();
+  };
+
+  const handleSoloBlank = () => {
+    if (starting || startingSoloExerciseId) {
+      return;
+    }
+    setSoloPickerVisible(false);
+    void handleStart();
+  };
+
   const handleConfirmWeek = async () => {
     if (confirmingWeek) {
       return;
@@ -134,6 +205,25 @@ export default function IndexScreen() {
       Alert.alert('操作失败', '确认本周训练周类型失败，请稍后重试。');
     } finally {
       setConfirmingWeek(false);
+    }
+  };
+
+  const handleSwitchWeekType = async (weekTypeId: string) => {
+    if (switchingWeekType) {
+      return;
+    }
+    if (effectiveWeekTypeId === weekTypeId && !needsWeeklyConfirm) {
+      return;
+    }
+    setSwitchingWeekType(weekTypeId);
+    try {
+      // setCurrentWeekType 同步写入 currentWeekTypeId 与 confirmedWeekKey：
+      // 新周待确认状态下点选分段也一并完成本周确认
+      await setCurrentWeekType(weekTypeId);
+    } catch {
+      Alert.alert('操作失败', '切换本周训练周类型失败，请稍后重试。');
+    } finally {
+      setSwitchingWeekType(null);
     }
   };
 
@@ -196,22 +286,66 @@ export default function IndexScreen() {
         keyboardShouldPersistTaps="handled"
       >
         {showStatusBar ? (
-          <Pressable
-            onPress={() => router.push('/plans')}
-            accessibilityRole="button"
-            accessibilityLabel={`当前训练周类型：${effectiveWeekTypeName}${
-              phaseLabel ? `，训练阶段：${phaseLabel}` : ''
-            }，点击调整`}
-            style={({ pressed }) => [styles.statusBar, pressed && styles.pressed]}
-          >
-            <View style={styles.statusText}>
-              <Text style={styles.statusTitle}>{effectiveWeekTypeName}</Text>
-              {phaseLabel ? (
-                <Text style={styles.statusPhase}>{phaseLabel}</Text>
-              ) : null}
-            </View>
-            <Text style={styles.statusAction}>调整 →</Text>
-          </Pressable>
+          <View style={styles.statusBar}>
+            <Pressable
+              onPress={() => router.push('/plans')}
+              accessibilityRole="button"
+              accessibilityLabel={`当前训练周类型：${effectiveWeekTypeName}${
+                phaseLabel ? `，训练阶段：${phaseLabel}` : ''
+              }，点击调整`}
+              style={({ pressed }) => [styles.statusHeader, pressed && styles.pressed]}
+            >
+              <View style={styles.statusText}>
+                <Text style={styles.statusTitle}>{effectiveWeekTypeName}</Text>
+                {phaseLabel ? (
+                  <Text style={styles.statusPhase}>{phaseLabel}</Text>
+                ) : null}
+              </View>
+              <Text style={styles.statusAction}>调整 →</Text>
+            </Pressable>
+            {cycleModeEnabled ? (
+              <View style={styles.weekSwitchRow}>
+                {HOME_CYCLE_WEEK_TYPES.map((option) => {
+                  const label =
+                    weekTypes.find((item) => item.id === option.id)?.name ?? option.label;
+                  const selected = effectiveWeekTypeId === option.id;
+                  const busy = switchingWeekType === option.id;
+                  const disabled = switchingWeekType != null;
+                  return (
+                    <Pressable
+                      key={option.id}
+                      onPress={() => void handleSwitchWeekType(option.id)}
+                      disabled={disabled}
+                      accessibilityRole="button"
+                      accessibilityLabel={`切换本周为${label}`}
+                      accessibilityState={{ selected, disabled, busy }}
+                      style={({ pressed }) => [
+                        styles.weekSwitchButton,
+                        selected && styles.weekSwitchButtonSelected,
+                        pressed && !disabled && styles.pressed,
+                        disabled && !busy && styles.disabled,
+                      ]}
+                    >
+                      {busy ? (
+                        <ActivityIndicator
+                          color={selected ? colors.surface : colors.text}
+                        />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.weekSwitchLabel,
+                            selected && styles.weekSwitchLabelSelected,
+                          ]}
+                        >
+                          {label}
+                        </Text>
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
         ) : null}
 
         {showWeeklyConfirm ? (
@@ -280,6 +414,42 @@ export default function IndexScreen() {
             </Pressable>
           </View>
         ) : null}
+
+        <View style={styles.entryRow}>
+          <Pressable
+            onPress={() => router.push('/plans')}
+            accessibilityRole="button"
+            accessibilityLabel="进入训练计划"
+            style={({ pressed }) => [styles.entryCard, pressed && styles.pressed]}
+          >
+            <Text style={styles.entryTitle}>训练计划</Text>
+            <Text style={styles.entryHint}>
+              {cycleModeEnabled ? `当前 ${effectiveWeekTypeName}` : '按计划快捷开练'}
+            </Text>
+            <Text style={styles.entryAction}>管理 / 开练 →</Text>
+          </Pressable>
+          <Pressable
+            onPress={handleOpenSoloPicker}
+            disabled={starting || startingSoloExerciseId != null}
+            accessibilityRole="button"
+            accessibilityLabel="单独加练"
+            accessibilityState={{
+              disabled: starting || startingSoloExerciseId != null,
+            }}
+            style={({ pressed }) => [
+              styles.entryCard,
+              styles.entryCardSolo,
+              pressed && !starting && startingSoloExerciseId == null && styles.pressed,
+              (starting || startingSoloExerciseId != null) && styles.disabled,
+            ]}
+          >
+            <Text style={styles.entryTitle}>单独加练</Text>
+            <Text style={styles.entryHint}>选动作 1 步开练</Text>
+            <Text style={[styles.entryAction, styles.entryActionAccent]}>
+              {startingSoloExerciseId ? '开练中…' : '选择动作 →'}
+            </Text>
+          </Pressable>
+        </View>
 
         <View style={styles.section}>
           <SectionTitle
@@ -396,6 +566,85 @@ export default function IndexScreen() {
           断网、未登录也能完整记组；数据只保存在本机{dbOpenMs != null ? `（本地库 ${dbOpenMs}ms）` : ''}。
         </Text>
       </ScrollView>
+
+      <SheetModal
+        visible={soloPickerVisible}
+        title="选择单独加练动作"
+        onClose={() => {
+          if (startingSoloExerciseId == null) {
+            setSoloPickerVisible(false);
+          }
+        }}
+      >
+        <Pressable
+          onPress={handleSoloBlank}
+          disabled={starting || startingSoloExerciseId != null}
+          accessibilityRole="button"
+          accessibilityLabel="直接空白开练"
+          style={({ pressed }) => [
+            styles.soloBlankRow,
+            pressed && styles.pressed,
+            (starting || startingSoloExerciseId != null) && styles.disabled,
+          ]}
+        >
+          <View style={styles.soloBlankText}>
+            <Text style={styles.soloBlankTitle}>直接空白开练</Text>
+            <Text style={styles.soloBlankHint}>不关联训练计划，进训练页后再添加动作</Text>
+          </View>
+          <Text style={styles.soloBlankGlyph}>→</Text>
+        </Pressable>
+        <ExerciseFilterBar
+          query={soloQuery}
+          onQueryChange={setSoloQuery}
+          muscleGroup={soloMuscleFilter}
+          onMuscleGroupChange={setSoloMuscleFilter}
+        />
+        <ScrollView
+          style={styles.soloPickerList}
+          contentContainerStyle={styles.soloPickerListContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {filteredSoloExercises.length === 0 ? (
+            <EmptyState
+              title="没有匹配的动作"
+              body="换个关键词，或切换肌群筛选试试。"
+            />
+          ) : (
+            filteredSoloExercises.map((exercise) => {
+              const busy = startingSoloExerciseId === exercise.id;
+              const disabled = starting || startingSoloExerciseId != null;
+              return (
+                <Pressable
+                  key={exercise.id}
+                  onPress={() => handleSelectSoloExercise(exercise)}
+                  disabled={disabled}
+                  accessibilityRole="button"
+                  accessibilityLabel={`单独加练${exercise.name}`}
+                  accessibilityState={{ disabled }}
+                  style={({ pressed }) => [
+                    styles.soloPickerRow,
+                    pressed && !disabled && styles.pressed,
+                    disabled && !busy && styles.disabled,
+                  ]}
+                >
+                  <View style={styles.soloPickerRowText}>
+                    <Text style={styles.soloPickerName}>{exercise.name}</Text>
+                    <Text style={styles.soloPickerMeta}>
+                      {exercise.muscleGroup} · {trackingTypeLabel(exercise.trackingType)}
+                      {exercise.isUnilateral ? ' · 单侧' : ''}
+                    </Text>
+                  </View>
+                  {busy ? (
+                    <ActivityIndicator color={colors.accent} />
+                  ) : (
+                    <Text style={styles.soloPickerGlyph}>＋</Text>
+                  )}
+                </Pressable>
+              );
+            })
+          )}
+        </ScrollView>
+      </SheetModal>
     </Screen>
   );
 }
@@ -433,8 +682,6 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   statusBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: spacing.sm,
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
@@ -442,6 +689,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  statusHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: MIN_TOUCH_SIZE,
   },
   statusText: {
     flex: 1,
@@ -464,6 +717,34 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.textMuted,
+  },
+  weekSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  weekSwitchButton: {
+    flex: 1,
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xs,
+  },
+  weekSwitchButtonSelected: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  weekSwitchLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  weekSwitchLabelSelected: {
+    color: colors.surface,
   },
   weeklyBar: {
     gap: spacing.sm,
@@ -563,6 +844,45 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.accent,
   },
+  entryRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: spacing.md,
+  },
+  entryCard: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 104,
+    padding: spacing.md,
+    borderRadius: radius.xl,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: spacing.xs,
+  },
+  entryCardSolo: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
+  entryTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  entryHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textMuted,
+  },
+  entryAction: {
+    marginTop: 'auto',
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  entryActionAccent: {
+    color: colors.accent,
+  },
   section: {
     gap: spacing.md,
   },
@@ -638,6 +958,76 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: colors.surface,
+  },
+  soloBlankRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 60,
+    marginBottom: spacing.sm,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  soloBlankText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  soloBlankTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  soloBlankHint: {
+    marginTop: 2,
+    fontSize: 12,
+    color: colors.textMuted,
+  },
+  soloBlankGlyph: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: colors.accent,
+  },
+  soloPickerList: {
+    maxHeight: 420,
+    minHeight: 280,
+  },
+  soloPickerListContent: {
+    paddingBottom: spacing.sm,
+  },
+  soloPickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 60,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  soloPickerRowText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  soloPickerName: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  soloPickerMeta: {
+    marginTop: 2,
+    fontSize: 12,
+    color: colors.textMuted,
+  },
+  soloPickerGlyph: {
+    width: MIN_TOUCH_SIZE,
+    textAlign: 'center',
+    fontSize: 24,
+    fontWeight: '700',
+    color: colors.accent,
   },
   sessionList: {
     gap: spacing.sm,

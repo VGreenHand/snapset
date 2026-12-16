@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
   type StyleProp,
+  type TextInputInstance,
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -328,6 +329,7 @@ export function NumberField({
   placeholder,
   suffix,
   accessibilityLabel,
+  integerOnly = false,
   style,
 }: {
   value: number | null;
@@ -335,11 +337,15 @@ export function NumberField({
   placeholder?: string;
   suffix?: string;
   accessibilityLabel?: string;
+  /** 仅接受整数：使用 number-pad 并过滤小数输入 */
+  integerOnly?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
   const [draft, setDraft] = useState(value == null ? '' : String(value));
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -352,7 +358,9 @@ export function NumberField({
       <TextInput
         value={draft}
         onChangeText={(text) => {
-          const cleaned = text.replace(',', '.').replace(/[^\d.]/g, '');
+          const cleaned = integerOnly
+            ? text.replace(/[^\d]/g, '')
+            : text.replace(',', '.').replace(/[^\d.]/g, '');
           setDraft(cleaned);
           if (cleaned.trim() === '') {
             onValueChange(null);
@@ -368,17 +376,12 @@ export function NumberField({
         onBlur={() => {
           focusedRef.current = false;
           setFocused(false);
-          setDraft((prev) => {
-            const t = prev.trim();
-            if (t === '') {
-              return '';
-            }
-            const n = Number(t);
-            return Number.isFinite(n) ? String(n) : '';
-          });
+          // 失焦后强制对齐到最新外部值（如整数四舍五入结果 / 切换训练周类型后的新目标）
+          const latest = valueRef.current;
+          setDraft(latest == null ? '' : String(latest));
         }}
-        keyboardType="decimal-pad"
-        inputMode="decimal"
+        keyboardType={integerOnly ? 'number-pad' : 'decimal-pad'}
+        inputMode={integerOnly ? 'numeric' : 'decimal'}
         selectTextOnFocus
         placeholder={placeholder}
         placeholderTextColor={colors.textFaint}
@@ -397,16 +400,72 @@ export interface StepperStep {
   accessibilityLabel: string;
 }
 
-/** 左右各两个步进按钮，拇指可直接触达；按钮命中区固定 ≥ 44 */
+/** 把输入原文规范成最多一个小数点的数字草稿（保留前导负号便于下限拦截） */
+function normalizeStepperDraft(text: string): string {
+  const replaced = text.replace(',', '.').replace(/[^\d.-]/g, '');
+  const negative = replaced.startsWith('-');
+  const unsigned = replaced.replace(/-/g, '');
+  const firstDot = unsigned.indexOf('.');
+  const clean =
+    firstDot < 0
+      ? unsigned
+      : unsigned.slice(0, firstDot + 1) + unsigned.slice(firstDot + 1).replace(/\./g, '');
+  return negative ? `-${clean}` : clean;
+}
+
+/**
+ * 左右各两个步进按钮，拇指可直接触达；按钮命中区固定 ≥ 44。
+ * 传入 `onValueChange` 时中间数值改为可直接键盘输入（支持整数 / 小数，下限 0），
+ * 未传时保持只读文案显示（如计时动作的 mm:ss）。
+ */
 export function Stepper({
   valueLabel,
   steps,
   onStep,
+  value,
+  onValueChange,
+  accessibilityLabel,
 }: {
-  valueLabel: string;
+  valueLabel?: string;
   steps: readonly StepperStep[];
   onStep: (delta: number) => void;
+  value?: number | null;
+  onValueChange?: (value: number) => void;
+  accessibilityLabel?: string;
 }) {
+  const editable = typeof onValueChange === 'function';
+  const [focused, setFocused] = useState(false);
+  const focusedRef = useRef(false);
+  const inputRef = useRef<TextInputInstance>(null);
+  const [draft, setDraft] = useState(value == null ? '0' : String(value));
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(value == null ? '0' : String(value));
+    }
+  }, [value]);
+
+  const handleStep = (delta: number) => {
+    // 点步进按钮前先提交输入框草稿，避免键盘仍聚焦时显示值与实际值脱节
+    if (editable) {
+      inputRef.current?.blur();
+    }
+    onStep(delta);
+  };
+
+  const commitDraft = (text: string) => {
+    if (!onValueChange) {
+      return;
+    }
+    const normalized = normalizeStepperDraft(text);
+    if (normalized === '' || normalized === '.' || normalized === '-') {
+      onValueChange(0);
+      return;
+    }
+    const parsed = Number(normalized);
+    onValueChange(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
+  };
+
   const before = steps.slice(0, 2);
   const after = steps.slice(2);
   return (
@@ -414,7 +473,7 @@ export function Stepper({
       {before.map((step) => (
         <Pressable
           key={step.label}
-          onPress={() => onStep(step.delta)}
+          onPress={() => handleStep(step.delta)}
           accessibilityRole="button"
           accessibilityLabel={step.accessibilityLabel}
           style={({ pressed }) => [styles.stepButton, pressed && styles.stepButtonPressed]}
@@ -423,14 +482,53 @@ export function Stepper({
         </Pressable>
       ))}
       <View style={styles.stepValue}>
-        <Text style={styles.stepValueLabel} numberOfLines={1}>
-          {valueLabel}
-        </Text>
+        {editable ? (
+          <TextInput
+            ref={inputRef}
+            value={draft}
+            onChangeText={(text) => {
+              const cleaned = normalizeStepperDraft(text);
+              setDraft(cleaned);
+              commitDraft(cleaned);
+            }}
+            onFocus={() => {
+              focusedRef.current = true;
+              setFocused(true);
+            }}
+            onBlur={() => {
+              focusedRef.current = false;
+              setFocused(false);
+              const normalized = normalizeStepperDraft(draft);
+              const parsed = Number(normalized);
+              const safe =
+                normalized === '' ||
+                normalized === '.' ||
+                normalized === '-' ||
+                !Number.isFinite(parsed)
+                  ? 0
+                  : Math.max(0, parsed);
+              setDraft(String(safe));
+              onValueChange?.(safe);
+            }}
+            keyboardType="decimal-pad"
+            inputMode="decimal"
+            selectTextOnFocus
+            accessibilityLabel={accessibilityLabel}
+            style={[
+              styles.stepValueInput,
+              focused && styles.stepValueInputFocused,
+            ]}
+          />
+        ) : (
+          <Text style={styles.stepValueLabel} numberOfLines={1}>
+            {valueLabel}
+          </Text>
+        )}
       </View>
       {after.map((step) => (
         <Pressable
           key={step.label}
-          onPress={() => onStep(step.delta)}
+          onPress={() => handleStep(step.delta)}
           accessibilityRole="button"
           accessibilityLabel={step.accessibilityLabel}
           style={({ pressed }) => [styles.stepButton, pressed && styles.stepButtonPressed]}
@@ -755,5 +853,24 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.text,
     fontVariant: ['tabular-nums'],
+  },
+  stepValueInput: {
+    width: '100%',
+    minWidth: 64,
+    minHeight: MIN_TOUCH_SIZE - 2,
+    paddingVertical: 0,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  stepValueInputFocused: {
+    borderColor: colors.accent,
   },
 });

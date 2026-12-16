@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import type {
+  CustomCyclePreset,
   CycleSettings,
   Exercise,
   ExerciseInheritanceContext,
@@ -14,9 +15,10 @@ import type {
   WorkoutSet,
 } from '../types/domain';
 import {
+  adjustRestTimestamp,
   computeRemainingRestSeconds,
-  extendRestTimestamp,
   getRestDurationSeconds,
+  retargetRestTimestamp,
   REST_EXTEND_SECONDS,
 } from '../domain/workout';
 import { getIsoWeekKey, resolveEffectiveWeekState } from '../domain/plan';
@@ -35,6 +37,7 @@ import {
   listPlans,
   removePlanExercise,
   reorderPlanExercises,
+  softDeletePlan,
   updatePlan,
   upsertPlanExerciseTarget,
 } from '../db/repositories/planRepo';
@@ -48,11 +51,13 @@ import { getExerciseSessionContext } from '../db/repositories/inheritanceRepo';
 import {
   addSessionExercise,
   createSession,
+  discardSession,
   finishSession,
   getActiveSession,
   listRecentSessions,
   listSessionExercises,
   startSessionFromPlan,
+  switchSessionWeekType,
   updateSessionExerciseTargets,
 } from '../db/repositories/sessionRepo';
 import {
@@ -66,8 +71,11 @@ import {
 import {
   clearRestTimerState,
   getCycleSettings,
+  getCustomCyclePresets,
   getRestTimerState,
   saveCycleSettings,
+  saveCustomCyclePreset as saveCustomCyclePresetRecord,
+  deleteCustomCyclePreset as deleteCustomCyclePresetRecord,
   setActiveSessionId,
   setRestTimerState,
 } from '../db/repositories/settingsRepo';
@@ -203,6 +211,29 @@ function resolveWeekTypeIdForSession(session: WorkoutSession | null | undefined)
   return id != null && id.trim().length > 0 ? id : WEEK_TYPE_IDS.plain;
 }
 
+/** 校验并规范化从训练计划详情页传入的训练周类型覆盖值；无效或不分周时返回 null */
+function resolveOverrideWeekTypeId(
+  overrideWeekTypeId: string | undefined,
+  weekTypes: readonly WeekType[]
+): string | null {
+  if (typeof overrideWeekTypeId !== 'string') {
+    return null;
+  }
+  const normalized = overrideWeekTypeId.trim();
+  if (normalized.length === 0 || normalized === WEEK_TYPE_IDS.plain) {
+    return null;
+  }
+  if (weekTypes.length > 0) {
+    return weekTypes.some((item) => item.id === normalized) ? normalized : null;
+  }
+  const builtinCycleIds: readonly string[] = [
+    WEEK_TYPE_IDS.strength,
+    WEEK_TYPE_IDS.endurance,
+    WEEK_TYPE_IDS.deload,
+  ];
+  return builtinCycleIds.includes(normalized) ? normalized : null;
+}
+
 /**
  * 加载单个动作的训练组继承上下文（ADR 0001:16）：
  * 同 (动作, 训练周类型) + 同目标次数，排除进行中的训练日志本身。
@@ -273,6 +304,8 @@ export interface WorkoutStoreState {
   setsBySessionExercise: Record<string, WorkoutSet[]>;
   /** 倒计时结束时间戳（毫秒），null 表示没有进行中的倒计时 */
   restEndTimestampMs: number | null;
+  /** 本轮休息开始时间戳（毫秒），null 表示没有进行中的倒计时 */
+  restStartTimestamp: number | null;
   /** 由 restEndTimestampMs 与当前时间重算出的剩余秒数 */
   remainingRestSeconds: number;
   /** 使用中的训练计划（不含归档） */
@@ -283,6 +316,8 @@ export interface WorkoutStoreState {
   weekTypes: WeekType[];
   /** 周期模式运行态（仅本地 app_settings） */
   cycleSettings: CycleSettings;
+  /** 已保存的自定义周期预设（仅本地 app_settings） */
+  customCyclePresets: CustomCyclePreset[];
   /** 本周生效的训练周类型 id */
   effectiveWeekTypeId: string;
   /** 本周建议套用的训练周类型 id */
@@ -300,6 +335,11 @@ export interface WorkoutStoreActions {
   bootstrap: () => Promise<void>;
   /** 空白开练：创建进行中训练日志并写入 active_session_id */
   startBlankWorkout: () => Promise<WorkoutSession>;
+  /**
+   * 单独加练：创建 planId 为 null 的独立训练日志并设为进行中，
+   * 自动加入所选动作就绪第 1 组；不关联也不修改任何训练计划。
+   */
+  startSoloWorkout: (exerciseId: string, exerciseName?: string) => Promise<WorkoutSession>;
   /** 往当天训练日志加动作，并自动生成第 1 个待记录训练组 */
   addExerciseToSession: (exerciseId: string) => Promise<SessionExercise>;
   /** 追加训练组；默认正式组 */
@@ -318,22 +358,34 @@ export interface WorkoutStoreActions {
   completeSet: (setId: string) => Promise<WorkoutSet | null>;
   /** 延长倒计时，默认 +30s，不设硬上限 */
   extendRest: (addSeconds?: number) => Promise<void>;
+  /** 增减倒计时：在现有结束时间戳上加减秒数；减到 <= now 立即结束 */
+  adjustRest: (deltaSeconds: number) => Promise<void>;
+  /** 按本轮已休息时间重设倒计时时长，持久化并重调度本地通知 */
+  setRestDuration: (seconds: number) => Promise<void>;
   /** 跳过休息：清空持久化倒计时并取消通知 */
   skipRest: () => Promise<void>;
   /** 前台 ticker：只按时间戳重算剩余秒数，不写库 */
   tickRestTimer: () => void;
   /** 结束训练：标记 done，清空 active_session_id 与倒计时 */
   finishWorkout: () => Promise<void>;
+  /** 放弃训练：软删除当前训练日志与训练组，清空进行中日志、内存状态与倒计时 */
+  discardWorkout: () => Promise<void>;
   /** 新建自定义动作并刷新动作列表 */
   createCustomExercise: (input: CreateExerciseInput) => Promise<Exercise>;
   /** 开启 / 关闭周期模式，重算本周生效训练周类型与待确认状态 */
   setCycleModeEnabled: (enabled: boolean) => Promise<void>;
   /** 为当前自然周手动选择训练周类型，刷新后无需再确认 */
   selectWeekTypeForCurrentWeek: (weekTypeId: string) => Promise<void>;
+  /** 同步当前自然周的当前训练周类型（写入 currentWeekTypeId 与 confirmedWeekKey） */
+  setCurrentWeekType: (weekTypeId: string) => Promise<void>;
   /** 确认当前建议套用的训练周类型（写入本周确认键并推进周期下标） */
   confirmCurrentWeekType: () => Promise<void>;
   /** 设置周期顺序并重置下标，重算本周生效训练周类型 */
   setCycleSequence: (weekTypeIds: string[]) => Promise<void>;
+  /** 保存自定义循环预设（name 留空自动命名），只追加不清空其它预设 */
+  saveCustomCyclePreset: (name: string, sequence: string[]) => Promise<CustomCyclePreset>;
+  /** 删除自定义循环预设，不修改当前周期顺序 */
+  deleteCustomCyclePreset: (id: string) => Promise<void>;
   /** 切换训练阶段（增肌期 / 减脂期 / 清空） */
   setTrainingPhaseKind: (kind: SelectablePhaseKind | null) => Promise<TrainingPhase | null>;
   /** 刷新训练计划列表（含归档拆分） */
@@ -347,6 +399,8 @@ export interface WorkoutStoreActions {
   ) => Promise<Plan | null>;
   /** 归档 / 取消归档训练计划 */
   archivePlan: (planId: string, isArchived: boolean) => Promise<Plan | null>;
+  /** 删除训练计划（软删除），保留已完成的历史训练日志 */
+  deletePlan: (planId: string) => Promise<void>;
   /** 读取训练计划详情（计划 + 动作条目 + 按训练周类型的正交目标） */
   loadPlanDetail: (planId: string) => Promise<PlanDetail | null>;
   /** 向训练计划追加动作条目（并写入内置训练周类型的默认正交目标） */
@@ -366,13 +420,21 @@ export interface WorkoutStoreActions {
     targetReps: number | null;
     restSeconds: number | null;
   }) => Promise<void>;
-  /** 按训练计划开练：生成本次快照并加载动作、训练组与重量继承上下文 */
-  startWorkoutFromPlan: (planId: string) => Promise<WorkoutSession>;
+  /**
+   * 按训练计划开练：生成本次快照并加载动作、训练组与重量继承上下文。
+   * 周期模式开启时，有效的 overrideWeekTypeId 会先同步为当前训练周类型再用于开练。
+   */
+  startWorkoutFromPlan: (
+    planId: string,
+    overrideWeekTypeId?: string
+  ) => Promise<WorkoutSession>;
   /** 当次微调某个动作的目标组次 / 次数 / 休息时长（不回写训练计划） */
   updateTodayExerciseTargets: (
     sessionExerciseId: string,
     patch: { targetSets?: number | null; targetReps?: number | null; restSeconds?: number | null }
   ) => Promise<void>;
+  /** 训练中直接切换当前训练日志的训练周类型，并同步当前训练周类型与当日快照 */
+  switchActiveSessionWeekType: (newWeekTypeId: string) => Promise<void>;
 }
 
 export type WorkoutStore = WorkoutStoreState & WorkoutStoreActions;
@@ -386,11 +448,13 @@ const initialState: WorkoutStoreState = {
   sessionExercises: [],
   setsBySessionExercise: {},
   restEndTimestampMs: null,
+  restStartTimestamp: null,
   remainingRestSeconds: 0,
   plans: [],
   archivedPlans: [],
   weekTypes: [],
   cycleSettings: DEFAULT_CYCLE_SETTINGS,
+  customCyclePresets: [],
   effectiveWeekTypeId: WEEK_TYPE_IDS.plain,
   suggestedWeekTypeId: WEEK_TYPE_IDS.plain,
   needsWeeklyConfirm: false,
@@ -429,6 +493,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             weekTypes,
             cycleSettings,
             activePhase,
+            customCyclePresets,
           ] = await Promise.all([
             activeSession
               ? listSessionExercises(activeSession.id)
@@ -441,6 +506,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             listWeekTypes(),
             getCycleSettings(),
             getActiveTrainingPhase(),
+            getCustomCyclePresets(),
           ]);
 
           const inheritanceBySessionExercise = activeSession
@@ -458,6 +524,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             sessionExercises,
             setsBySessionExercise: groupSetsBySessionExercise(sets),
             restEndTimestampMs: restTimer.restEndTimestamp,
+            restStartTimestamp: restTimer.restStartTimestamp ?? null,
             remainingRestSeconds: computeRemainingRestSeconds(
               restTimer.restEndTimestamp
             ),
@@ -465,6 +532,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             archivedPlans: allPlans.filter((plan) => plan.isArchived),
             weekTypes,
             cycleSettings,
+            customCyclePresets,
             ...deriveEffectiveWeekState(cycleSettings),
             activePhase,
             inheritanceBySessionExercise,
@@ -502,8 +570,62 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       sessionExercises: [],
       setsBySessionExercise: {},
       restEndTimestampMs: null,
+      restStartTimestamp: null,
       remainingRestSeconds: 0,
       inheritanceBySessionExercise: {},
+    });
+    return session;
+  },
+
+  startSoloWorkout: async (exerciseId, exerciseName) => {
+    const { cycleSettings, effectiveWeekTypeId, activePhase, exercises } = get();
+    const exercise = exercises.find((item) => item.id === exerciseId);
+    const displayName = exerciseName?.trim() || exercise?.name?.trim() || '';
+    const title = displayName.length > 0 ? `单独加练 · ${displayName}` : '单独加练';
+    // 周期模式开启时沿用当前周类型，关闭时落到内置 plain；训练日志不关联任何训练计划
+    const weekTypeId = cycleSettings.cycleModeEnabled
+      ? effectiveWeekTypeId
+      : WEEK_TYPE_IDS.plain;
+
+    const session = await createSession({
+      planId: null,
+      weekTypeId,
+      phaseId: activePhase?.id ?? null,
+      title,
+    });
+    await setActiveSessionId(session.id);
+    // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
+    await clearRestTimerState();
+    void cancelRestNotification();
+
+    const sessionExercise = await addSessionExercise({
+      sessionId: session.id,
+      exerciseId,
+    });
+    const firstSet = await addSetRecord({
+      sessionId: session.id,
+      sessionExerciseId: sessionExercise.id,
+      exerciseId,
+      setType: 'normal',
+      targetReps: sessionExercise.targetReps,
+    });
+    const inheritanceContext = await loadExerciseInheritanceContext({
+      sessionExercise,
+      session,
+      exercises: get().exercises,
+      excludeSessionId: session.id,
+    });
+
+    set({
+      activeSession: session,
+      sessionExercises: [sessionExercise],
+      setsBySessionExercise: { [sessionExercise.id]: [firstSet] },
+      restEndTimestampMs: null,
+      restStartTimestamp: null,
+      remainingRestSeconds: 0,
+      inheritanceBySessionExercise: inheritanceContext
+        ? { [sessionExercise.id]: inheritanceContext }
+        : {},
     });
     return session;
   },
@@ -652,24 +774,36 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
         sessionExercise?.restSeconds ?? exercise?.defaultRestSeconds ?? null,
       weekTypeDefaultRest: sessionWeekType?.defaultRestSeconds ?? null,
     });
-    const restEndTimestampMs = Date.now() + restSeconds * 1000;
+    const restStartTimestamp = Date.now();
+    const restEndTimestampMs = restStartTimestamp + restSeconds * 1000;
 
     await setRestTimerState({
       restEndTimestamp: restEndTimestampMs,
+      restStartTimestamp,
       restSessionId: session.id,
     });
     set({
+      restStartTimestamp,
       restEndTimestampMs,
       remainingRestSeconds: computeRemainingRestSeconds(restEndTimestampMs),
     });
     void scheduleRestNotification(restEndTimestampMs);
 
-    // 该动作已无未完成组时，自动追加下一组就绪
+    // 该动作已无未完成组时，按目标组数决定是否自动追加下一组正式组：
+    // 空白开练（无 targetSets）始终续组；有计划目标时仅当未删正式组数不足才补组，
+    // 达到目标后不再自动追加空组（加练由用户手动点「+ 添加一组」）。
     const sessionExerciseId = completed.sessionExerciseId;
     if (sessionExerciseId) {
-      const sets = get().setsBySessionExercise[sessionExerciseId] ?? [];
+      const sets = (get().setsBySessionExercise[sessionExerciseId] ?? []).filter(
+        (item) => !item.deletedAt
+      );
       if (!sets.some((item) => !item.isCompleted)) {
-        await get().addSet(sessionExerciseId, completed.exerciseId);
+        const targetSets = sessionExercise?.targetSets ?? null;
+        const normalSetCount = sets.filter((item) => item.setType === 'normal').length;
+        const withinTarget = targetSets == null || normalSetCount < targetSets;
+        if (withinTarget) {
+          await get().addSet(sessionExerciseId, completed.exerciseId, 'normal');
+        }
       }
     }
 
@@ -677,16 +811,30 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   },
 
   extendRest: async (addSeconds = REST_EXTEND_SECONDS) => {
+    await get().adjustRest(addSeconds);
+  },
+
+  adjustRest: async (deltaSeconds) => {
     const nowMs = Date.now();
-    const restEndTimestampMs = extendRestTimestamp(
+    const restEndTimestampMs = adjustRestTimestamp(
       get().restEndTimestampMs,
-      addSeconds,
+      deltaSeconds,
       nowMs
     );
-    const sessionId = get().activeSession?.id ?? null;
 
+    if (restEndTimestampMs === null) {
+      await clearRestTimerState();
+      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      void cancelRestNotification();
+      void triggerLightHaptic();
+      return;
+    }
+
+    const sessionId = get().activeSession?.id ?? null;
+    const restStartTimestamp = get().restStartTimestamp;
     await setRestTimerState({
       restEndTimestamp: restEndTimestampMs,
+      restStartTimestamp,
       restSessionId: sessionId,
     });
     set({
@@ -701,9 +849,48 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     void scheduleRestNotification(restEndTimestampMs);
   },
 
+  setRestDuration: async (seconds) => {
+    if (!Number.isFinite(seconds)) {
+      return;
+    }
+    if (seconds <= 0) {
+      await clearRestTimerState();
+      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      void cancelRestNotification();
+      void triggerLightHaptic();
+      return;
+    }
+    const nowMs = Date.now();
+    const restStartTimestamp = get().restStartTimestamp;
+    const restEndTimestampMs = retargetRestTimestamp(
+      restStartTimestamp,
+      seconds,
+      nowMs
+    );
+    if (restEndTimestampMs === null) {
+      await clearRestTimerState();
+      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      void cancelRestNotification();
+      void triggerLightHaptic();
+      return;
+    }
+    const sessionId = get().activeSession?.id ?? null;
+    await setRestTimerState({
+      restEndTimestamp: restEndTimestampMs,
+      restStartTimestamp,
+      restSessionId: sessionId,
+    });
+    set({
+      restEndTimestampMs,
+      remainingRestSeconds: computeRemainingRestSeconds(restEndTimestampMs, nowMs),
+    });
+    void triggerLightHaptic();
+    void scheduleRestNotification(restEndTimestampMs);
+  },
+
   skipRest: async () => {
     await clearRestTimerState();
-    set({ restEndTimestampMs: null, remainingRestSeconds: 0 });
+    set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
     void triggerLightHaptic();
     void cancelRestNotification();
   },
@@ -715,7 +902,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     }
     const remainingRestSeconds = computeRemainingRestSeconds(currentEndMs);
     if (remainingRestSeconds === 0) {
-      set({ restEndTimestampMs: null, remainingRestSeconds: 0 });
+      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
       void clearRestTimerState();
       void triggerSuccessHaptic();
       return;
@@ -744,8 +931,27 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       sessionExercises: [],
       setsBySessionExercise: {},
       restEndTimestampMs: null,
+      restStartTimestamp: null,
       remainingRestSeconds: 0,
       recentSessions,
+    });
+  },
+
+  discardWorkout: async () => {
+    const session = get().activeSession;
+    if (session) {
+      await discardSession(session.id);
+    }
+    await clearRestTimerState();
+    void cancelRestNotification();
+    set({
+      activeSession: null,
+      sessionExercises: [],
+      setsBySessionExercise: {},
+      inheritanceBySessionExercise: {},
+      restEndTimestampMs: null,
+      restStartTimestamp: null,
+      remainingRestSeconds: 0,
     });
   },
 
@@ -763,14 +969,22 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   },
 
   selectWeekTypeForCurrentWeek: async (weekTypeId) => {
+    await get().setCurrentWeekType(weekTypeId);
+  },
+
+  setCurrentWeekType: async (weekTypeId) => {
+    const normalized = weekTypeId.trim();
+    if (normalized.length === 0) {
+      return;
+    }
     const current = get().cycleSettings;
     const sequence = current.cycleSequenceIds.filter((id) => id.trim().length > 0);
     const patch: Partial<CycleSettings> = {
-      currentWeekTypeId: weekTypeId,
+      currentWeekTypeId: normalized,
       confirmedWeekKey: getIsoWeekKey(toLocalDate()),
     };
     // 手动覆盖的周类型在周期顺序中时，把下标对齐到它的位置，下一自然周从其后继续推进
-    const sequenceIndex = sequence.indexOf(weekTypeId);
+    const sequenceIndex = sequence.indexOf(normalized);
     if (sequenceIndex >= 0) {
       patch.cycleSequenceIndex = sequenceIndex;
     }
@@ -806,6 +1020,19 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });
   },
 
+  saveCustomCyclePreset: async (name, sequence) => {
+    const saved = await saveCustomCyclePresetRecord(name, sequence);
+    const customCyclePresets = await getCustomCyclePresets();
+    set({ customCyclePresets });
+    return saved;
+  },
+
+  deleteCustomCyclePreset: async (id) => {
+    await deleteCustomCyclePresetRecord(id);
+    const customCyclePresets = await getCustomCyclePresets();
+    set({ customCyclePresets });
+  },
+
   setTrainingPhaseKind: async (kind) => {
     const activePhase = await setActiveTrainingPhaseKind(kind);
     set({ activePhase });
@@ -838,6 +1065,11 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     return updated;
   },
 
+  deletePlan: async (planId) => {
+    await softDeletePlan(planId);
+    await get().refreshPlans();
+  },
+
   loadPlanDetail: async (planId) => getPlanWithDetails(planId),
 
   addExerciseToPlan: async (planId, exerciseId) => {
@@ -857,11 +1089,18 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     await upsertPlanExerciseTarget(input);
   },
 
-  startWorkoutFromPlan: async (planId) => {
+  startWorkoutFromPlan: async (planId, overrideWeekTypeId) => {
     // 周期模式开启且新自然周尚未确认时先自动确认当前生效的周类型（持久化 confirmedWeekKey），
     // 避免用户未点确认条直接开练导致确认条滞留且周类型不一致。
     const currentSettings = get().cycleSettings;
-    if (currentSettings.cycleModeEnabled && get().needsWeeklyConfirm) {
+    const overrideId = currentSettings.cycleModeEnabled
+      ? resolveOverrideWeekTypeId(overrideWeekTypeId, get().weekTypes)
+      : null;
+
+    if (overrideId) {
+      // 详情页选中的训练周类型与全局当前周类型完全同步后再开练
+      await get().setCurrentWeekType(overrideId);
+    } else if (currentSettings.cycleModeEnabled && get().needsWeeklyConfirm) {
       const nowWeekKey = getIsoWeekKey(toLocalDate());
       const resolved = resolveEffectiveWeekState(currentSettings, toLocalDate());
       const sequence = currentSettings.cycleSequenceIds.filter((id) => id.trim().length > 0);
@@ -881,7 +1120,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     const { effectiveWeekTypeId, activePhase } = get();
     const { session, sessionExercises, sets } = await startSessionFromPlan({
       planId,
-      weekTypeId: effectiveWeekTypeId,
+      weekTypeId: overrideId ?? effectiveWeekTypeId,
       phaseId: activePhase?.id ?? null,
     });
     await setActiveSessionId(session.id);
@@ -901,6 +1140,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       sessionExercises,
       setsBySessionExercise: groupSetsBySessionExercise(sets),
       restEndTimestampMs: null,
+      restStartTimestamp: null,
       remainingRestSeconds: 0,
       inheritanceBySessionExercise,
     });
@@ -938,5 +1178,35 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
           }
         : state.inheritanceBySessionExercise,
     }));
+  },
+
+  switchActiveSessionWeekType: async (newWeekTypeId) => {
+    const session = get().activeSession;
+    if (!session) {
+      throw new Error('没有进行中的训练日志');
+    }
+    const updated = await switchSessionWeekType(session.id, newWeekTypeId);
+    if (!updated) {
+      throw new Error(`训练日志不存在：${session.id}`);
+    }
+    await get().setCurrentWeekType(newWeekTypeId);
+
+    const [sessionExercises, sets] = await Promise.all([
+      listSessionExercises(session.id),
+      listSetsBySession(session.id),
+    ]);
+    const inheritanceBySessionExercise = await loadInheritanceBySessionExercise({
+      session: updated,
+      sessionExercises,
+      exercises: get().exercises,
+      excludeSessionId: session.id,
+    });
+
+    set({
+      activeSession: updated,
+      sessionExercises,
+      setsBySessionExercise: groupSetsBySessionExercise(sets),
+      inheritanceBySessionExercise,
+    });
   },
 }));

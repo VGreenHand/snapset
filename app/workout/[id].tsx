@@ -21,6 +21,7 @@ import { useWorkoutStore } from '../../src/store/workoutStore';
 import type { Exercise } from '../../src/types/domain';
 import { ExerciseCard } from '../../src/ui/ExerciseCard';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
+import { RestTimerModal } from '../../src/ui/RestTimerModal';
 import {
   EmptyState,
   PrimaryButton,
@@ -62,6 +63,7 @@ export default function WorkoutScreen() {
     (state) => state.remainingRestSeconds
   );
   const weekTypes = useWorkoutStore((state) => state.weekTypes);
+  const cycleSettings = useWorkoutStore((state) => state.cycleSettings);
   const activePhase = useWorkoutStore((state) => state.activePhase);
   const inheritanceBySessionExercise = useWorkoutStore(
     (state) => state.inheritanceBySessionExercise
@@ -75,13 +77,19 @@ export default function WorkoutScreen() {
   const addSet = useWorkoutStore((state) => state.addSet);
   const updateSetFields = useWorkoutStore((state) => state.updateSetFields);
   const toggleSetWarmup = useWorkoutStore((state) => state.toggleSetWarmup);
+  const deleteSet = useWorkoutStore((state) => state.deleteSet);
   const completeSet = useWorkoutStore((state) => state.completeSet);
   const finishWorkout = useWorkoutStore((state) => state.finishWorkout);
+  const discardWorkout = useWorkoutStore((state) => state.discardWorkout);
   const extendRest = useWorkoutStore((state) => state.extendRest);
+  const adjustRest = useWorkoutStore((state) => state.adjustRest);
   const skipRest = useWorkoutStore((state) => state.skipRest);
   const tickRestTimer = useWorkoutStore((state) => state.tickRestTimer);
   const updateTodayExerciseTargets = useWorkoutStore(
     (state) => state.updateTodayExerciseTargets
+  );
+  const switchActiveSessionWeekType = useWorkoutStore(
+    (state) => state.switchActiveSessionWeekType
   );
 
   const [pickerVisible, setPickerVisible] = useState(false);
@@ -91,7 +99,10 @@ export default function WorkoutScreen() {
   const [addingSetId, setAddingSetId] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [switchingWeekType, setSwitchingWeekType] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
+  const [restModalVisible, setRestModalVisible] = useState(false);
   const createAttemptedRef = useRef(false);
 
   useEffect(() => {
@@ -118,6 +129,13 @@ export default function WorkoutScreen() {
   }, [pickerVisible]);
 
   const restActive = remainingRestSeconds > 0;
+
+  // 倒计时结束 / 跳过 / 结束后关闭大屏弹窗，避免停留在 00:00
+  useEffect(() => {
+    if (!restActive && restModalVisible) {
+      setRestModalVisible(false);
+    }
+  }, [restActive, restModalVisible]);
 
   // 前台 ticker：每 1s 只按时间戳重算，不写库
   useEffect(() => {
@@ -173,6 +191,33 @@ export default function WorkoutScreen() {
     return calculateSessionStats(items);
   }, [exerciseById, sessionExercises, setsBySessionExercise]);
 
+  const completedSetCount = useMemo(() => {
+    let count = 0;
+    for (const sets of Object.values(setsBySessionExercise)) {
+      for (const set of sets) {
+        if (!set.deletedAt && set.isCompleted) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }, [setsBySessionExercise]);
+
+  const weekSwitchOptions = useMemo(
+    () =>
+      [
+        { id: WEEK_TYPE_IDS.strength, fallbackLabel: '力量周' },
+        { id: WEEK_TYPE_IDS.endurance, fallbackLabel: '耐力周' },
+        { id: WEEK_TYPE_IDS.deload, fallbackLabel: '减载周' },
+      ].map((option) => ({
+        id: option.id,
+        label:
+          weekTypes.find((weekType) => weekType.id === option.id)?.name ??
+          option.fallbackLabel,
+      })),
+    [weekTypes]
+  );
+
   const filteredExercises = useMemo(
     () => filterExercises(exercises, query, muscleFilter),
     [exercises, muscleFilter, query]
@@ -216,26 +261,107 @@ export default function WorkoutScreen() {
     }
   };
 
-  const handleFinish = () => {
-    Alert.alert('完成训练', '确定结束本次训练吗？结束后将回到首页。', [
+  const performFinish = async () => {
+    if (finishing) {
+      return;
+    }
+    setFinishing(true);
+    try {
+      await finishWorkout();
+      router.replace('/');
+    } catch {
+      Alert.alert('操作失败', '结束训练失败，请重试。');
+    } finally {
+      setFinishing(false);
+    }
+  };
+
+  const performDiscard = async () => {
+    if (discarding) {
+      return;
+    }
+    setDiscarding(true);
+    try {
+      await discardWorkout();
+      router.replace('/');
+    } catch {
+      Alert.alert('操作失败', '放弃训练失败，请重试。');
+    } finally {
+      setDiscarding(false);
+    }
+  };
+
+  const handleDiscard = () => {
+    if (discarding || finishing) {
+      return;
+    }
+    Alert.alert('放弃训练', '确定放弃本次训练？本次记录不会保存到历史日志。', [
       { text: '取消', style: 'cancel' },
-      {
-        text: '完成',
-        onPress: () => {
-          void (async () => {
-            setFinishing(true);
-            try {
-              await finishWorkout();
-              router.replace('/');
-            } catch {
-              Alert.alert('操作失败', '结束训练失败，请重试。');
-            } finally {
-              setFinishing(false);
-            }
-          })();
-        },
-      },
+      { text: '放弃', style: 'destructive', onPress: () => void performDiscard() },
     ]);
+  };
+
+  const handleFinish = () => {
+    if (finishing) {
+      return;
+    }
+    const allSets = Object.values(setsBySessionExercise)
+      .flat()
+      .filter((set) => !set.deletedAt);
+    const completedCount = allSets.filter((set) => set.isCompleted).length;
+    const uncompletedCount = allSets.filter((set) => !set.isCompleted).length;
+
+    if (completedCount === 0) {
+      Alert.alert('完成训练', '当前尚未完成任何一组，确定结束训练吗？', [
+        { text: '继续训练', style: 'cancel' },
+        { text: '放弃训练', style: 'destructive', onPress: () => void performDiscard() },
+        { text: '仍要保存', onPress: () => void performFinish() },
+      ]);
+      return;
+    }
+    if (uncompletedCount > 0) {
+      Alert.alert('完成训练', `还有 ${uncompletedCount} 组未完成，确定现在结束训练吗？`, [
+        { text: '取消', style: 'cancel' },
+        { text: '完成', onPress: () => void performFinish() },
+      ]);
+      return;
+    }
+    void performFinish();
+  };
+
+  const performSwitchWeekType = async (weekTypeId: string) => {
+    if (switchingWeekType) {
+      return;
+    }
+    setSwitchingWeekType(weekTypeId);
+    try {
+      await switchActiveSessionWeekType(weekTypeId);
+    } catch {
+      Alert.alert('切换失败', '切换训练周类型失败，请重试。');
+    } finally {
+      setSwitchingWeekType(null);
+    }
+  };
+
+  const handleSwitchWeekType = (weekTypeId: string, label: string) => {
+    if (switchingWeekType || !activeSession) {
+      return;
+    }
+    if (activeSession.weekTypeId === weekTypeId) {
+      return;
+    }
+    if (completedSetCount === 0) {
+      void performSwitchWeekType(weekTypeId);
+      return;
+    }
+    Alert.alert(
+      '切换训练周类型',
+      `已完成的组会保留，未完成组将按「${label}」重新生成目标与历史重量，确定切换？`,
+      [
+        { text: '取消', style: 'cancel' },
+        { text: '切换', onPress: () => void performSwitchWeekType(weekTypeId) },
+      ]
+    );
   };
 
   if (!initialized) {
@@ -295,22 +421,40 @@ export default function WorkoutScreen() {
         subtitle={sessionSubtitle}
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
         right={
-          <Pressable
-            onPress={handleFinish}
-            disabled={finishing}
-            accessibilityRole="button"
-            accessibilityLabel="完成训练"
-            accessibilityState={{ disabled: finishing, busy: finishing }}
-            style={({ pressed }) => [
-              styles.finishButton,
-              pressed && !finishing && styles.pressed,
-              finishing && styles.disabled,
-            ]}
-          >
-            <Text style={styles.finishLabel}>
-              {finishing ? '结束中…' : '完成训练'}
-            </Text>
-          </Pressable>
+          <View style={styles.topActions}>
+            <Pressable
+              onPress={handleDiscard}
+              disabled={discarding || finishing}
+              accessibilityRole="button"
+              accessibilityLabel="放弃训练"
+              accessibilityState={{ disabled: discarding || finishing, busy: discarding }}
+              style={({ pressed }) => [
+                styles.discardButton,
+                pressed && !discarding && !finishing && styles.pressed,
+                (discarding || finishing) && styles.disabled,
+              ]}
+            >
+              <Text style={styles.discardLabel}>
+                {discarding ? '放弃中…' : '放弃'}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={handleFinish}
+              disabled={finishing || discarding}
+              accessibilityRole="button"
+              accessibilityLabel="完成训练"
+              accessibilityState={{ disabled: finishing || discarding, busy: finishing }}
+              style={({ pressed }) => [
+                styles.finishButton,
+                pressed && !finishing && !discarding && styles.pressed,
+                (finishing || discarding) && styles.disabled,
+              ]}
+            >
+              <Text style={styles.finishLabel}>
+                {finishing ? '结束中…' : '完成训练'}
+              </Text>
+            </Pressable>
+          </View>
         }
       />
 
@@ -323,6 +467,42 @@ export default function WorkoutScreen() {
           unit="kg"
         />
       </View>
+
+      {cycleSettings.cycleModeEnabled ? (
+        <View style={styles.weekSwitchRow}>
+          {weekSwitchOptions.map((option) => {
+            const selected = activeSession.weekTypeId === option.id;
+            const busy = switchingWeekType === option.id;
+            const disabled =
+              switchingWeekType != null || finishing || discarding;
+            return (
+              <Pressable
+                key={option.id}
+                onPress={() => handleSwitchWeekType(option.id, option.label)}
+                disabled={disabled}
+                accessibilityRole="button"
+                accessibilityLabel={`切换为${option.label}`}
+                accessibilityState={{ selected, disabled }}
+                style={({ pressed }) => [
+                  styles.weekSwitchButton,
+                  selected && styles.weekSwitchButtonActive,
+                  pressed && !disabled && styles.pressed,
+                  disabled && styles.disabled,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weekSwitchLabel,
+                    selected && styles.weekSwitchLabelActive,
+                  ]}
+                >
+                  {busy ? '切换中…' : option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
 
       <ScrollView
         style={styles.scroll}
@@ -354,14 +534,17 @@ export default function WorkoutScreen() {
                     .catch(() => undefined)
                     .finally(() => setAddingSetId(null));
                 }}
-                onPatchSet={(setId, patch) => {
-                  void updateSetFields(setId, patch).catch(() => undefined);
+                onPatchSet={async (setId, patch) => {
+                  await updateSetFields(setId, patch).catch(() => undefined);
                 }}
                 onToggleWarmup={(setId) => {
                   void toggleSetWarmup(setId).catch(() => undefined);
                 }}
                 onCompleteSet={(setId) => {
                   void completeSet(setId).catch(() => undefined);
+                }}
+                onDeleteSet={(setId) => {
+                  void deleteSet(setId).catch(() => undefined);
                 }}
                 inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
                 activePhaseKind={activePhase?.kind ?? null}
@@ -384,12 +567,28 @@ export default function WorkoutScreen() {
       >
         {restActive ? (
           <View style={styles.restBar}>
-            <View style={styles.restText}>
+            <Pressable
+              onPress={() => setRestModalVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="组间休息剩余时间，点击打开大屏倒计时"
+              style={({ pressed }) => [styles.restText, pressed && styles.restActionPressed]}
+            >
               <Text style={styles.restLabel}>组间休息</Text>
               <Text style={styles.restClock}>
                 {formatClock(remainingRestSeconds)}
               </Text>
-            </View>
+            </Pressable>
+            <Pressable
+              onPress={() => void adjustRest(-30)}
+              accessibilityRole="button"
+              accessibilityLabel="减少 30 秒休息"
+              style={({ pressed }) => [
+                styles.restAction,
+                pressed && styles.restActionPressed,
+              ]}
+            >
+              <Text style={styles.restActionLabel}>-30s</Text>
+            </Pressable>
             <Pressable
               onPress={() => void extendRest()}
               accessibilityRole="button"
@@ -414,6 +613,18 @@ export default function WorkoutScreen() {
               <Text style={[styles.restActionLabel, styles.restActionLabelMuted]}>
                 跳过
               </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setRestModalVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="打开大屏倒计时"
+              style={({ pressed }) => [
+                styles.restAction,
+                styles.restScreenButton,
+                pressed && styles.restActionPressed,
+              ]}
+            >
+              <Text style={[styles.restActionLabel, styles.restScreenLabel]}>大屏</Text>
             </Pressable>
           </View>
         ) : null}
@@ -488,6 +699,11 @@ export default function WorkoutScreen() {
           )}
         </ScrollView>
       </SheetModal>
+
+      <RestTimerModal
+        visible={restModalVisible}
+        onClose={() => setRestModalVisible(false)}
+      />
     </Screen>
   );
 }
@@ -517,6 +733,26 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.surface,
   },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  discardButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  discardLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.danger,
+  },
   statsRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -527,6 +763,36 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  weekSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+  },
+  weekSwitchButton: {
+    flex: 1,
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weekSwitchButtonActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
+  weekSwitchLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  weekSwitchLabelActive: {
+    color: colors.accent,
   },
   statDivider: {
     width: 1,
@@ -554,7 +820,7 @@ const styles = StyleSheet.create({
   restBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: spacing.xs,
     padding: spacing.sm,
     borderRadius: radius.lg,
     backgroundColor: colors.rest,
@@ -563,6 +829,8 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     paddingLeft: spacing.xs,
+    minHeight: MIN_TOUCH_SIZE,
+    justifyContent: 'center',
   },
   restLabel: {
     fontSize: 11,
@@ -579,12 +847,18 @@ const styles = StyleSheet.create({
   },
   restAction: {
     minHeight: MIN_TOUCH_SIZE,
-    minWidth: 64,
-    paddingHorizontal: spacing.md,
+    minWidth: 48,
+    paddingHorizontal: spacing.sm,
     borderRadius: radius.md,
     backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  restScreenButton: {
+    backgroundColor: colors.accentSoft,
+  },
+  restScreenLabel: {
+    color: colors.accent,
   },
   restActionMuted: {
     backgroundColor: 'transparent',
@@ -606,6 +880,7 @@ const styles = StyleSheet.create({
   },
   pickerList: {
     maxHeight: 420,
+    minHeight: 320,
   },
   pickerListContent: {
     paddingBottom: spacing.sm,

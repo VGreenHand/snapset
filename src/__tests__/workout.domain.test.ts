@@ -6,12 +6,14 @@ import {
   WARMUP_REST_SECONDS,
   WEIGHT_STEP_LARGE_KG,
   WEIGHT_STEP_SMALL_KG,
+  adjustRestTimestamp,
   calculateSessionStats,
   calculateSetVolume,
   computeRemainingRestSeconds,
   extendRestTimestamp,
   getRestDurationSeconds,
   getSetTotalReps,
+  retargetRestTimestamp,
   stepDuration,
   stepWeight,
   type SessionStatsItem,
@@ -304,5 +306,52 @@ describe('组间倒计时：restEndTimestamp 恢复与 +30s 无硬上限', () =>
     expect(extendRestTimestamp(now - 10_000, undefined, now)).toBe(now + 30_000);
     expect(extendRestTimestamp(null, undefined, now)).toBe(now + 30_000);
     expect(extendRestTimestamp(undefined, 45, now)).toBe(now + 45_000);
+  });
+
+  it('adjustRestTimestamp 在现有结束时间戳上正向叠加 / 负向扣减，不重置已流逝时间', () => {
+    const now = 1_700_000_000_000;
+    // 已流逝 15s：原结束时间为 now + 45s，+30s 应变成 now + 75s
+    expect(adjustRestTimestamp(now + 45_000, 30, now)).toBe(now + 75_000);
+    // 已流逝 15s：原结束时间为 now + 45s，-30s 应变成 now + 15s
+    expect(adjustRestTimestamp(now + 45_000, -30, now)).toBe(now + 15_000);
+    // 连续加减按现有时间戳累计
+    expect(adjustRestTimestamp(now + 15_000, -10, now)).toBe(now + 5_000);
+    // 缺失或已过期时以 now 为基准
+    expect(adjustRestTimestamp(null, 30, now)).toBe(now + 30_000);
+    expect(adjustRestTimestamp(now - 5_000, 30, now)).toBe(now + 30_000);
+  });
+
+  it('adjustRestTimestamp 扣减到 <= now 返回 null 表示倒计时立即结束', () => {
+    const now = 1_700_000_000_000;
+    expect(adjustRestTimestamp(now + 20_000, -30, now)).toBeNull();
+    expect(adjustRestTimestamp(now + 10_000, -10, now)).toBeNull();
+    expect(adjustRestTimestamp(now - 1_000, -10, now)).toBeNull();
+    expect(adjustRestTimestamp(null, -30, now)).toBeNull();
+  });
+});
+
+describe('大屏倒计时预设按本轮已休息时间连续计算（retargetRestTimestamp）', () => {
+  const now = 1_700_000_000_000;
+
+  it('1 分钟倒计时已休息 30s 后点 5 分钟：目标结束时间按开始时刻计算，剩余 270s（4:30）', () => {
+    const restStart = now - 30_000;
+    const targetEnd = retargetRestTimestamp(restStart, 300, now);
+    expect(targetEnd).toBe(restStart + 300_000);
+    expect(targetEnd).toBe(now + 270_000);
+    expect(computeRemainingRestSeconds(targetEnd, now)).toBe(270);
+  });
+
+  it('已休息 90s 后点 1 分钟：目标结束时间已过，返回 null 立即结束倒计时', () => {
+    expect(retargetRestTimestamp(now - 90_000, 60, now)).toBeNull();
+  });
+
+  it('新目标恰好等于已休息时间时返回 null（<= now 立即结束）', () => {
+    expect(retargetRestTimestamp(now - 60_000, 60, now)).toBeNull();
+    expect(retargetRestTimestamp(now - 120_000, 60, now)).toBeNull();
+  });
+
+  it('未在倒计时（restStartTimestamp 为 null）时按 now + 新时长起算', () => {
+    expect(retargetRestTimestamp(null, 120, now)).toBe(now + 120_000);
+    expect(retargetRestTimestamp(null, 300, now)).toBe(now + 300_000);
   });
 });

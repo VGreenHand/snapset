@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -14,18 +16,30 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
-import type { PlanDetail, PlanExerciseItem } from '../../src/types/domain';
+import type {
+  MuscleGroup,
+  PlanDetail,
+  PlanExerciseItem,
+  TrackingType,
+} from '../../src/types/domain';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
 import {
+  ChipRow,
   EmptyState,
   NumberField,
   PrimaryButton,
   Screen,
+  SecondaryButton,
   SheetModal,
   Tag,
   TopBar,
 } from '../../src/ui/components';
-import { filterExercises, trackingTypeLabel, type MuscleFilter } from '../../src/ui/format';
+import {
+  filterExercises,
+  MUSCLE_GROUPS,
+  trackingTypeLabel,
+  type MuscleFilter,
+} from '../../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
 
 /** 周期模式开启时可切换的训练周类型（不含内置 plain） */
@@ -33,6 +47,12 @@ const CYCLE_WEEK_TYPES: readonly { id: string; label: string }[] = [
   { id: WEEK_TYPE_IDS.strength, label: '力量周' },
   { id: WEEK_TYPE_IDS.endurance, label: '耐力周' },
   { id: WEEK_TYPE_IDS.deload, label: '减载周' },
+];
+
+const TRACKING_OPTIONS: readonly TrackingType[] = [
+  'weight_reps',
+  'duration',
+  'assist_reps',
 ];
 
 /**
@@ -48,6 +68,7 @@ export default function PlanDetailScreen() {
 
   const initialized = useWorkoutStore((state) => state.initialized);
   const exercises = useWorkoutStore((state) => state.exercises);
+  const weekTypes = useWorkoutStore((state) => state.weekTypes);
   const cycleSettings = useWorkoutStore((state) => state.cycleSettings);
   const effectiveWeekTypeId = useWorkoutStore((state) => state.effectiveWeekTypeId);
   const activeSession = useWorkoutStore((state) => state.activeSession);
@@ -56,11 +77,14 @@ export default function PlanDetailScreen() {
   const loadPlanDetail = useWorkoutStore((state) => state.loadPlanDetail);
   const updatePlanInfo = useWorkoutStore((state) => state.updatePlanInfo);
   const archivePlan = useWorkoutStore((state) => state.archivePlan);
+  const deletePlan = useWorkoutStore((state) => state.deletePlan);
+  const createCustomExercise = useWorkoutStore((state) => state.createCustomExercise);
   const addExerciseToPlan = useWorkoutStore((state) => state.addExerciseToPlan);
   const removeExerciseFromPlan = useWorkoutStore((state) => state.removeExerciseFromPlan);
   const reorderExercisesInPlan = useWorkoutStore((state) => state.reorderExercisesInPlan);
   const savePlanTarget = useWorkoutStore((state) => state.savePlanTarget);
   const startWorkoutFromPlan = useWorkoutStore((state) => state.startWorkoutFromPlan);
+  const setCurrentWeekType = useWorkoutStore((state) => state.setCurrentWeekType);
 
   const [detail, setDetail] = useState<PlanDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -73,6 +97,14 @@ export default function PlanDetailScreen() {
   const [muscleFilter, setMuscleFilter] = useState<MuscleFilter>('全部');
   const [addingExerciseId, setAddingExerciseId] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerMode, setPickerMode] = useState<'list' | 'create'>('list');
+  const [newExerciseName, setNewExerciseName] = useState('');
+  const [newExerciseMuscleGroup, setNewExerciseMuscleGroup] =
+    useState<MuscleGroup>('胸');
+  const [newExerciseTrackingType, setNewExerciseTrackingType] =
+    useState<TrackingType>('weight_reps');
+  const [newExerciseUnilateral, setNewExerciseUnilateral] = useState(false);
+  const [creatingExercise, setCreatingExercise] = useState(false);
 
   const [renameVisible, setRenameVisible] = useState(false);
   const [renameName, setRenameName] = useState('');
@@ -82,6 +114,7 @@ export default function PlanDetailScreen() {
 
   const [itemBusyKey, setItemBusyKey] = useState<string | null>(null);
   const [archiving, setArchiving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [starting, setStarting] = useState(false);
 
   const refresh = useCallback(
@@ -141,12 +174,26 @@ export default function PlanDetailScreen() {
   }, [cycleModeEnabled, effectiveWeekTypeId, selectedWeekTypeId]);
 
   const activeWeekTypeId = cycleModeEnabled ? selectedWeekTypeId : WEEK_TYPE_IDS.plain;
+  const selectedWeekTypeLabel = cycleModeEnabled
+    ? weekTypes.find((item) => item.id === selectedWeekTypeId)?.name ??
+      CYCLE_WEEK_TYPES.find((item) => item.id === selectedWeekTypeId)?.label ??
+      null
+    : null;
+  const startButtonLabel = selectedWeekTypeLabel
+    ? `按${selectedWeekTypeLabel}开练`
+    : '按此计划开练';
 
   useEffect(() => {
     if (pickerVisible) {
       setQuery('');
       setMuscleFilter('全部');
       setPickerError(null);
+      setPickerMode('list');
+      setNewExerciseName('');
+      setNewExerciseMuscleGroup('胸');
+      setNewExerciseTrackingType('weight_reps');
+      setNewExerciseUnilateral(false);
+      setCreatingExercise(false);
     }
   }, [pickerVisible]);
 
@@ -170,6 +217,20 @@ export default function PlanDetailScreen() {
   );
 
   const showFailure = (message: string) => Alert.alert('操作失败', message);
+
+  const handleSelectWeekType = (weekTypeId: string) => {
+    if (!cycleModeEnabled) {
+      return;
+    }
+    // 切换训练周类型前先收起键盘，失焦后数字输入按最新目标值对齐显示
+    Keyboard.dismiss();
+    setSelectedWeekTypeId(weekTypeId);
+    weekTypeSelectionAppliedRef.current = weekTypeId;
+    // 详情页切换与计划列表页 / 首页共用同一份全局当前训练周类型，切完立刻生效
+    void setCurrentWeekType(weekTypeId).catch(() => {
+      showFailure('切换训练周类型失败，请重试。');
+    });
+  };
 
   const handleTargetChange = (
     item: PlanExerciseItem,
@@ -268,6 +329,53 @@ export default function PlanDetailScreen() {
     }
   };
 
+  const openCreateExerciseForm = () => {
+    setNewExerciseName(query.trim());
+    setNewExerciseMuscleGroup('胸');
+    setNewExerciseTrackingType('weight_reps');
+    setNewExerciseUnilateral(false);
+    setPickerError(null);
+    setPickerMode('create');
+  };
+
+  const backToPickerList = () => {
+    setPickerError(null);
+    setPickerMode('list');
+  };
+
+  const handleCreateExerciseAndAdd = async () => {
+    if (!planId || creatingExercise || addingExerciseId) {
+      return;
+    }
+    const name = newExerciseName.trim();
+    if (name.length === 0) {
+      setPickerError('请输入动作名称。');
+      return;
+    }
+    if (exercises.some((exercise) => exercise.name === name)) {
+      setPickerError('已有同名动作，请换一个名称。');
+      return;
+    }
+    setCreatingExercise(true);
+    setPickerError(null);
+    try {
+      const exercise = await createCustomExercise({
+        name,
+        muscleGroup: newExerciseMuscleGroup,
+        trackingType: newExerciseTrackingType,
+        isUnilateral:
+          newExerciseTrackingType === 'duration' ? false : newExerciseUnilateral,
+      });
+      await addExerciseToPlan(planId, exercise.id);
+      setPickerVisible(false);
+    } catch {
+      setPickerError('保存并加入训练计划失败，请重试。');
+    } finally {
+      await refresh(planId);
+      setCreatingExercise(false);
+    }
+  };
+
   const handleOpenRename = () => {
     if (!detail) {
       return;
@@ -316,6 +424,52 @@ export default function PlanDetailScreen() {
     }
   };
 
+  const performDelete = async () => {
+    if (!planId || deleting) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      await deletePlan(planId);
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/plans');
+      }
+    } catch {
+      showFailure('删除训练计划失败，请重试。');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleDelete = () => {
+    if (!planId || deleting) {
+      return;
+    }
+    Alert.alert(
+      '删除训练计划',
+      '删除后该训练计划将从列表移除，但已完成的历史训练日志会完整保留。确定删除？',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => void performDelete(),
+        },
+      ]
+    );
+  };
+
+  const handleSave = () => {
+    Keyboard.dismiss();
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/plans');
+    }
+  };
+
   const handleStartWorkout = async () => {
     if (!planId || starting) {
       return;
@@ -333,7 +487,10 @@ export default function PlanDetailScreen() {
     }
     setStarting(true);
     try {
-      const session = await startWorkoutFromPlan(planId);
+      const session = await startWorkoutFromPlan(
+        planId,
+        cycleModeEnabled ? selectedWeekTypeId : undefined
+      );
       router.push(`/workout/${session.id}`);
     } catch {
       Alert.alert('无法开始训练', '按此训练计划开练失败，请稍后重试。');
@@ -382,41 +539,67 @@ export default function PlanDetailScreen() {
         title={plan.name}
         subtitle={plan.isArchived ? '已归档' : plan.note?.trim() || '模板不存重量'}
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/plans'))}
-        right={
-          <View style={styles.topBarActions}>
-            <Pressable
-              onPress={handleOpenRename}
-              accessibilityRole="button"
-              accessibilityLabel="改名"
-              style={({ pressed }) => [styles.topBarChip, pressed && styles.pressed]}
-            >
-              <Text style={styles.topBarChipLabel}>改名</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void handleArchiveToggle()}
-              disabled={archiving}
-              accessibilityRole="button"
-              accessibilityLabel={plan.isArchived ? '恢复训练计划' : '归档训练计划'}
-              accessibilityState={{ disabled: archiving, busy: archiving }}
-              style={({ pressed }) => [
-                styles.topBarChip,
-                plan.isArchived && styles.topBarChipAccent,
-                pressed && !archiving && styles.pressed,
-                archiving && styles.disabled,
+      />
+
+      <View style={styles.actionBar}>
+        <View style={styles.actionBarChips}>
+          <Pressable
+            onPress={handleOpenRename}
+            accessibilityRole="button"
+            accessibilityLabel="改名"
+            style={({ pressed }) => [styles.topBarChip, pressed && styles.pressed]}
+          >
+            <Text style={styles.topBarChipLabel}>改名</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void handleArchiveToggle()}
+            disabled={archiving || deleting}
+            accessibilityRole="button"
+            accessibilityLabel={plan.isArchived ? '恢复训练计划' : '归档训练计划'}
+            accessibilityState={{ disabled: archiving || deleting, busy: archiving }}
+            style={({ pressed }) => [
+              styles.topBarChip,
+              plan.isArchived && styles.topBarChipAccent,
+              pressed && !archiving && !deleting && styles.pressed,
+              (archiving || deleting) && styles.disabled,
+            ]}
+          >
+            <Text
+              style={[
+                styles.topBarChipLabel,
+                plan.isArchived && styles.topBarChipLabelAccent,
               ]}
             >
-              <Text
-                style={[
-                  styles.topBarChipLabel,
-                  plan.isArchived && styles.topBarChipLabelAccent,
-                ]}
-              >
-                {plan.isArchived ? '恢复' : '归档'}
-              </Text>
-            </Pressable>
-          </View>
-        }
-      />
+              {plan.isArchived ? '恢复' : '归档'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={handleDelete}
+            disabled={deleting}
+            accessibilityRole="button"
+            accessibilityLabel="删除训练计划"
+            accessibilityState={{ disabled: deleting, busy: deleting }}
+            style={({ pressed }) => [
+              styles.topBarChip,
+              styles.topBarChipDanger,
+              pressed && !deleting && styles.pressed,
+              deleting && styles.disabled,
+            ]}
+          >
+            <Text style={[styles.topBarChipLabel, styles.topBarChipLabelDanger]}>
+              {deleting ? '…' : '删除'}
+            </Text>
+          </Pressable>
+        </View>
+        <Pressable
+          onPress={handleSave}
+          accessibilityRole="button"
+          accessibilityLabel="保存训练计划"
+          style={({ pressed }) => [styles.saveButton, pressed && styles.pressed]}
+        >
+          <Text style={styles.saveButtonLabel}>保存</Text>
+        </Pressable>
+      </View>
 
       <ScrollView
         style={styles.scroll}
@@ -434,10 +617,10 @@ export default function PlanDetailScreen() {
                   return (
                     <Pressable
                       key={option.id}
-                      onPress={() => setSelectedWeekTypeId(option.id)}
+                      onPress={() => handleSelectWeekType(option.id)}
                       accessibilityRole="button"
                       accessibilityState={{ selected }}
-                      accessibilityLabel={`编辑${option.label}目标`}
+                      accessibilityLabel={`切换为${option.label}`}
                       style={({ pressed }) => [
                         styles.segment,
                         selected && styles.segmentSelected,
@@ -554,6 +737,7 @@ export default function PlanDetailScreen() {
                         value={target?.targetSets ?? null}
                         placeholder="—"
                         accessibilityLabel={`${item.exercise.name} 目标组数`}
+                        integerOnly
                         onValueChange={(value) =>
                           handleTargetChange(item, {
                             targetSets: value == null ? null : Math.round(value),
@@ -572,6 +756,7 @@ export default function PlanDetailScreen() {
                         accessibilityLabel={`${item.exercise.name} ${
                           isDuration ? '目标秒数' : '目标次数'
                         }`}
+                        integerOnly
                         onValueChange={(value) =>
                           handleTargetChange(item, {
                             targetReps: value == null ? null : Math.round(value),
@@ -586,6 +771,7 @@ export default function PlanDetailScreen() {
                         value={target?.restSeconds ?? null}
                         placeholder="—"
                         accessibilityLabel={`${item.exercise.name} 休息秒数`}
+                        integerOnly
                         onValueChange={(value) =>
                           handleTargetChange(item, {
                             restSeconds: value == null ? null : Math.round(value),
@@ -617,74 +803,198 @@ export default function PlanDetailScreen() {
           <Text style={styles.addButtonLabel}>+ 添加动作</Text>
         </Pressable>
         <PrimaryButton
-          label="按此计划开练"
+          label={startButtonLabel}
           loading={starting}
           onPress={() => void handleStartWorkout()}
-          accessibilityLabel="按此训练计划开练"
+          accessibilityLabel={startButtonLabel}
+          style={styles.bottomBarPrimary}
         />
       </View>
 
       <SheetModal
         visible={pickerVisible}
-        title="添加动作"
+        title={pickerMode === 'create' ? '新建自定义动作' : '添加动作'}
         onClose={() => setPickerVisible(false)}
+        footer={
+          pickerMode === 'create' ? (
+            <View style={styles.formFooter}>
+              <SecondaryButton
+                label="返回列表"
+                onPress={backToPickerList}
+                accessibilityLabel="返回动作选择"
+                style={styles.footerButton}
+              />
+              <PrimaryButton
+                label="保存并加入计划"
+                loading={creatingExercise}
+                disabled={newExerciseName.trim().length === 0}
+                onPress={() => void handleCreateExerciseAndAdd()}
+                accessibilityLabel="保存并加入训练计划"
+                style={styles.footerButton}
+              />
+            </View>
+          ) : undefined
+        }
       >
-        <ExerciseFilterBar
-          query={query}
-          onQueryChange={setQuery}
-          muscleGroup={muscleFilter}
-          onMuscleGroupChange={setMuscleFilter}
-        />
-        {pickerError ? <Text style={styles.errorText}>{pickerError}</Text> : null}
-        <ScrollView
-          style={styles.pickerList}
-          contentContainerStyle={styles.pickerListContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          {filteredExercises.length === 0 ? (
-            <EmptyState
-              title="没有匹配的动作"
-              body="换个关键词，或切换肌群筛选试试。"
+        {pickerMode === 'create' ? (
+          <ScrollView
+            style={styles.formScroll}
+            contentContainerStyle={styles.form}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Text style={styles.formLabel}>动作名称</Text>
+            <TextInput
+              value={newExerciseName}
+              onChangeText={setNewExerciseName}
+              placeholder="例如：绳索面拉"
+              placeholderTextColor={colors.textFaint}
+              maxLength={30}
+              autoFocus
+              accessibilityLabel="动作名称"
+              style={styles.input}
             />
-          ) : (
-            filteredExercises.map((exercise) => {
-              const added = addedExerciseIds.has(exercise.id);
-              const busy = addingExerciseId === exercise.id;
-              return (
-                <Pressable
-                  key={exercise.id}
-                  onPress={() => void handleAddExercise(exercise.id)}
-                  disabled={added || addingExerciseId != null}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    added ? `${exercise.name}，已添加` : `添加${exercise.name}`
-                  }
-                  accessibilityState={{ disabled: added }}
-                  style={({ pressed }) => [
-                    styles.pickerRow,
-                    pressed && !added && styles.pressed,
-                    added && styles.pickerRowAdded,
-                  ]}
-                >
-                  <View style={styles.pickerRowText}>
-                    <Text style={styles.pickerName}>{exercise.name}</Text>
-                    <Text style={styles.pickerMeta}>
-                      {exercise.muscleGroup} · {trackingTypeLabel(exercise.trackingType)}
-                      {exercise.isUnilateral ? ' · 单侧' : ''}
+
+            <Text style={styles.formLabel}>肌群</Text>
+            <ChipRow
+              options={MUSCLE_GROUPS}
+              value={newExerciseMuscleGroup}
+              onChange={setNewExerciseMuscleGroup}
+            />
+
+            <Text style={styles.formLabel}>记录方式</Text>
+            <View style={styles.trackingRow}>
+              {TRACKING_OPTIONS.map((option) => {
+                const selected = option === newExerciseTrackingType;
+                return (
+                  <Pressable
+                    key={option}
+                    onPress={() => {
+                      setNewExerciseTrackingType(option);
+                      if (option === 'duration') {
+                        setNewExerciseUnilateral(false);
+                      }
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`记录方式：${trackingTypeLabel(option)}`}
+                    style={({ pressed }) => [
+                      styles.trackingOption,
+                      selected && styles.trackingOptionSelected,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.trackingLabel,
+                        selected && styles.trackingLabelSelected,
+                      ]}
+                    >
+                      {trackingTypeLabel(option)}
                     </Text>
-                  </View>
-                  {busy ? (
-                    <ActivityIndicator color={colors.accent} />
-                  ) : added ? (
-                    <Tag label="已添加" tone="accent" />
-                  ) : (
-                    <Text style={styles.pickerAddGlyph}>＋</Text>
-                  )}
-                </Pressable>
-              );
-            })
-          )}
-        </ScrollView>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {newExerciseTrackingType !== 'duration' ? (
+              <View style={styles.switchRow}>
+                <View style={styles.switchText}>
+                  <Text style={styles.switchLabel}>单侧动作</Text>
+                  <Text style={styles.switchHint}>
+                    一个训练组包含左右两侧，次数记每侧次数。
+                  </Text>
+                </View>
+                <Switch
+                  value={newExerciseUnilateral}
+                  onValueChange={setNewExerciseUnilateral}
+                  trackColor={{ false: colors.border, true: colors.accent }}
+                  thumbColor={colors.surface}
+                  accessibilityLabel="单侧动作"
+                />
+              </View>
+            ) : null}
+
+            {pickerError ? <Text style={styles.errorText}>{pickerError}</Text> : null}
+          </ScrollView>
+        ) : (
+          <>
+            <Pressable
+              onPress={openCreateExerciseForm}
+              accessibilityRole="button"
+              accessibilityLabel="新建自定义动作"
+              style={({ pressed }) => [
+                styles.createExerciseButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.createExerciseButtonLabel}>+ 新建动作</Text>
+            </Pressable>
+            <ExerciseFilterBar
+              query={query}
+              onQueryChange={setQuery}
+              muscleGroup={muscleFilter}
+              onMuscleGroupChange={setMuscleFilter}
+            />
+            {pickerError ? <Text style={styles.errorText}>{pickerError}</Text> : null}
+            <ScrollView
+              style={styles.pickerList}
+              contentContainerStyle={styles.pickerListContent}
+              keyboardShouldPersistTaps="handled"
+            >
+              {filteredExercises.length === 0 ? (
+                <EmptyState
+                  title="没有匹配的动作"
+                  body="换个关键词，或切换肌群筛选试试。"
+                  action={
+                    <SecondaryButton
+                      label="+ 新建动作"
+                      onPress={openCreateExerciseForm}
+                      accessibilityLabel="新建自定义动作"
+                    />
+                  }
+                />
+              ) : (
+                filteredExercises.map((exercise) => {
+                  const added = addedExerciseIds.has(exercise.id);
+                  const busy = addingExerciseId === exercise.id;
+                  return (
+                    <Pressable
+                      key={exercise.id}
+                      onPress={() => void handleAddExercise(exercise.id)}
+                      disabled={added || addingExerciseId != null}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        added ? `${exercise.name}，已添加` : `添加${exercise.name}`
+                      }
+                      accessibilityState={{ disabled: added }}
+                      style={({ pressed }) => [
+                        styles.pickerRow,
+                        pressed && !added && styles.pressed,
+                        added && styles.pickerRowAdded,
+                      ]}
+                    >
+                      <View style={styles.pickerRowText}>
+                        <Text style={styles.pickerName}>{exercise.name}</Text>
+                        <Text style={styles.pickerMeta}>
+                          {exercise.muscleGroup} ·{' '}
+                          {trackingTypeLabel(exercise.trackingType)}
+                          {exercise.isUnilateral ? ' · 单侧' : ''}
+                        </Text>
+                      </View>
+                      {busy ? (
+                        <ActivityIndicator color={colors.accent} />
+                      ) : added ? (
+                        <Tag label="已添加" tone="accent" />
+                      ) : (
+                        <Text style={styles.pickerAddGlyph}>＋</Text>
+                      )}
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
+          </>
+        )}
       </SheetModal>
 
       <SheetModal
@@ -739,10 +1049,19 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.textMuted,
   },
-  topBarActions: {
+  actionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  actionBarChips: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+    flexShrink: 1,
   },
   topBarChip: {
     minHeight: MIN_TOUCH_SIZE,
@@ -759,6 +1078,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accentSoft,
     borderColor: colors.accentSoft,
   },
+  topBarChipDanger: {
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerSoft,
+  },
   topBarChipLabel: {
     fontSize: 14,
     fontWeight: '700',
@@ -766,6 +1089,23 @@ const styles = StyleSheet.create({
   },
   topBarChipLabelAccent: {
     color: colors.accent,
+  },
+  topBarChipLabelDanger: {
+    color: colors.danger,
+  },
+  saveButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    minWidth: 72,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveButtonLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.surface,
   },
   scroll: {
     flex: 1,
@@ -913,6 +1253,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   addButton: {
+    flex: 1,
     minHeight: 56,
     paddingHorizontal: spacing.lg,
     borderRadius: radius.lg,
@@ -927,8 +1268,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.text,
   },
+  bottomBarPrimary: {
+    flex: 1,
+  },
   pickerList: {
     maxHeight: 420,
+    minHeight: 320,
   },
   pickerListContent: {
     paddingBottom: spacing.sm,
@@ -966,6 +1311,90 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '700',
     color: colors.accent,
+  },
+  createExerciseButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    marginBottom: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  createExerciseButtonLabel: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.accent,
+  },
+  formScroll: {
+    maxHeight: 460,
+  },
+  form: {
+    gap: spacing.sm,
+    paddingBottom: spacing.sm,
+  },
+  formLabel: {
+    marginTop: spacing.sm,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  trackingRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  trackingOption: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  trackingOptionSelected: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  trackingLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  trackingLabelSelected: {
+    color: colors.surface,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+  },
+  switchText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  switchLabel: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  switchHint: {
+    marginTop: 2,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textMuted,
+  },
+  formFooter: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  footerButton: {
+    flex: 1,
   },
   sheetForm: {
     gap: spacing.sm,

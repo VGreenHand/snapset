@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { stepDuration, stepWeight } from '../domain/workout';
 import type { Exercise, WorkoutSet } from '../types/domain';
-import { formatClock, formatKg } from './format';
+import { formatClock } from './format';
 import { NumberField, Stepper, Tag } from './components';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
@@ -35,19 +35,37 @@ const DURATION_STEPS = [
 export function SetRow({
   set,
   exercise,
+  displayIndex,
   onPatch,
   onToggleWarmup,
   onComplete,
+  onDelete,
 }: {
   set: WorkoutSet;
   exercise: Exercise;
-  onPatch: (patch: WorkoutSetPatch) => void;
+  /** 当前卡片内剩余未删正式组的动态序号（从 1 开始；热身组仍显示 W） */
+  displayIndex: number;
+  onPatch: (patch: WorkoutSetPatch) => void | Promise<void>;
   onToggleWarmup: () => void;
   onComplete: () => void;
+  onDelete: () => void;
 }) {
   const isWarmup = set.setType === 'warmup';
   const [timerStartedAt, setTimerStartedAt] = useState<number | null>(null);
   const [timerNow, setTimerNow] = useState(() => Date.now());
+
+  const setDisplayName = isWarmup ? '热身组' : `第 ${displayIndex} 组`;
+
+  const handleDelete = () => {
+    if (!set.isCompleted) {
+      onDelete();
+      return;
+    }
+    Alert.alert('删除训练组', `确定删除已完成的${setDisplayName}吗？`, [
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive', onPress: onDelete },
+    ]);
+  };
 
   useEffect(() => {
     if (timerStartedAt == null) {
@@ -65,6 +83,26 @@ export function SetRow({
 
   const weightKg = set.weightKg ?? 0;
   const assistWeightKg = set.assistWeightKg ?? 0;
+  const targetUnit = exercise.trackingType === 'duration' ? '秒' : '次';
+  // 自重 / 负重本地态：仅由用户切换或初始负重为 0 时决定，负重态临时清成 0 不跳走
+  const [isBodyweight, setIsBodyweight] = useState(set.weightKg === 0);
+
+  const handleCompletePress = () => {
+    if (set.isCompleted) {
+      return;
+    }
+    if (timerStartedAt == null) {
+      onComplete();
+      return;
+    }
+    const elapsed = Math.max(1, Math.round((Date.now() - timerStartedAt) / 1000));
+    setTimerStartedAt(null);
+    setTimerNow(Date.now());
+    // 先写回已流逝秒数，再触发完成，避免计时动作结算与打勾落盘竞争
+    void Promise.resolve(onPatch({ durationSeconds: elapsed }))
+      .catch(() => undefined)
+      .finally(() => onComplete());
+  };
 
   return (
     <View
@@ -75,31 +113,44 @@ export function SetRow({
       ]}
     >
       <View style={styles.header}>
-        <Pressable
-          onPress={onToggleWarmup}
-          hitSlop={4}
-          accessibilityRole="button"
-          accessibilityLabel={isWarmup ? '切换为正式组' : '切换为热身组'}
-          accessibilityState={{ selected: isWarmup }}
-          style={({ pressed }) => [
-            styles.badge,
-            isWarmup && styles.badgeWarmup,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={[styles.badgeLabel, isWarmup && styles.badgeLabelWarmup]}>
-            {isWarmup ? 'W' : set.setIndex}
-          </Text>
-        </Pressable>
+        <View style={styles.headerLeft}>
+          <Pressable
+            onPress={handleDelete}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={`删除${setDisplayName}`}
+            style={({ pressed }) => [styles.deleteButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.deleteGlyph}>×</Text>
+          </Pressable>
+          <Pressable
+            onPress={onToggleWarmup}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={isWarmup ? '切换为正式组' : '切换为热身组'}
+            accessibilityState={{ selected: isWarmup }}
+            style={({ pressed }) => [
+              styles.badge,
+              isWarmup && styles.badgeWarmup,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.badgeLabel, isWarmup && styles.badgeLabelWarmup]}>
+              {isWarmup ? 'W' : displayIndex}
+            </Text>
+          </Pressable>
+        </View>
         <View style={styles.headerText}>
-          <Text style={styles.title}>{isWarmup ? '热身组' : `第 ${set.setIndex} 组`}</Text>
+          <Text style={styles.title}>{setDisplayName}</Text>
           {set.targetReps != null ? (
-            <Text style={styles.targetHint}>目标 {set.targetReps} 次</Text>
+            <Text style={styles.targetHint}>
+              目标 {set.targetReps} {targetUnit}
+            </Text>
           ) : null}
         </View>
         {set.isCompleted ? <Tag label="已完成" tone="done" /> : null}
         <Pressable
-          onPress={onComplete}
+          onPress={handleCompletePress}
           disabled={set.isCompleted}
           hitSlop={4}
           accessibilityRole="button"
@@ -117,15 +168,74 @@ export function SetRow({
 
       {exercise.trackingType === 'weight_reps' ? (
         <View style={styles.controlGroup}>
-          <View style={styles.metricHeader}>
-            <Text style={styles.metricLabel}>负重</Text>
-            {exercise.isUnilateral ? <Text style={styles.metricHint}>每侧次数</Text> : null}
+          <View style={styles.weightHeader}>
+            <View style={styles.weightModeSwitch}>
+              <Pressable
+                onPress={() => {
+                  setIsBodyweight(true);
+                  void onPatch({ weightKg: 0 });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="自重"
+                accessibilityState={{ selected: isBodyweight }}
+                style={({ pressed }) => [
+                  styles.weightModeOption,
+                  isBodyweight && styles.weightModeOptionSelected,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weightModeLabel,
+                    isBodyweight && styles.weightModeLabelSelected,
+                  ]}
+                >
+                  自重
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setIsBodyweight(false)}
+                accessibilityRole="button"
+                accessibilityLabel="负重"
+                accessibilityState={{ selected: !isBodyweight }}
+                style={({ pressed }) => [
+                  styles.weightModeOption,
+                  !isBodyweight && styles.weightModeOptionSelected,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weightModeLabel,
+                    !isBodyweight && styles.weightModeLabelSelected,
+                  ]}
+                >
+                  负重
+                </Text>
+              </Pressable>
+            </View>
+            {!isBodyweight ? (
+              <Text style={styles.metricHint}>
+                {exercise.isUnilateral ? 'kg · 每侧次数' : 'kg'}
+              </Text>
+            ) : null}
           </View>
-          <Stepper
-            valueLabel={`${formatKg(weightKg)} kg`}
-            steps={WEIGHT_STEPS}
-            onStep={(delta) => onPatch({ weightKg: stepWeight(weightKg, delta) })}
-          />
+          {isBodyweight ? (
+            <Text style={styles.bodyweightHint}>自重（无需负重）</Text>
+          ) : (
+            <View style={styles.weightControl}>
+              <View style={styles.metricHeader}>
+                <Text style={styles.metricLabel}>负重</Text>
+              </View>
+              <Stepper
+                value={weightKg}
+                onValueChange={(value) => onPatch({ weightKg: Math.max(0, value) })}
+                accessibilityLabel="负重（公斤）"
+                steps={WEIGHT_STEPS}
+                onStep={(delta) => onPatch({ weightKg: stepWeight(weightKg, delta) })}
+              />
+            </View>
+          )}
         </View>
       ) : null}
 
@@ -136,7 +246,9 @@ export function SetRow({
             <Text style={styles.metricHint}>kg</Text>
           </View>
           <Stepper
-            valueLabel={`${formatKg(assistWeightKg)} kg`}
+            value={assistWeightKg}
+            onValueChange={(value) => onPatch({ assistWeightKg: Math.max(0, value) })}
+            accessibilityLabel="助力（公斤）"
             steps={WEIGHT_STEPS}
             onStep={(delta) =>
               onPatch({ assistWeightKg: stepWeight(assistWeightKg, delta) })
@@ -252,10 +364,31 @@ const styles = StyleSheet.create({
     borderColor: colors.done,
     backgroundColor: colors.doneSoft,
   },
+  deleteButton: {
+    width: MIN_TOUCH_SIZE,
+    height: MIN_TOUCH_SIZE,
+    borderRadius: radius.md,
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: colors.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteGlyph: {
+    fontSize: 20,
+    lineHeight: 22,
+    fontWeight: '800',
+    color: colors.danger,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+  },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   badge: {
     width: MIN_TOUCH_SIZE,
@@ -318,6 +451,48 @@ const styles = StyleSheet.create({
     color: colors.surface,
   },
   controlGroup: {
+    gap: spacing.sm,
+  },
+  weightHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  weightModeSwitch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  weightModeOption: {
+    minHeight: 32,
+    minWidth: 52,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weightModeOptionSelected: {
+    backgroundColor: colors.text,
+  },
+  weightModeLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  weightModeLabelSelected: {
+    color: colors.surface,
+  },
+  bodyweightHint: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  weightControl: {
     gap: spacing.sm,
   },
   metricHeader: {

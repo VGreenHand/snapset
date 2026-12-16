@@ -176,3 +176,43 @@ export function extendRestTimestamp(
   const base = Math.max(currentEndMs ?? nowMs, nowMs);
   return base + addSeconds * 1000;
 }
+
+/**
+ * 在当前休息结束时间戳上增减 `deltaSeconds` 秒（不重置已流逝时间）：
+ * - 正数在现有结束时间戳上叠加，负数在现有结束时间戳上扣减；
+ * - 原结束时间缺失或已过期时以 now 为基准，避免把增量 / 扣减算进过期时间；
+ * - 结果 `<= now` 返回 null，表示倒计时立即结束。
+ */
+export function adjustRestTimestamp(
+  currentEndMs: number | null | undefined,
+  deltaSeconds: number,
+  nowMs: number = Date.now()
+): number | null {
+  const base = Math.max(currentEndMs ?? nowMs, nowMs);
+  const nextEndMs = base + deltaSeconds * 1000;
+  if (!Number.isFinite(nextEndMs) || nextEndMs <= nowMs) {
+    return null;
+  }
+  return nextEndMs;
+}
+
+/**
+ * 按「本轮已休息时间」重设倒计时时长（大屏预设连续计算）：
+ * - 倒计时正在进行中（restStartTimestamp 非空）：从本轮开始时刻加新时长得到目标结束时间；
+ *   若目标结束时间 `<= now`，说明已超过新目标，返回 null 表示立即结束倒计时；
+ * - 未在倒计时（restStartTimestamp 为空）：按 now + 新时长起算。
+ */
+export function retargetRestTimestamp(
+  restStartTimestamp: number | null,
+  newDurationSeconds: number,
+  now: number
+): number | null {
+  if (restStartTimestamp != null) {
+    const targetEnd = restStartTimestamp + newDurationSeconds * 1000;
+    if (!Number.isFinite(targetEnd) || targetEnd <= now) {
+      return null;
+    }
+    return targetEnd;
+  }
+  return now + newDurationSeconds * 1000;
+}
