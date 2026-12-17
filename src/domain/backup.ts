@@ -51,6 +51,7 @@ export const APP_SETTINGS_EXPORT_WHITELIST = [
   'week_type_confirmed_week',
   'cycle_sequence',
   'cycle_sequence_index',
+  'cycle_index',
   'custom_cycle_presets',
   'active_phase_id',
   'active_session_id',

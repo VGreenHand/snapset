@@ -554,8 +554,8 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   backButton: {
-    width: MIN_TOUCH_SIZE,
-    height: MIN_TOUCH_SIZE,
+    width: 48,
+    height: 48,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -626,7 +626,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
   },
   chip: {
-    minHeight: 40,
+    minHeight: 48,
     minWidth: 52,
     paddingHorizontal: spacing.md,
     borderRadius: radius.pill,
@@ -641,8 +641,8 @@ const styles = StyleSheet.create({
     borderColor: colors.text,
   },
   chipLabel: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '700',
     color: colors.textMuted,
   },
   chipLabelSelected: {
@@ -771,8 +771,8 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   sheetClose: {
-    width: MIN_TOUCH_SIZE,
-    height: MIN_TOUCH_SIZE,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: radius.pill,

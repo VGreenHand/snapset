@@ -3,7 +3,8 @@
  * 1. 历史训练日志只读复盘读取（未软删训练组 + 动作信息 + 不存在 / 已删空态）；
  * 2. softDeleteSession 单事务软删日志与训练组，不伤及其他会话；
  * 3. 删除后首页最近完成、统计日历 / 单动作历史排除；
- * 4. 正式组完成后重量向后跟进的纯判定与 Store + SQLite 落盘。
+ * 4. 正式组完成后重量向后跟进的纯判定与 Store + SQLite 落盘；
+ * 5. 进行中训练返回时 0 组打勾完成的自动放弃判定与放弃落盘。
  */
 import { WEEK_TYPE_IDS } from '../db/schema';
 import {
@@ -31,6 +32,7 @@ import {
 } from '../db/repositories/statsRepo';
 import {
   computeWeightFollowForwardUpdates,
+  shouldAutoDiscardWorkoutOnBack,
   type WeightFollowForwardSet,
 } from '../domain/workout';
 import {
@@ -105,6 +107,33 @@ function makeFollowForwardSet(
     ...overrides,
   };
 }
+
+describe('M3 离开进行中训练自动放弃判定', () => {
+  test('空组 / 仅未打勾组 / 仅软删除已打勾组 → 自动放弃', () => {
+    expect(shouldAutoDiscardWorkoutOnBack([])).toBe(true);
+    expect(
+      shouldAutoDiscardWorkoutOnBack([{ isCompleted: false, deletedAt: null }])
+    ).toBe(true);
+    expect(
+      shouldAutoDiscardWorkoutOnBack([
+        { isCompleted: true, deletedAt: TEST_ENDED_AT },
+        { isCompleted: false, deletedAt: null },
+      ])
+    ).toBe(true);
+  });
+
+  test('有 1 组已打勾完成（正式或热身）→ 不自动放弃', () => {
+    expect(
+      shouldAutoDiscardWorkoutOnBack([{ isCompleted: true, deletedAt: null }])
+    ).toBe(false);
+    expect(
+      shouldAutoDiscardWorkoutOnBack([
+        { isCompleted: false, deletedAt: null },
+        { isCompleted: true, deletedAt: null },
+      ])
+    ).toBe(false);
+  });
+});
 
 describe('M3 正式组重量向后跟进：纯判定', () => {
   test('热身组完成、计时动作、未完成 / 已软删除的完成组都不触发', () => {
@@ -358,7 +387,7 @@ describe('M3 历史训练日志读取 / 删除 / 统计排除', () => {
     expect(day?.totalVolumeKg).toBe(75 * 5 * 5);
 
     const daySessions = await getDaySessionSummaries(seeded, TEST_DATE);
-    expect(daySessions.map((session) => session.sessionId)).toEqual([
+    expect(daySessions.map((item) => item.sessionId)).toEqual([
       second.sessionId,
     ]);
 
@@ -423,6 +452,20 @@ describe('M3 正式组重量向后跟进：Store + SQLite', () => {
       store.getState().setsBySessionExercise[sessionExercise.id] ?? [];
     return { store, started, sessionExercise, sets };
   }
+
+  test('0 组打勾时放弃训练：activeSession 清空且不进入已完成日志', async () => {
+    const { store, started } = await startBenchWorkout();
+    expect(store.getState().activeSession?.id).toBe(started.id);
+    expect(await getActiveSession(seeded)).not.toBeNull();
+
+    await store.getState().discardWorkout();
+
+    expect(store.getState().activeSession).toBeNull();
+    expect(await getActiveSession(seeded)).toBeNull();
+    expect(await getSessionById(started.id, seeded)).toBeNull();
+    const recent = await listRecentSessions(10, seeded);
+    expect(recent.some((session) => session.id === started.id)).toBe(false);
+  });
 
   test('完成正式组后空值后续组同步重量并同时更新内存与 SQLite', async () => {
     const { store, sessionExercise, sets } = await startBenchWorkout();

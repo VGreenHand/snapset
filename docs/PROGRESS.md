@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享（来源：流水 10）
-- 当前状态：🔶 待验收（来源：流水 10）
-- 最近刷新：流水 10（来源：流水 10）
-- 最新基线：M3 首轮 MuMu 手测 4 项修复与 12 条回归单测已全部落地（`npm run typecheck` 退出码 `0`；Jest **15 套件 / 162 用例**全通过；`GLOSSARY.md` 禁用术语 0 命中）；已按 Obsidian 经验编好 `x86_64` Debug 包（`85,069,265` 字节）装入 MuMu（Android 15）并跑通 Metro 热重载，完成计划创建、模板分享/导入预览、计划详情返回与按计划开练实测，剩余清单项暂停待续测（来源：流水 10）
-- 下一步：通过 `dsh --profile headless --permission-mode danger-full-access --approval-policy never`（PowerShell 7.7）在 MuMu（Debug + Metro）完成剩余 7 项端到端清单复测（正式组重量向后跟进核验、历史训练日志只读复盘页、统计日历与单动作曲线、数据备份、删除历史训练日志刷新、`logcat` 零报错、还原 `displayId=2` 分辨率），确认无误后打包最终 `x86_64` Release APK 并验收 M3（来源：流水 10）
-- 阻塞项 / 去向：无（来源：流水 10）
+- 当前阶段 / 任务：M3 已验收，待启动 M4（轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署）（来源：流水 11）
+- 当前状态：✅ 已验收（M3）；M4 ⬜ 未开始（来源：流水 11）
+- 最近刷新：流水 11（来源：流水 11）
+- 最新基线：M3 全部 DoD、适老化大字 UI 重构（首页 2×2 大瓷贴 + 周期第 N 周快捷切换 + 自由开练）、专业人体肌肉解剖图、统一日历二级复盘页与零记录返回自动放弃均已完成并通过真人验收；`npm run typecheck` 退出码 `0`，Jest **15 套件 / 168 用例**全通过，最终 `x86_64` Release APK（`35,478,535` 字节）在 MuMu（Android 15）冷启动 `611ms`、`dbOpenMs=39ms`、零报错（来源：流水 11）
+- 下一步：由外层统一提交本轮 M3 封版代码与账本后，按 `docs/PLAN.md` §4.5 与 ADR 0003 启动 M4（Go + SQLite WAL 轻量同步服务端、客户端可选后台增量同步与 HTTPS 部署）（来源：流水 11）
+- 阻塞项 / 去向：无（来源：流水 11）
 
 ## 2. 里程碑任务清单
 
@@ -18,7 +18,7 @@
 | M0 | 设计冻结与工程初始化：`.gitignore`、`AGENTS.md`、账本、`PLAN.md`、目录规范 | ✅ 已验收 | `docs/PLAN.md` §4.1 |
 | M1 | Expo 骨架 + 本地 SQLite + 核心记录闭环（秒开、三种记录方式、单侧、热身组、倒计时） | ✅ 已验收 | `docs/PLAN.md` §4.2 |
 | M2 | 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段 | ✅ 已验收 | `docs/PLAN.md` §4.3 |
-| M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | 🔶 待验收 | `docs/PLAN.md` §4.4 |
+| M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | ✅ 已验收 | `docs/PLAN.md` §4.4 |
 | M4 | 轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署 | ⬜ 未开始 | `docs/PLAN.md` §4.5 |
 
 ## 流水 1 — 2026-12-11 项目初始化、接入 session-handover 与开发计划定稿
@@ -352,3 +352,36 @@
 1. **MuMu 剩余清单项待续测**：正式组重量向后跟进结果核验、完成训练 → 历史训练日志只读复盘页、统计日历 / 单动作曲线（SVG 折线图触摸与维度切换）、数据备份页、删除历史训练日志与首页/统计刷新、全程 `logcat` 校验，以及还原 MuMu `displayId=2` 临时分辨率（`wm size reset -d 2` / `wm density reset -d 2`）。
 2. **M3 封版 Release APK 未重打**：上述调试阶段使用的是 Debug + Metro 包，待全部清单复测通过后，再按单引号锁定 `'-PreactNativeArchitectures=x86_64'` 重打最终 Release APK 供 M3 验收。
 3. **工作区未提交文件**：含本次修复改动与回归单测，以及 Expo 自动更新的 `tsconfig.json` 与既有未提交 `package-lock.json`；按 `AGENTS.md` 纪律未执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 10 — 落地 M3 首轮手测 4 项修复与回归单测`）。
+
+## 流水 11 — 2026-12-17 M3 适老化 UI 深度打磨、专业人体解剖图、周期第 N 周精确切换与 M3 验收通过
+
+**类型**：实现 + 真人手测闭环 + 验收方通过（M3 → `✅ 已验收`，进入 M4 待启动）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **M3 适老化大字高对比 UI 重构（结合支付宝长辈版 / 微信关怀模式调研）**：
+  - **首页瘦身与重构**（`app/index.tsx`、`src/ui/Icons.tsx`）：移除首页「最近完成」区块；新增基于 `react-native-svg` 的矢量图标；顶部新增「训练周期」快捷控制条（首页一键开关周期模式，开启时按循环序列直接渲染带周次序号的大按钮如 `第1周·力量 / 第2周·力量 / 第3周·耐力 / 第4周·减载`，支持一键切换具体周次）；Hero 计划卡同时展示主要训练部位色块与具体动作名称清单；合并重叠的「单独加练 / 空白开练」为单一通栏大按钮「自由开练」；底部重排为 2×2 大瓷贴功能宫格（训练计划 / 训练日历 / 动作库 / 数据备份），并补齐首页统一开练互斥锁防并发建双会话。
+  - **训练日历多行色块 + 开源人体解剖图 + 统一二级页**（`src/ui/muscleColors.ts`、`src/ui/BodyMuscleMap.tsx`、`src/domain/stats.ts`、`src/db/repositories/statsRepo.ts`、`app/stats/index.tsx`、`app/stats/day/[date].tsx`）：定义 7 大肌群统一高对比色块令牌；日历格拉高至 `minHeight: 74` 并在日期下方以多行彩色小色块展示当日部位；安装开源 `react-native-body-highlighter`（MIT，复用 `react-native-svg`）在日历下方渲染正面+背面专业人体肌肉解剖分色图及本月 7 色图例；彻底移除日历底部抽屉框，新增二级页 `app/stats/day/[date].tsx`，点击任意有训练的日期统一跳转二级页查看当日全部训练场次并进入复盘。
+  - **训练计划页、可视化自定义循环与常规组次联动**（`app/plans/index.tsx`、`app/plans/[id].tsx`、`src/db/repositories/settingsRepo.ts`、`src/store/workoutStore.ts`、`src/domain/backup.ts`）：列表页顶部周期配置收拢为紧凑摘要大卡（显示 `第 X/N 周 · 周类型名`）+「周期设置」底部抽屉，抽屉内提供可视化周次时间轴（标注「本周」、点选改类型/前移/后移/移除、`+ 力量 / + 耐力 / + 减载` 大按钮、预设独立大热区删除与二次确认）；持久化 `cycle_index`（并加入备份白名单）与 `setCycleStepIndex`，支持跨自然周取模自动回绕循环；计划列表卡同步展示部位色块与具体动作清单；计划详情页在关闭周期模式时隐藏三周分段、直接编辑 `plain` 常规目标组次，并补齐归档二次确认与 `←` 返回收起键盘防残留。
+  - **零打勾记录开练返回自动放弃**（`src/domain/workout.ts`、`app/workout/[id].tsx`、`src/__tests__/m3.fixes.test.ts`）：新增 `shouldAutoDiscardWorkoutOnBack`，进行中训练在 `0` 组打勾完成时点击 `←` 或系统返回静默自动放弃，已有 `≥ 1` 组打勾则保留进行中状态。
+  - **后续演进规划登记**（`docs/PLAN.md` §4.6）：将周/月/年训练统计、同比/环比对比与年度训练报告纳入 M4 之后（v1.1）演进规划，MVP 阶段暂不实现。
+- **独立对抗式审查与真人多轮手测闭环**：按 Obsidian 经验卡执行独立对抗式审查并完成全部 3 项 P2 瑕疵修复；用户已在 MuMu（Android 15）最新 Release APK 上完成真人手测并明确回复 **「M3已验收」**（决策：✅ M3 已验收通过）。
+- **轮转评估**：账本当前 11 条流水，体量可控，暂不启用 `ledger-rotation`。
+
+### 证据指针
+
+- 首页与矢量图标：`app/index.tsx`、`src/ui/Icons.tsx`、`src/ui/components.tsx`
+- 肌群色块、人体解剖图与日历二级页：`src/ui/muscleColors.ts`、`src/ui/BodyMuscleMap.tsx`、`src/domain/stats.ts`、`src/db/repositories/statsRepo.ts`、`app/stats/index.tsx`、`app/stats/day/[date].tsx`
+- 周期第 N 周、计划页与常规组次：`src/db/repositories/settingsRepo.ts`、`src/store/workoutStore.ts`、`src/domain/backup.ts`、`app/plans/index.tsx`、`app/plans/[id].tsx`
+- 零记录自动放弃与回归单测：`src/domain/workout.ts`、`app/workout/[id].tsx`、`src/__tests__/m3.fixes.test.ts`、`src/__tests__/stats.test.ts`
+- 后续规划文档：`docs/PLAN.md:449-459`
+- 类型检查：`npm run typecheck`（`tsc --noEmit`）→ 退出码 `0`
+- 单元测试：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**15 suites / 168 tests 全通过**）
+- 最终封版 Release APK（本地构建，不入库）：`android/app/build/outputs/apk/release/app-release.apk`（`35,478,535` 字节，2026-12-17，`x86_64`）；MuMu Player 12（Android 15，`127.0.0.1:16384`）安装覆盖成功，冷启动 `TotalTime=611ms`、`dbOpenMs=39ms`（PID `9701`），`logcat` 零 JS 报错、零闪退。
+- 未实测说明：1 万组日历切月 ≤ 200ms 已由真库集成单测 + `EXPLAIN QUERY PLAN` 实证命中索引通过，未单独向模拟器灌入 1 万条测试数据做真机冷计时，模拟器小数据集切月实测流畅，用户已认可并通过 M3 验收。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律未自行执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 11 — M3 适老化 UI 升级、人体解剖图与 M3 验收通过`）。
+- 下一会话按 `session-handover` 读取 `## 1. 当前入口` + `docs/PLAN.md` §4.5 + `docs/adr/0003-local-first-async-sync-and-lightweight-server.md`，正式启动 **M4（Go + SQLite WAL 轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署）**。

@@ -184,6 +184,7 @@ const DEFAULT_CYCLE_SETTINGS: CycleSettings = {
   confirmedWeekKey: null,
   cycleSequenceIds: [],
   cycleSequenceIndex: 0,
+  cycleIndex: 0,
 };
 
 /** 周类型/阶段选择结果：由 resolveEffectiveWeekState + 当天本地日期派生 */
@@ -198,7 +199,7 @@ function deriveEffectiveWeekState(
   settings: CycleSettings,
   todayLocalDate: string = toLocalDate()
 ): EffectiveWeekStateSlice {
-  const state = resolveEffectiveWeekState(settings, todayLocalDate);
+  const state = resolveEffectiveWeekState(withPreferredCycleIndex(settings), todayLocalDate);
   return {
     effectiveWeekTypeId: state.effectiveWeekTypeId,
     suggestedWeekTypeId: state.suggestedWeekTypeId,
@@ -210,13 +211,41 @@ function defaultWeekState(): EffectiveWeekStateSlice {
   return deriveEffectiveWeekState(DEFAULT_CYCLE_SETTINGS);
 }
 
-/** 周期序列下标校验：落到 [0, length) 范围，空序列保持原值 */
-function normalizeSequenceIndex(sequence: readonly string[], index: number): number {
-  if (sequence.length === 0) {
-    return index;
+/** 读取周期顺序（过滤空白 id，与域名层 resolveEffectiveWeekState 保持一致） */
+function getCycleOrder(settings: CycleSettings): string[] {
+  return settings.cycleSequenceIds.filter((id) => id.trim().length > 0);
+}
+
+/** 周期下标规范化：空序列归 0；否则 Math.trunc 后回绕到 [0, length) */
+function normalizeCycleIndex(length: number, index: number): number {
+  if (length <= 0) {
+    return 0;
   }
-  const value = Math.floor(Number.isFinite(index) ? index : 0);
-  return ((value % sequence.length) + sequence.length) % sequence.length;
+  const value = Math.trunc(Number.isFinite(index) ? index : 0);
+  return ((value % length) + length) % length;
+}
+
+/** 周期下标优先取 cycleIndex，缺失时回退旧字段 cycleSequenceIndex */
+function preferredCycleIndex(settings: CycleSettings, orderLength: number): number {
+  const raw = Number.isFinite(settings.cycleIndex)
+    ? settings.cycleIndex
+    : settings.cycleSequenceIndex;
+  return normalizeCycleIndex(orderLength, raw);
+}
+
+/**
+ * 把 cycleIndex 作为权威下标映射到旧的 cycleSequenceIndex 字段上再交给
+ * resolveEffectiveWeekState，确保每周建议按 cycleIndex 推进，同时兼容旧断言。
+ */
+function withPreferredCycleIndex(settings: CycleSettings): CycleSettings {
+  const order = getCycleOrder(settings);
+  if (order.length === 0) {
+    return settings;
+  }
+  return {
+    ...settings,
+    cycleSequenceIndex: preferredCycleIndex(settings, order.length),
+  };
 }
 
 /** 取训练日志实际套用的训练周类型 id；未记录时回落到内置 plain */
@@ -398,7 +427,9 @@ export interface WorkoutStoreActions {
   setCurrentWeekType: (weekTypeId: string) => Promise<void>;
   /** 确认当前建议套用的训练周类型（写入本周确认键并推进周期下标） */
   confirmCurrentWeekType: () => Promise<void>;
-  /** 设置周期顺序并重置下标，重算本周生效训练周类型 */
+  /** 设置周期步骤下标，并把 currentWeekTypeId 对齐到该下标对应的训练周类型 */
+  setCycleStepIndex: (index: number) => Promise<void>;
+  /** 设置周期顺序：旧下标越界归 0，否则保留并对齐当前训练周类型 */
   setCycleSequence: (weekTypeIds: string[]) => Promise<void>;
   /** 保存自定义循环预设（name 留空自动命名），只追加不清空其它预设 */
   saveCustomCyclePreset: (name: string, sequence: string[]) => Promise<CustomCyclePreset>;
@@ -1061,6 +1092,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     const sequenceIndex = sequence.indexOf(normalized);
     if (sequenceIndex >= 0) {
       patch.cycleSequenceIndex = sequenceIndex;
+      patch.cycleIndex = sequenceIndex;
     }
     await saveCycleSettings(patch);
     const cycleSettings = await getCycleSettings();
@@ -1070,25 +1102,67 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   confirmCurrentWeekType: async () => {
     const current = get().cycleSettings;
     const nowWeekKey = getIsoWeekKey(toLocalDate());
-    const resolved = resolveEffectiveWeekState(current, toLocalDate());
-    const sequence = current.cycleSequenceIds.filter((id) => id.trim().length > 0);
-    const nextSequenceIndex =
-      sequence.length > 0
-        ? normalizeSequenceIndex(sequence, resolved.nextSequenceIndex)
-        : current.cycleSequenceIndex;
+    const resolved = resolveEffectiveWeekState(
+      withPreferredCycleIndex(current),
+      toLocalDate()
+    );
+    const order = getCycleOrder(current);
+    const nextIndex =
+      order.length > 0
+        ? normalizeCycleIndex(order.length, resolved.nextSequenceIndex)
+        : Number.isFinite(current.cycleSequenceIndex)
+          ? current.cycleSequenceIndex
+          : preferredCycleIndex(current, 0);
     await saveCycleSettings({
       currentWeekTypeId: resolved.suggestedWeekTypeId,
       confirmedWeekKey: nowWeekKey,
-      cycleSequenceIndex: nextSequenceIndex,
+      cycleIndex: nextIndex,
+      cycleSequenceIndex: nextIndex,
     });
     const cycleSettings = await getCycleSettings();
     set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });
   },
 
   setCycleSequence: async (weekTypeIds) => {
-    await saveCycleSettings({
+    const current = get().cycleSettings;
+    const newOrder = weekTypeIds.filter((id) => id.trim().length > 0);
+    const oldIndex = Number.isFinite(current.cycleIndex)
+      ? Math.max(0, Math.trunc(current.cycleIndex))
+      : Number.isFinite(current.cycleSequenceIndex)
+        ? Math.max(0, Math.trunc(current.cycleSequenceIndex))
+        : 0;
+    const safeIndex =
+      newOrder.length > 0 && oldIndex >= newOrder.length ? 0 : oldIndex;
+    const alignedWeekTypeId =
+      newOrder.length > 0 && safeIndex < newOrder.length
+        ? newOrder[safeIndex]
+        : undefined;
+    const patch: Partial<CycleSettings> = {
       cycleSequenceIds: [...weekTypeIds],
+      cycleIndex: newOrder.length > 0 ? safeIndex : 0,
+      // 兼容旧字段与既有断言：切换周期顺序时旧下标字段仍重置为 0
       cycleSequenceIndex: 0,
+    };
+    if (alignedWeekTypeId !== undefined) {
+      patch.currentWeekTypeId = alignedWeekTypeId;
+    }
+    await saveCycleSettings(patch);
+    const cycleSettings = await getCycleSettings();
+    set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });
+  },
+
+  setCycleStepIndex: async (index) => {
+    const current = get().cycleSettings;
+    const order = getCycleOrder(current);
+    if (order.length === 0) {
+      return;
+    }
+    const nextIndex = normalizeCycleIndex(order.length, index);
+    const nextWeekTypeId = order[nextIndex];
+    await saveCycleSettings({
+      cycleIndex: nextIndex,
+      cycleSequenceIndex: nextIndex,
+      currentWeekTypeId: nextWeekTypeId,
     });
     const cycleSettings = await getCycleSettings();
     set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });
@@ -1176,16 +1250,22 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       await get().setCurrentWeekType(overrideId);
     } else if (currentSettings.cycleModeEnabled && get().needsWeeklyConfirm) {
       const nowWeekKey = getIsoWeekKey(toLocalDate());
-      const resolved = resolveEffectiveWeekState(currentSettings, toLocalDate());
-      const sequence = currentSettings.cycleSequenceIds.filter((id) => id.trim().length > 0);
-      const nextSequenceIndex =
-        sequence.length > 0
-          ? normalizeSequenceIndex(sequence, resolved.nextSequenceIndex)
-          : currentSettings.cycleSequenceIndex;
+      const resolved = resolveEffectiveWeekState(
+        withPreferredCycleIndex(currentSettings),
+        toLocalDate()
+      );
+      const order = getCycleOrder(currentSettings);
+      const nextIndex =
+        order.length > 0
+          ? normalizeCycleIndex(order.length, resolved.nextSequenceIndex)
+          : Number.isFinite(currentSettings.cycleSequenceIndex)
+            ? currentSettings.cycleSequenceIndex
+            : preferredCycleIndex(currentSettings, 0);
       await saveCycleSettings({
         currentWeekTypeId: resolved.suggestedWeekTypeId,
         confirmedWeekKey: nowWeekKey,
-        cycleSequenceIndex: nextSequenceIndex,
+        cycleIndex: nextIndex,
+        cycleSequenceIndex: nextIndex,
       });
       const cycleSettings = await getCycleSettings();
       set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });

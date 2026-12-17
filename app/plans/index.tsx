@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -25,7 +25,7 @@ import {
   type TemplateImportPreview,
 } from '../../src/db/repositories/templateShareRepo';
 import { useWorkoutStore } from '../../src/store/workoutStore';
-import type { CustomCyclePreset, Plan } from '../../src/types/domain';
+import type { CustomCyclePreset, Plan, PlanDetail } from '../../src/types/domain';
 import {
   EmptyState,
   PrimaryButton,
@@ -37,6 +37,7 @@ import {
   TopBar,
 } from '../../src/ui/components';
 import { trackingTypeLabel } from '../../src/ui/format';
+import { getMuscleColor } from '../../src/ui/muscleColors';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
 
 /** 周期顺序：不自动推进 / 力→耐→力→耐→减 快捷预设，或用户自定义循环（ADR 0001:13） */
@@ -65,6 +66,13 @@ const CYCLE_WEEK_TYPE_OPTIONS: readonly { id: string; label: string }[] = [
   { id: WEEK_TYPE_IDS.endurance, label: '耐力周' },
   { id: WEEK_TYPE_IDS.deload, label: '减载周' },
 ];
+
+/** 时间轴与追加按钮使用的单字简称 */
+const CYCLE_WEEK_TYPE_SHORT_LABELS: Record<string, string> = {
+  [WEEK_TYPE_IDS.strength]: '力',
+  [WEEK_TYPE_IDS.endurance]: '耐',
+  [WEEK_TYPE_IDS.deload]: '减',
+};
 
 /** 训练阶段三态：未设置 / 增肌期 / 减脂期（null 表示清空） */
 type PhaseChoice = SelectablePhaseKind | 'none';
@@ -100,6 +108,10 @@ function cycleWeekTypeLabel(weekTypeId: string): string {
   );
 }
 
+function cycleWeekTypeShortLabel(weekTypeId: string): string {
+  return CYCLE_WEEK_TYPE_SHORT_LABELS[weekTypeId] ?? cycleWeekTypeLabel(weekTypeId);
+}
+
 function sameCycleSequence(left: readonly string[], right: readonly string[]): boolean {
   const leftIds = left.filter((id) => id.trim().length > 0);
   const rightIds = right.filter((id) => id.trim().length > 0);
@@ -113,32 +125,135 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** 单选芯片：大命中区，选中态与 ChipRow 一致 */
-function ChoiceChip({
+const MAX_PREVIEW_EXERCISES = 5;
+
+/** 动作名称清单：超过 5 个展示前 5 个 + 等 N 个动作 */
+function formatPlanExercisePreview(names: readonly string[]): string {
+  if (names.length === 0) {
+    return '';
+  }
+  if (names.length <= MAX_PREVIEW_EXERCISES) {
+    return names.join(' · ');
+  }
+  return `${names.slice(0, MAX_PREVIEW_EXERCISES).join(' · ')} 等 ${names.length} 个动作`;
+}
+
+/** 等宽大卡：本周训练周类型 / 训练阶段共用，含禁用态防连点 */
+function ChoiceCard({
   label,
   selected,
+  disabled,
+  busy = false,
+  minHeight,
   onPress,
   accessibilityLabel,
 }: {
   label: string;
   selected: boolean;
+  disabled: boolean;
+  busy?: boolean;
+  minHeight: number;
   onPress: () => void;
   accessibilityLabel?: string;
 }) {
+  const inactive = disabled || busy;
   return (
     <Pressable
       onPress={onPress}
+      disabled={inactive}
       accessibilityRole="button"
-      accessibilityState={{ selected }}
+      accessibilityState={{ selected, disabled: inactive, busy }}
       accessibilityLabel={accessibilityLabel ?? label}
       style={({ pressed }) => [
-        styles.chip,
-        selected && styles.chipSelected,
-        pressed && styles.pressed,
+        styles.optionCard,
+        { minHeight },
+        selected && styles.optionCardSelected,
+        pressed && !inactive && styles.pressed,
+        inactive && styles.disabled,
       ]}
     >
-      <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>{label}</Text>
+      {busy ? (
+        <ActivityIndicator color={selected ? colors.surface : colors.text} />
+      ) : (
+        <Text
+          style={[styles.optionCardLabel, selected && styles.optionCardLabelSelected]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
+      )}
     </Pressable>
+  );
+}
+
+/** 大号单选预设卡片：自定义预设右侧自带删除热区 */
+function RadioCard({
+  label,
+  selected,
+  disabled,
+  onPress,
+  onDelete,
+  accessibilityLabel,
+  deleteAccessibilityLabel,
+}: {
+  label: string;
+  selected: boolean;
+  disabled: boolean;
+  onPress: () => void;
+  onDelete?: () => void;
+  accessibilityLabel?: string;
+  deleteAccessibilityLabel?: string;
+}) {
+  return (
+    <View
+      style={[
+        styles.presetCard,
+        selected && styles.presetCardSelected,
+        disabled && styles.disabled,
+      ]}
+    >
+      <Pressable
+        onPress={onPress}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityState={{ selected, disabled }}
+        accessibilityLabel={accessibilityLabel ?? label}
+        style={({ pressed }) => [
+          styles.presetSelectArea,
+          pressed && !disabled && styles.pressed,
+        ]}
+      >
+        <Text
+          style={[
+            styles.presetRadioGlyph,
+            selected && styles.presetRadioGlyphSelected,
+          ]}
+        >
+          {selected ? '●' : '○'}
+        </Text>
+        <Text
+          style={[styles.presetLabel, selected && styles.presetLabelSelected]}
+          numberOfLines={2}
+        >
+          {label}
+        </Text>
+      </Pressable>
+      {onDelete ? (
+        <Pressable
+          onPress={onDelete}
+          disabled={disabled}
+          accessibilityRole="button"
+          accessibilityLabel={deleteAccessibilityLabel ?? `删除${label}`}
+          accessibilityState={{ disabled }}
+          style={({ pressed }) => [
+            styles.presetDeleteButton,
+            pressed && !disabled && styles.pressed,
+          ]}
+        >
+          <Text style={styles.presetDeleteLabel}>删除</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -164,6 +279,7 @@ export default function PlansIndexScreen() {
   const archivePlan = useWorkoutStore((state) => state.archivePlan);
   const deletePlan = useWorkoutStore((state) => state.deletePlan);
   const startWorkoutFromPlan = useWorkoutStore((state) => state.startWorkoutFromPlan);
+  const loadPlanDetail = useWorkoutStore((state) => state.loadPlanDetail);
   const setCycleModeEnabled = useWorkoutStore((state) => state.setCycleModeEnabled);
   const selectWeekTypeForCurrentWeek = useWorkoutStore(
     (state) => state.selectWeekTypeForCurrentWeek
@@ -181,10 +297,15 @@ export default function PlansIndexScreen() {
 
   const [configBusy, setConfigBusy] = useState<string | null>(null);
   const [presetName, setPresetName] = useState('');
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [selectedCycleIndex, setSelectedCycleIndex] = useState<number | null>(null);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
   const [archivingPlanId, setArchivingPlanId] = useState<string | null>(null);
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
+  const [planDetails, setPlanDetails] = useState<Record<string, PlanDetail>>({});
+  const [detailRefreshTick, setDetailRefreshTick] = useState(0);
+  const focusLoadedRef = useRef(false);
 
   const [importVisible, setImportVisible] = useState(false);
   const [importStage, setImportStage] = useState<'input' | 'preview'>('input');
@@ -201,11 +322,68 @@ export default function PlansIndexScreen() {
     void bootstrap().then(() => refreshPlans());
   }, [bootstrap, refreshPlans]);
 
+  // 从详情页返回时重新读取各计划的动作名称与肌群摘要
+  useFocusEffect(
+    useCallback(() => {
+      if (!focusLoadedRef.current) {
+        focusLoadedRef.current = true;
+        return;
+      }
+      setDetailRefreshTick((tick) => tick + 1);
+    }, [])
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const activeIds = plans
+      .filter((plan) => !plan.isArchived)
+      .map((plan) => plan.id);
+    if (activeIds.length === 0) {
+      setPlanDetails({});
+      return;
+    }
+    void (async () => {
+      const loaded = await Promise.all(
+        activeIds.map(async (planId) => {
+          try {
+            const detail = await loadPlanDetail(planId);
+            return { planId, detail };
+          } catch {
+            return { planId, detail: null };
+          }
+        })
+      );
+      if (cancelled) {
+        return;
+      }
+      const next: Record<string, PlanDetail> = {};
+      for (const entry of loaded) {
+        if (entry.detail) {
+          next[entry.planId] = entry.detail;
+        }
+      }
+      setPlanDetails(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [detailRefreshTick, loadPlanDetail, plans]);
+
   const cycleModeEnabled = cycleSettings.cycleModeEnabled;
   const customSequenceIds = useMemo(
     () => cycleSettings.cycleSequenceIds.filter((id) => id.trim().length > 0),
     [cycleSettings.cycleSequenceIds]
   );
+  const rawCycleIndex = Number.isFinite(cycleSettings.cycleIndex)
+    ? Math.trunc(cycleSettings.cycleIndex)
+    : 0;
+  const safeCycleIndex =
+    customSequenceIds.length > 0
+      ? ((rawCycleIndex % customSequenceIds.length) + customSequenceIds.length) %
+        customSequenceIds.length
+      : 0;
+  const activeCycleWeekTypeId =
+    customSequenceIds[safeCycleIndex] ?? cycleSettings.currentWeekTypeId;
   const cycleOrderPreset = useMemo(
     () => cycleOrderPresetFromSequence(customSequenceIds),
     [customSequenceIds]
@@ -223,6 +401,40 @@ export default function PlansIndexScreen() {
     return known ? effectiveWeekTypeId : WEEK_TYPE_IDS.strength;
   }, [effectiveWeekTypeId]);
   const phaseChoice = phaseChoiceFromKind(activePhase?.kind);
+  const phaseLabel = PHASE_OPTIONS.find((option) => option.key === phaseChoice)?.label ?? '未设置';
+
+  useEffect(() => {
+    if (selectedCycleIndex == null) {
+      return;
+    }
+    if (customSequenceIds.length === 0) {
+      setSelectedCycleIndex(null);
+      return;
+    }
+    if (selectedCycleIndex >= customSequenceIds.length) {
+      setSelectedCycleIndex(customSequenceIds.length - 1);
+    }
+  }, [customSequenceIds.length, selectedCycleIndex]);
+
+  const cycleSummaryTitle = cycleModeEnabled
+    ? customSequenceIds.length > 0
+      ? `第 ${safeCycleIndex + 1}/${customSequenceIds.length} 周 · ${cycleWeekTypeLabel(
+          activeCycleWeekTypeId
+        )}`
+      : `${cycleWeekTypeLabel(selectedWeekTypeId)} · ${phaseLabel}`
+    : '常规模式 · 不分周';
+  const cyclePreviewText = cycleModeEnabled
+    ? customSequenceIds.length > 0
+      ? `${customSequenceIds.map(cycleWeekTypeShortLabel).join(' → ')} ↻`
+      : '未设置循环顺序，按周手动选择'
+    : phaseChoice === 'none'
+      ? '点「周期设置」开启周期模式或设置训练阶段'
+      : `训练阶段：${phaseLabel}`;
+
+  const handleOpenSettings = () => {
+    setSelectedCycleIndex(null);
+    setSettingsVisible(true);
+  };
 
   const handleOpenCreate = () => {
     setNewName('');
@@ -479,7 +691,56 @@ export default function PlansIndexScreen() {
 
   const handleRemoveCycleStep = (index: number) => {
     const next = customSequenceIds.filter((_, itemIndex) => itemIndex !== index);
-    void runConfigAction(`cycleStep:remove:${index}`, () => setCycleSequence(next));
+    void runConfigAction(`cycleStep:remove:${index}`, async () => {
+      await setCycleSequence(next);
+      setSelectedCycleIndex((prev) => {
+        if (prev == null) {
+          return null;
+        }
+        if (next.length === 0) {
+          return null;
+        }
+        if (prev === index) {
+          return Math.min(index, next.length - 1);
+        }
+        return prev > index ? prev - 1 : prev;
+      });
+    });
+  };
+
+  const handleMoveCycleStep = (delta: -1 | 1) => {
+    if (selectedCycleIndex == null) {
+      return;
+    }
+    const target = selectedCycleIndex + delta;
+    if (target < 0 || target >= customSequenceIds.length) {
+      return;
+    }
+    const next = [...customSequenceIds];
+    const moved = next[selectedCycleIndex];
+    next[selectedCycleIndex] = next[target];
+    next[target] = moved;
+    const nextSelected = target;
+    void runConfigAction(`cycleStep:move:${selectedCycleIndex}`, async () => {
+      await setCycleSequence(next);
+      setSelectedCycleIndex(nextSelected);
+    });
+  };
+
+  const handleSwitchSelectedCycleStep = () => {
+    if (selectedCycleIndex == null) {
+      return;
+    }
+    const currentId = customSequenceIds[selectedCycleIndex];
+    const optionIndex = CYCLE_WEEK_TYPE_OPTIONS.findIndex((item) => item.id === currentId);
+    const nextOption =
+      CYCLE_WEEK_TYPE_OPTIONS[(optionIndex + 1) % CYCLE_WEEK_TYPE_OPTIONS.length];
+    const next = customSequenceIds.map((id, index) =>
+      index === selectedCycleIndex ? nextOption.id : id
+    );
+    void runConfigAction(`cycleStep:switch:${selectedCycleIndex}`, async () => {
+      await setCycleSequence(next);
+    });
   };
 
   const handleClearCycleSteps = () => {
@@ -487,6 +748,24 @@ export default function PlansIndexScreen() {
       return;
     }
     void runConfigAction('cycleStep:clear', () => setCycleSequence([]));
+  };
+
+  const confirmClearCycleSteps = () => {
+    if (configBusy != null || customSequenceIds.length === 0) {
+      return;
+    }
+    Alert.alert(
+      '清空循环',
+      '确定清空当前循环顺序吗？已保存的自定义预设不会被删除。',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '清空',
+          style: 'destructive',
+          onPress: () => handleClearCycleSteps(),
+        },
+      ]
+    );
   };
 
   const handleSavePreset = () => {
@@ -503,6 +782,24 @@ export default function PlansIndexScreen() {
     void runConfigAction(`cyclePreset:delete:${preset.id}`, async () => {
       await deleteCustomCyclePreset(preset.id);
     });
+  };
+
+  const confirmDeletePreset = (preset: CustomCyclePreset) => {
+    if (configBusy != null) {
+      return;
+    }
+    Alert.alert(
+      '删除自定义预设',
+      `确定删除预设「${preset.name}」吗？当前循环顺序不会被修改。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => handleDeletePreset(preset),
+        },
+      ]
+    );
   };
 
   if (!initialized) {
@@ -552,273 +849,24 @@ export default function PlansIndexScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <View style={styles.card}>
-          <SectionTitle>周期与阶段</SectionTitle>
-
-          <View style={styles.switchRow}>
-            <View style={styles.switchText}>
-              <Text style={styles.rowTitle}>周期模式</Text>
-              <Text style={styles.rowHint}>
-                开启后按力量周 / 耐力周 / 减载周分别预设组次
-              </Text>
-            </View>
-            <Switch
-              value={cycleModeEnabled}
-              onValueChange={(value) => {
-                void runConfigAction('cycleMode', () => setCycleModeEnabled(value));
-              }}
-              disabled={configBusy != null}
-              accessibilityLabel="周期模式"
-              trackColor={{ false: colors.borderStrong, true: colors.accent }}
-              thumbColor={colors.surface}
-            />
+        <View style={styles.summaryCard}>
+          <View style={styles.summaryText}>
+            <Text style={styles.summaryEyebrow}>周期模式 · 训练阶段</Text>
+            <Text style={styles.summaryTitle} numberOfLines={2}>
+              {cycleSummaryTitle}
+            </Text>
+            <Text style={styles.summaryPreview} numberOfLines={2}>
+              {cyclePreviewText}
+            </Text>
           </View>
-
-          {cycleModeEnabled ? (
-            <View style={styles.section}>
-              <Text style={styles.fieldLabel}>本周训练周类型</Text>
-              <View style={styles.chipGroup}>
-                {CYCLE_WEEK_TYPE_OPTIONS.map((option) => (
-                  <ChoiceChip
-                    key={option.id}
-                    label={option.label}
-                    selected={selectedWeekTypeId === option.id}
-                    accessibilityLabel={`本周训练周类型：${option.label}`}
-                    onPress={() => {
-                      if (selectedWeekTypeId === option.id) {
-                        return;
-                      }
-                      void runConfigAction(`weekType:${option.id}`, () =>
-                        selectWeekTypeForCurrentWeek(option.id)
-                      );
-                    }}
-                  />
-                ))}
-              </View>
-
-              <Text style={[styles.fieldLabel, styles.fieldLabelSpaced]}>周期顺序</Text>
-              <View style={styles.chipGroup}>
-                {CYCLE_ORDER_OPTIONS.map((option) => (
-                  <ChoiceChip
-                    key={option.key}
-                    label={option.label}
-                    selected={cycleOrderPreset === option.key}
-                    accessibilityLabel={`周期顺序：${option.label}`}
-                    onPress={() => {
-                      if (cycleOrderPreset === option.key) {
-                        return;
-                      }
-                      void runConfigAction(`cycleOrder:${option.key}`, () =>
-                        setCycleSequence([...CYCLE_ORDER_SEQUENCE_IDS[option.key]])
-                      );
-                    }}
-                  />
-                ))}
-                {customCyclePresets.map((preset) => {
-                  const selected = sameCycleSequence(customSequenceIds, preset.sequence);
-                  const busy = configBusy != null;
-                  return (
-                    <View
-                      key={preset.id}
-                      style={[
-                        styles.chip,
-                        styles.savedPresetChip,
-                        selected && styles.chipSelected,
-                      ]}
-                    >
-                      <Pressable
-                        onPress={() => {
-                          if (selected) {
-                            return;
-                          }
-                          // 仅切换当前周期顺序，已保存的自定义预设列表保持不变
-                          void runConfigAction(`cyclePreset:${preset.id}`, () =>
-                            setCycleSequence([...preset.sequence])
-                          );
-                        }}
-                        disabled={busy}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected, disabled: busy }}
-                        accessibilityLabel={`周期顺序：${preset.name}`}
-                        style={({ pressed }) => [
-                          styles.savedPresetSelect,
-                          pressed && !busy && styles.pressed,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.chipLabel,
-                            selected && styles.chipLabelSelected,
-                          ]}
-                        >
-                          {preset.name}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => handleDeletePreset(preset)}
-                        disabled={busy}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`删除自定义预设：${preset.name}`}
-                        accessibilityState={{ disabled: busy }}
-                        style={({ pressed }) => [
-                          styles.savedPresetDelete,
-                          pressed && !busy && styles.pressed,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.savedPresetDeleteGlyph,
-                            selected && styles.chipLabelSelected,
-                          ]}
-                        >
-                          ×
-                        </Text>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-                {showUnsavedCustomChip ? (
-                  <View
-                    accessibilityLabel="周期顺序：自定义循环（未保存）"
-                    accessibilityState={{ selected: true }}
-                    style={[styles.chip, styles.chipSelected]}
-                  >
-                    <Text style={[styles.chipLabel, styles.chipLabelSelected]}>
-                      自定义循环
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              <View style={styles.customSequenceBlock}>
-                <Text style={styles.fieldLabel}>自定义循环编辑</Text>
-                <Text style={styles.rowHint}>
-                  点步骤可删除，点下方按钮追加；每次增删立即生效，可保存为预设
-                </Text>
-                {customSequenceIds.length === 0 ? (
-                  <Text style={styles.sequenceEmpty}>还没有步骤，点下方按钮追加</Text>
-                ) : (
-                  <View style={styles.chipGroup}>
-                    {customSequenceIds.map((weekTypeId, index) => (
-                      <Pressable
-                        key={`${weekTypeId}-${index}`}
-                        onPress={() => handleRemoveCycleStep(index)}
-                        disabled={configBusy != null}
-                        accessibilityRole="button"
-                        accessibilityLabel={`删除第 ${index + 1} 步${cycleWeekTypeLabel(weekTypeId)}`}
-                        accessibilityState={{ disabled: configBusy != null }}
-                        style={({ pressed }) => [
-                          styles.sequenceStep,
-                          pressed && configBusy == null && styles.pressed,
-                          configBusy != null && styles.disabled,
-                        ]}
-                      >
-                        <Text style={styles.sequenceStepLabel}>
-                          {index + 1}.{cycleWeekTypeLabel(weekTypeId)} ×
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
-                <View style={styles.chipGroup}>
-                  {CYCLE_WEEK_TYPE_OPTIONS.map((option) => (
-                    <Pressable
-                      key={`add-${option.id}`}
-                      onPress={() => handleAppendCycleStep(option.id)}
-                      disabled={configBusy != null}
-                      accessibilityRole="button"
-                      accessibilityLabel={`追加${option.label}`}
-                      accessibilityState={{ disabled: configBusy != null }}
-                      style={({ pressed }) => [
-                        styles.appendChip,
-                        pressed && configBusy == null && styles.pressed,
-                        configBusy != null && styles.disabled,
-                      ]}
-                    >
-                      <Text style={styles.appendChipLabel}>+ {option.label}</Text>
-                    </Pressable>
-                  ))}
-                  <Pressable
-                    onPress={handleClearCycleSteps}
-                    disabled={configBusy != null || customSequenceIds.length === 0}
-                    accessibilityRole="button"
-                    accessibilityLabel="清空自定义循环"
-                    accessibilityState={{
-                      disabled: configBusy != null || customSequenceIds.length === 0,
-                    }}
-                    style={({ pressed }) => [
-                      styles.clearChip,
-                      (configBusy != null || customSequenceIds.length === 0) &&
-                        styles.disabled,
-                      pressed &&
-                        configBusy == null &&
-                        customSequenceIds.length > 0 &&
-                        styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.clearChipLabel}>清空</Text>
-                  </Pressable>
-                </View>
-                <View style={styles.savePresetRow}>
-                  <TextInput
-                    value={presetName}
-                    onChangeText={setPresetName}
-                    placeholder="预设名称（留空自动命名）"
-                    placeholderTextColor={colors.textFaint}
-                    maxLength={30}
-                    accessibilityLabel="自定义循环预设名称"
-                    style={[styles.input, styles.presetNameInput]}
-                  />
-                  <Pressable
-                    onPress={handleSavePreset}
-                    disabled={configBusy != null || customSequenceIds.length === 0}
-                    accessibilityRole="button"
-                    accessibilityLabel="保存为预设"
-                    accessibilityState={{
-                      disabled: configBusy != null || customSequenceIds.length === 0,
-                    }}
-                    style={({ pressed }) => [
-                      styles.savePresetButton,
-                      (configBusy != null || customSequenceIds.length === 0) &&
-                        styles.disabled,
-                      pressed &&
-                        configBusy == null &&
-                        customSequenceIds.length > 0 &&
-                        styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.savePresetButtonLabel}>保存为预设</Text>
-                  </Pressable>
-                </View>
-              </View>
-            </View>
-          ) : null}
-
-          <View style={styles.divider} />
-
-          <Text style={styles.fieldLabel}>训练阶段</Text>
-          <View style={styles.chipGroup}>
-            {PHASE_OPTIONS.map((option) => (
-              <ChoiceChip
-                key={option.key}
-                label={option.label}
-                selected={phaseChoice === option.key}
-                accessibilityLabel={`训练阶段：${option.label}`}
-                onPress={() => {
-                  if (phaseChoice === option.key) {
-                    return;
-                  }
-                  const kind: SelectablePhaseKind | null =
-                    option.key === 'none' ? null : option.key;
-                  void runConfigAction(`phase:${option.key}`, async () => {
-                    await setTrainingPhaseKind(kind);
-                  });
-                }}
-              />
-            ))}
-          </View>
-          <Text style={styles.rowHint}>仅影响渐进提示文案，与训练周类型相互独立</Text>
+          <Pressable
+            onPress={handleOpenSettings}
+            accessibilityRole="button"
+            accessibilityLabel="打开周期设置"
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.settingsButtonLabel}>周期设置</Text>
+          </Pressable>
         </View>
 
         <View style={styles.section}>
@@ -836,19 +884,19 @@ export default function PlansIndexScreen() {
                 const deleting = deletingPlanId === plan.id;
                 const busy = starting || archiving || deleting;
                 const note = plan.note?.trim();
+                const detail = planDetails[plan.id];
+                const summaryItems =
+                  detail?.plan.id === plan.id ? detail.items : [];
+                const summaryMuscleGroups = Array.from(
+                  new Set(summaryItems.map((item) => item.exercise.muscleGroup))
+                );
+                const summaryExercisePreview = formatPlanExercisePreview(
+                  summaryItems.map((item) => item.exercise.name)
+                );
                 return (
-                  <Pressable
-                    key={plan.id}
-                    onPress={() => router.push(`/plans/${plan.id}`)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`编辑训练计划：${plan.name}`}
-                    style={({ pressed }) => [
-                      styles.planCard,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <View style={styles.planText}>
-                      <Text style={styles.planName} numberOfLines={1}>
+                  <View key={plan.id} style={styles.planCard}>
+                    <View style={styles.planHeader}>
+                      <Text style={styles.planName} numberOfLines={2}>
                         {plan.name}
                       </Text>
                       {note ? (
@@ -857,12 +905,51 @@ export default function PlansIndexScreen() {
                         </Text>
                       ) : null}
                     </View>
-                    <View style={styles.planActions}>
+                    {detail ? (
+                      summaryItems.length > 0 ? (
+                        <View style={styles.planSummary}>
+                          <View style={styles.muscleTagRow}>
+                            {summaryMuscleGroups.map((group) => {
+                              const token = getMuscleColor(group);
+                              return (
+                                <View
+                                  key={group}
+                                  style={[
+                                    styles.muscleTag,
+                                    {
+                                      backgroundColor: token.bg,
+                                      borderColor: token.border,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.muscleTagText,
+                                      { color: token.text },
+                                    ]}
+                                  >
+                                    {group}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                          <Text style={styles.planExercisePreview}>
+                            {summaryExercisePreview}
+                          </Text>
+                        </View>
+                      ) : (
+                        <Text style={styles.planExerciseEmpty}>
+                          暂无动作 · 进入编辑添加动作
+                        </Text>
+                      )
+                    ) : null}
+                    <View style={styles.planPrimaryActions}>
                       <Pressable
                         onPress={() => handleStartWorkout(plan)}
                         disabled={busy}
                         accessibilityRole="button"
-                        accessibilityLabel={`按${plan.name}开练`}
+                        accessibilityLabel={`按${plan.name}开始训练`}
                         accessibilityState={{ disabled: busy, busy: starting }}
                         style={({ pressed }) => [
                           styles.startButton,
@@ -873,9 +960,25 @@ export default function PlansIndexScreen() {
                         {starting ? (
                           <ActivityIndicator color={colors.surface} />
                         ) : (
-                          <Text style={styles.startButtonLabel}>开练</Text>
+                          <Text style={styles.startButtonLabel}>开始训练</Text>
                         )}
                       </Pressable>
+                      <Pressable
+                        onPress={() => router.push(`/plans/${plan.id}`)}
+                        disabled={busy}
+                        accessibilityRole="button"
+                        accessibilityLabel={`编辑训练计划：${plan.name}`}
+                        accessibilityState={{ disabled: busy }}
+                        style={({ pressed }) => [
+                          styles.editButton,
+                          pressed && !busy && styles.pressed,
+                          busy && styles.disabled,
+                        ]}
+                      >
+                        <Text style={styles.editButtonLabel}>编辑计划</Text>
+                      </Pressable>
+                    </View>
+                    <View style={styles.planSecondaryActions}>
                       <Pressable
                         onPress={() => confirmArchive(plan)}
                         disabled={busy}
@@ -884,6 +987,7 @@ export default function PlansIndexScreen() {
                         accessibilityState={{ disabled: busy }}
                         style={({ pressed }) => [
                           styles.archiveButton,
+                          styles.planSecondaryButton,
                           pressed && !busy && styles.pressed,
                           busy && styles.disabled,
                         ]}
@@ -900,6 +1004,7 @@ export default function PlansIndexScreen() {
                         accessibilityState={{ disabled: busy }}
                         style={({ pressed }) => [
                           styles.deleteButton,
+                          styles.planSecondaryButton,
                           pressed && !busy && styles.pressed,
                           busy && styles.disabled,
                         ]}
@@ -909,7 +1014,7 @@ export default function PlansIndexScreen() {
                         </Text>
                       </Pressable>
                     </View>
-                  </Pressable>
+                  </View>
                 );
               })}
             </View>
@@ -982,6 +1087,393 @@ export default function PlansIndexScreen() {
           ) : null}
         </View>
       </ScrollView>
+
+      <SheetModal
+        visible={settingsVisible}
+        title="周期设置"
+        onClose={() => setSettingsVisible(false)}
+        footer={
+          <PrimaryButton
+            label="完成"
+            onPress={() => setSettingsVisible(false)}
+            accessibilityLabel="完成周期设置"
+          />
+        }
+      >
+        <ScrollView
+          style={styles.settingsScroll}
+          contentContainerStyle={styles.settingsContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
+          <View style={styles.settingBlock}>
+            <Text style={styles.settingTitle}>周期模式</Text>
+            <View style={styles.switchRow}>
+              <View style={styles.switchText}>
+                <Text style={styles.switchTitle}>开启周期模式</Text>
+                <Text style={styles.settingHint}>
+                  开启后按力量周 / 耐力周 / 减载周分别预设组次
+                </Text>
+              </View>
+              <Switch
+                value={cycleModeEnabled}
+                onValueChange={(value) => {
+                  void runConfigAction('cycleMode', () => setCycleModeEnabled(value));
+                }}
+                disabled={configBusy != null}
+                accessibilityLabel="周期模式"
+                trackColor={{ false: colors.borderStrong, true: colors.accent }}
+                thumbColor={colors.surface}
+              />
+            </View>
+          </View>
+
+          {cycleModeEnabled ? (
+            <>
+              <View style={styles.settingBlock}>
+                <Text style={styles.settingTitle}>本周训练周类型</Text>
+                <View style={styles.equalCardsRow}>
+                  {CYCLE_WEEK_TYPE_OPTIONS.map((option) => (
+                    <ChoiceCard
+                      key={option.id}
+                      label={option.label}
+                      minHeight={56}
+                      selected={selectedWeekTypeId === option.id}
+                      disabled={configBusy != null}
+                      busy={configBusy === `weekType:${option.id}`}
+                      accessibilityLabel={`本周训练周类型：${option.label}`}
+                      onPress={() => {
+                        if (selectedWeekTypeId === option.id) {
+                          return;
+                        }
+                        void runConfigAction(`weekType:${option.id}`, () =>
+                          selectWeekTypeForCurrentWeek(option.id)
+                        );
+                      }}
+                    />
+                  ))}
+                </View>
+              </View>
+
+              <View style={styles.settingBlock}>
+                <Text style={styles.settingTitle}>循环顺序</Text>
+                <View style={styles.presetList}>
+                  {CYCLE_ORDER_OPTIONS.map((option) => (
+                    <RadioCard
+                      key={option.key}
+                      label={option.label}
+                      selected={cycleOrderPreset === option.key}
+                      disabled={configBusy != null}
+                      accessibilityLabel={`周期顺序：${option.label}`}
+                      onPress={() => {
+                        if (cycleOrderPreset === option.key) {
+                          return;
+                        }
+                        void runConfigAction(`cycleOrder:${option.key}`, () =>
+                          setCycleSequence([...CYCLE_ORDER_SEQUENCE_IDS[option.key]])
+                        );
+                      }}
+                    />
+                  ))}
+                  {customCyclePresets.map((preset) => {
+                    const selected = sameCycleSequence(customSequenceIds, preset.sequence);
+                    return (
+                      <RadioCard
+                        key={preset.id}
+                        label={preset.name}
+                        selected={selected}
+                        disabled={configBusy != null}
+                        accessibilityLabel={`周期顺序：${preset.name}`}
+                        onPress={() => {
+                          if (selected) {
+                            return;
+                          }
+                          // 仅切换当前周期顺序，已保存的自定义预设列表保持不变
+                          void runConfigAction(`cyclePreset:${preset.id}`, () =>
+                            setCycleSequence([...preset.sequence])
+                          );
+                        }}
+                        onDelete={() => confirmDeletePreset(preset)}
+                        deleteAccessibilityLabel={`删除自定义预设：${preset.name}`}
+                      />
+                    );
+                  })}
+                  {showUnsavedCustomChip ? (
+                    <View
+                      style={styles.unsavedPresetCard}
+                      accessibilityLabel="周期顺序：自定义循环（未保存）"
+                    >
+                      <Text style={styles.presetRadioGlyphSelected}>●</Text>
+                      <Text style={[styles.presetLabel, styles.presetLabelSelected]}>
+                        自定义循环（未保存）
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                <Text style={styles.timelineLabel}>循环时间轴</Text>
+                {customSequenceIds.length === 0 ? (
+                  <Text style={styles.settingHint}>还没有循环步骤，点下方按钮追加</Text>
+                ) : (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.timelineRow}
+                  >
+                    {customSequenceIds.map((weekTypeId, index) => {
+                      const selected = selectedCycleIndex === index;
+                      const isCurrentWeek = index === safeCycleIndex;
+                      return (
+                        <View
+                          key={`${weekTypeId}-${index}`}
+                          style={styles.timelineItem}
+                        >
+                          <Pressable
+                            onPress={() => setSelectedCycleIndex(index)}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected }}
+                            accessibilityLabel={`第${index + 1}周 ${cycleWeekTypeLabel(
+                              weekTypeId
+                            )}${isCurrentWeek ? '（本周）' : ''}`}
+                            style={({ pressed }) => [
+                              styles.timelinePill,
+                              selected && styles.timelinePillSelected,
+                              isCurrentWeek && styles.timelinePillCurrent,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.timelinePillLabel,
+                                selected && styles.timelinePillLabelSelected,
+                              ]}
+                            >
+                              第{index + 1}周 {cycleWeekTypeShortLabel(weekTypeId)}
+                            </Text>
+                            {isCurrentWeek ? (
+                              <Text
+                                style={[
+                                  styles.timelineCurrentBadge,
+                                  selected && styles.timelineCurrentBadgeSelected,
+                                ]}
+                              >
+                                本周
+                              </Text>
+                            ) : null}
+                          </Pressable>
+                          {index < customSequenceIds.length - 1 ? (
+                            <Text style={styles.timelineArrow}>→</Text>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                    <Text style={styles.timelineLoop}>↻ 循环</Text>
+                  </ScrollView>
+                )}
+
+                {selectedCycleIndex != null &&
+                selectedCycleIndex < customSequenceIds.length ? (
+                  <View style={styles.timelineActionBar}>
+                    <Text style={styles.timelineActionTitle}>
+                      第{selectedCycleIndex + 1}周 ·{' '}
+                      {cycleWeekTypeLabel(customSequenceIds[selectedCycleIndex])}
+                    </Text>
+                    <View style={styles.timelineActionRow}>
+                      <Pressable
+                        onPress={handleSwitchSelectedCycleStep}
+                        disabled={configBusy != null}
+                        accessibilityRole="button"
+                        accessibilityLabel="切换所选周的周类型"
+                        accessibilityState={{ disabled: configBusy != null }}
+                        style={({ pressed }) => [
+                          styles.timelineActionButton,
+                          configBusy != null && styles.disabled,
+                          pressed && configBusy == null && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.timelineActionLabel}>切换类型</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleMoveCycleStep(-1)}
+                        disabled={configBusy != null || selectedCycleIndex === 0}
+                        accessibilityRole="button"
+                        accessibilityLabel="前移所选周"
+                        accessibilityState={{
+                          disabled: configBusy != null || selectedCycleIndex === 0,
+                        }}
+                        style={({ pressed }) => [
+                          styles.timelineActionButton,
+                          (configBusy != null || selectedCycleIndex === 0) &&
+                            styles.disabled,
+                          pressed &&
+                            configBusy == null &&
+                            selectedCycleIndex !== 0 &&
+                            styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.timelineActionLabel}>← 前移</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleMoveCycleStep(1)}
+                        disabled={
+                          configBusy != null ||
+                          selectedCycleIndex === customSequenceIds.length - 1
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel="后移所选周"
+                        accessibilityState={{
+                          disabled:
+                            configBusy != null ||
+                            selectedCycleIndex === customSequenceIds.length - 1,
+                        }}
+                        style={({ pressed }) => [
+                          styles.timelineActionButton,
+                          (configBusy != null ||
+                            selectedCycleIndex === customSequenceIds.length - 1) &&
+                            styles.disabled,
+                          pressed &&
+                            configBusy == null &&
+                            selectedCycleIndex !== customSequenceIds.length - 1 &&
+                            styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.timelineActionLabel}>后移 →</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleRemoveCycleStep(selectedCycleIndex)}
+                        disabled={configBusy != null}
+                        accessibilityRole="button"
+                        accessibilityLabel="移除所选周"
+                        accessibilityState={{ disabled: configBusy != null }}
+                        style={({ pressed }) => [
+                          styles.timelineActionButton,
+                          styles.timelineActionButtonDanger,
+                          configBusy != null && styles.disabled,
+                          pressed && configBusy == null && styles.pressed,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.timelineActionLabel,
+                            styles.timelineActionLabelDanger,
+                          ]}
+                        >
+                          移除本周
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.appendRow}>
+                  {CYCLE_WEEK_TYPE_OPTIONS.map((option) => (
+                    <Pressable
+                      key={`add-${option.id}`}
+                      onPress={() => handleAppendCycleStep(option.id)}
+                      disabled={configBusy != null}
+                      accessibilityRole="button"
+                      accessibilityLabel={`追加${option.label}`}
+                      accessibilityState={{ disabled: configBusy != null }}
+                      style={({ pressed }) => [
+                        styles.appendButton,
+                        configBusy != null && styles.disabled,
+                        pressed && configBusy == null && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.appendButtonLabel}>
+                        + {cycleWeekTypeShortLabel(option.id)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <View style={styles.savePresetRow}>
+                  <TextInput
+                    value={presetName}
+                    onChangeText={setPresetName}
+                    placeholder="预设名称（留空自动命名）"
+                    placeholderTextColor={colors.textFaint}
+                    maxLength={30}
+                    accessibilityLabel="自定义循环预设名称"
+                    style={[styles.input, styles.presetNameInput]}
+                  />
+                  <Pressable
+                    onPress={handleSavePreset}
+                    disabled={configBusy != null || customSequenceIds.length === 0}
+                    accessibilityRole="button"
+                    accessibilityLabel="存为预设"
+                    accessibilityState={{
+                      disabled: configBusy != null || customSequenceIds.length === 0,
+                    }}
+                    style={({ pressed }) => [
+                      styles.savePresetButton,
+                      (configBusy != null || customSequenceIds.length === 0) &&
+                        styles.disabled,
+                      pressed &&
+                        configBusy == null &&
+                        customSequenceIds.length > 0 &&
+                        styles.pressed,
+                    ]}
+                  >
+                    <Text style={styles.savePresetButtonLabel}>存为预设</Text>
+                  </Pressable>
+                </View>
+
+                <Pressable
+                  onPress={confirmClearCycleSteps}
+                  disabled={configBusy != null || customSequenceIds.length === 0}
+                  accessibilityRole="button"
+                  accessibilityLabel="清空循环"
+                  accessibilityState={{
+                    disabled: configBusy != null || customSequenceIds.length === 0,
+                  }}
+                  style={({ pressed }) => [
+                    styles.clearCycleButton,
+                    (configBusy != null || customSequenceIds.length === 0) &&
+                      styles.disabled,
+                    pressed &&
+                      configBusy == null &&
+                      customSequenceIds.length > 0 &&
+                      styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.clearCycleButtonLabel}>清空循环</Text>
+                </Pressable>
+              </View>
+            </>
+          ) : null}
+
+          <View style={styles.settingBlock}>
+            <Text style={styles.settingTitle}>训练阶段</Text>
+            <View style={styles.equalCardsRow}>
+              {PHASE_OPTIONS.map((option) => (
+                <ChoiceCard
+                  key={option.key}
+                  label={option.label}
+                  minHeight={52}
+                  selected={phaseChoice === option.key}
+                  disabled={configBusy != null}
+                  busy={configBusy === `phase:${option.key}`}
+                  accessibilityLabel={`训练阶段：${option.label}`}
+                  onPress={() => {
+                    if (phaseChoice === option.key) {
+                      return;
+                    }
+                    const kind: SelectablePhaseKind | null =
+                      option.key === 'none' ? null : option.key;
+                    void runConfigAction(`phase:${option.key}`, async () => {
+                      await setTrainingPhaseKind(kind);
+                    });
+                  }}
+                />
+              ))}
+            </View>
+            <Text style={styles.settingHint}>
+              仅影响渐进提示文案，与训练周类型相互独立
+            </Text>
+          </View>
+        </ScrollView>
+      </SheetModal>
 
       <SheetModal
         visible={createVisible}
@@ -1240,13 +1732,72 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xxl,
     gap: spacing.lg,
   },
-  card: {
+  summaryCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
     padding: spacing.lg,
     borderRadius: radius.xl,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  summaryText: {
+    flex: 1,
+    minWidth: 0,
+    gap: spacing.xs,
+  },
+  summaryEyebrow: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  summaryTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    lineHeight: 26,
+    color: colors.text,
+  },
+  summaryPreview: {
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 21,
+    color: colors.text,
+  },
+  settingsButton: {
+    minHeight: 50,
+    minWidth: 108,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  settingsButtonLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.surface,
+  },
+  settingsScroll: {
+    maxHeight: 500,
+  },
+  settingsContent: {
+    gap: spacing.lg,
+    paddingBottom: spacing.md,
+  },
+  settingBlock: {
     gap: spacing.sm,
+  },
+  settingTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  settingHint: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: colors.textMuted,
   },
   switchRow: {
     flexDirection: 'row',
@@ -1256,17 +1807,272 @@ const styles = StyleSheet.create({
   switchText: {
     flex: 1,
     minWidth: 0,
+    gap: spacing.xs,
   },
-  rowTitle: {
-    fontSize: 15,
+  switchTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  equalCardsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  optionCard: {
+    flex: 1,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionCardSelected: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  optionCardLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+    textAlign: 'center',
+  },
+  optionCardLabelSelected: {
+    color: colors.surface,
+  },
+  presetList: {
+    gap: spacing.sm,
+  },
+  presetCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  presetCardSelected: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
+  presetSelectArea: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 56,
+    paddingHorizontal: spacing.md,
+  },
+  presetRadioGlyph: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  presetRadioGlyphSelected: {
+    color: colors.accent,
+  },
+  presetLabel: {
+    flex: 1,
+    fontSize: 16,
     fontWeight: '700',
     color: colors.text,
   },
-  rowHint: {
-    marginTop: 2,
-    fontSize: 13,
-    lineHeight: 18,
+  presetLabelSelected: {
+    color: colors.accent,
+  },
+  presetDeleteButton: {
+    alignSelf: 'stretch',
+    minWidth: 64,
+    minHeight: 56,
+    paddingHorizontal: spacing.sm,
+    borderLeftWidth: 1,
+    borderLeftColor: colors.border,
+    backgroundColor: colors.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetDeleteLabel: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.danger,
+  },
+  unsavedPresetCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 56,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 2,
+    borderColor: colors.accent,
+  },
+  timelineLabel: {
+    marginTop: spacing.xs,
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  timelineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.xs,
+  },
+  timelineItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  timelinePill: {
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  timelinePillSelected: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  timelinePillCurrent: {
+    borderColor: colors.accent,
+  },
+  timelinePillLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  timelinePillLabelSelected: {
+    color: colors.surface,
+  },
+  timelineCurrentBadge: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '800',
+    color: colors.accent,
+  },
+  timelineCurrentBadgeSelected: {
+    color: colors.surface,
+  },
+  timelineArrow: {
+    fontSize: 18,
+    fontWeight: '800',
     color: colors.textMuted,
+  },
+  timelineLoop: {
+    marginLeft: spacing.xs,
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.accent,
+  },
+  timelineActionBar: {
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+    padding: spacing.sm,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  timelineActionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  timelineActionRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  timelineActionButton: {
+    flex: 1,
+    minHeight: 48,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timelineActionButtonDanger: {
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerSoft,
+  },
+  timelineActionLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.text,
+    textAlign: 'center',
+  },
+  timelineActionLabelDanger: {
+    color: colors.danger,
+  },
+  appendRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  appendButton: {
+    flex: 1,
+    minHeight: 52,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appendButtonLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.accent,
+  },
+  savePresetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  presetNameInput: {
+    flex: 1,
+    minWidth: 0,
+  },
+  savePresetButton: {
+    minHeight: 52,
+    minWidth: 104,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  savePresetButtonLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.surface,
+  },
+  clearCycleButton: {
+    minHeight: 50,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clearCycleButtonLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.danger,
   },
   section: {
     gap: spacing.md,
@@ -1279,149 +2085,19 @@ const styles = StyleSheet.create({
   fieldLabelSpaced: {
     marginTop: spacing.xs,
   },
-  customSequenceBlock: {
-    gap: spacing.sm,
-  },
-  sequenceEmpty: {
-    fontSize: 13,
-    color: colors.textMuted,
-  },
-  sequenceStep: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sequenceStepLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.text,
-    fontVariant: ['tabular-nums'],
-  },
-  appendChip: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accentSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  appendChipLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.accent,
-  },
-  clearChip: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  clearChipLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textMuted,
-  },
-  chipGroup: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
-  chip: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savedPresetChip: {
-    paddingHorizontal: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  savedPresetSelect: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingLeft: spacing.md,
-    paddingRight: spacing.xs,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savedPresetDelete: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingLeft: spacing.xs,
-    paddingRight: spacing.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savedPresetDeleteGlyph: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: colors.textMuted,
-  },
-  chipSelected: {
-    backgroundColor: colors.text,
-    borderColor: colors.text,
-  },
-  chipLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textMuted,
-  },
-  chipLabelSelected: {
-    color: colors.surface,
-  },
-  savePresetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  presetNameInput: {
-    flex: 1,
-    minWidth: 0,
-  },
-  savePresetButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savePresetButtonLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.surface,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: colors.border,
-    marginVertical: spacing.xs,
-  },
   planList: {
     gap: spacing.sm,
   },
   planCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: spacing.md,
-    padding: spacing.md,
-    borderRadius: radius.lg,
+    padding: spacing.lg,
+    borderRadius: radius.xl,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  planHeader: {
+    gap: spacing.xs,
   },
   planText: {
     flex: 1,
@@ -1429,78 +2105,132 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   planName: {
-    fontSize: 17,
-    fontWeight: '700',
+    fontSize: 20,
+    fontWeight: '800',
+    lineHeight: 26,
     color: colors.text,
   },
   planNote: {
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  planSummary: {
+    gap: spacing.xs,
+  },
+  muscleTagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  muscleTag: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  muscleTagText: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  planExercisePreview: {
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  planExerciseEmpty: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
     color: colors.textMuted,
   },
-  planActions: {
+  planPrimaryActions: {
     flexDirection: 'row',
-    alignItems: 'center',
     gap: spacing.sm,
   },
+  planSecondaryActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  planSecondaryButton: {
+    flex: 1,
+  },
   startButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 64,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
+    flex: 1,
+    minHeight: 52,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.lg,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
   startButtonLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '800',
     color: colors.surface,
   },
+  editButton: {
+    flex: 1,
+    minHeight: 52,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editButtonLabel: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+  },
   archiveButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 56,
+    minHeight: 48,
+    minWidth: 72,
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     backgroundColor: colors.surfaceMuted,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   archiveButtonLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textMuted,
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.text,
   },
   deleteButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 56,
+    minHeight: 48,
+    minWidth: 72,
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     backgroundColor: colors.dangerSoft,
     borderWidth: 1,
-    borderColor: colors.dangerSoft,
+    borderColor: colors.danger,
     alignItems: 'center',
     justifyContent: 'center',
   },
   deleteButtonLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '800',
     color: colors.danger,
   },
   archivedBlock: {
     gap: spacing.sm,
   },
   archivedToggle: {
-    minHeight: MIN_TOUCH_SIZE,
+    minHeight: 48,
     justifyContent: 'center',
     paddingHorizontal: spacing.xs,
   },
   archivedToggleLabel: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '700',
-    color: colors.textMuted,
+    color: colors.text,
   },
   archivedCard: {
     flexDirection: 'row',
@@ -1517,8 +2247,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   restoreButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 64,
+    minHeight: 48,
+    minWidth: 72,
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     backgroundColor: colors.accentSoft,
@@ -1526,8 +2256,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   restoreButtonLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '800',
     color: colors.accent,
   },
   sheetForm: {

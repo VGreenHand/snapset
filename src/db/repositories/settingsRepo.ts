@@ -5,6 +5,13 @@ import { getDatabase, withTransactionAsync } from '../database';
 import { newId } from '../ids';
 import { WEEK_TYPE_IDS } from '../schema';
 
+declare module '../../types/domain' {
+  interface CycleSettings {
+    /** 周期顺序中的当前步骤下标（仅本地 app_settings.cycle_index） */
+    cycleIndex: number;
+  }
+}
+
 /**
  * app_settings 的键：仅本地运行态，不参与同步。
  * 与 docs/PLAN.md §3 的注释保持一一对应。
@@ -15,6 +22,7 @@ export const SETTING_KEYS = {
   weekTypeConfirmedWeek: 'week_type_confirmed_week',
   cycleSequence: 'cycle_sequence',
   cycleSequenceIndex: 'cycle_sequence_index',
+  cycleIndex: 'cycle_index',
   customCyclePresets: 'custom_cycle_presets',
   activePhaseId: 'active_phase_id',
   activeSessionId: 'active_session_id',
@@ -237,6 +245,28 @@ function parseSequenceIndex(value: string | null | undefined): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
 }
 
+/** 读取 cycle_index：非法 / 负数归 0，非负整数化；配置了周期顺序时越界按长度取模 */
+function parseCycleIndex(
+  value: string | null | undefined,
+  orderLength: number
+): number {
+  if (value == null || value.trim() === '') {
+    return 0;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    return 0;
+  }
+  const truncated = Math.trunc(parsed);
+  if (truncated < 0) {
+    return 0;
+  }
+  if (orderLength > 0 && truncated >= orderLength) {
+    return truncated % orderLength;
+  }
+  return truncated;
+}
+
 /**
  * 一次性读取周期模式运行态（ADR 0001:12-13）：
  * 仅来自本地 app_settings，不参与同步，也不回写训练计划模板。
@@ -245,19 +275,24 @@ function parseSequenceIndex(value: string | null | undefined): number {
 export async function getCycleSettings(db?: SQLiteDatabase): Promise<CycleSettings> {
   const database = db ?? (await getDatabase());
   const rows = await database.getAllAsync<{ key: string; value: string | null }>(
-    `SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?, ?)`,
+    `SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?, ?, ?)`,
     [
       SETTING_KEYS.cycleModeEnabled,
       SETTING_KEYS.currentWeekTypeId,
       SETTING_KEYS.weekTypeConfirmedWeek,
       SETTING_KEYS.cycleSequence,
       SETTING_KEYS.cycleSequenceIndex,
+      SETTING_KEYS.cycleIndex,
     ]
   );
   const values = new Map(rows.map((row) => [row.key, row.value]));
 
   const rawWeekTypeId = values.get(SETTING_KEYS.currentWeekTypeId);
   const rawConfirmedWeek = values.get(SETTING_KEYS.weekTypeConfirmedWeek);
+  const cycleSequenceIds = parseCsvIds(values.get(SETTING_KEYS.cycleSequence));
+  const rawCycleIndex = values.get(SETTING_KEYS.cycleIndex);
+  // 旧库仅有 cycle_sequence_index 时以其作为初始值，保持升级前后一致
+  const rawLegacyIndex = values.get(SETTING_KEYS.cycleSequenceIndex);
 
   return {
     cycleModeEnabled: parseBooleanFlag(values.get(SETTING_KEYS.cycleModeEnabled)),
@@ -267,8 +302,12 @@ export async function getCycleSettings(db?: SQLiteDatabase): Promise<CycleSettin
         : WEEK_TYPE_IDS.plain,
     confirmedWeekKey:
       rawConfirmedWeek != null && rawConfirmedWeek.trim() !== '' ? rawConfirmedWeek : null,
-    cycleSequenceIds: parseCsvIds(values.get(SETTING_KEYS.cycleSequence)),
+    cycleSequenceIds,
     cycleSequenceIndex: parseSequenceIndex(values.get(SETTING_KEYS.cycleSequenceIndex)),
+    cycleIndex: parseCycleIndex(
+      rawCycleIndex !== undefined ? rawCycleIndex : rawLegacyIndex,
+      cycleSequenceIds.filter((id) => id.trim().length > 0).length
+    ),
   };
 }
 
@@ -300,6 +339,12 @@ export async function saveCycleSettings(
         SETTING_KEYS.cycleSequenceIndex,
         String(patch.cycleSequenceIndex)
       );
+    }
+    if (patch.cycleIndex !== undefined) {
+      const normalized = Number.isFinite(patch.cycleIndex)
+        ? Math.max(0, Math.trunc(patch.cycleIndex))
+        : 0;
+      await writeSetting(tx, SETTING_KEYS.cycleIndex, String(normalized));
     }
   };
 

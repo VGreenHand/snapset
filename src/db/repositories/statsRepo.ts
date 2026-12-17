@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import {
   computeExercisePRs,
+  rankMuscleGroups,
   type ExerciseHistoryRow,
   type ExercisePRs,
 } from '../../domain/stats';
@@ -29,6 +30,8 @@ export interface MonthlyCalendarDay {
   totalDurationSeconds: number;
   /** 当天训练计划名（空白开练回落「空白训练」），去重 */
   summaryTitles: string[];
+  /** 当天主要训练部位：按正式组数降序去重；当日仅有热身组 / 未完成组时回退取涉及动作的肌群 */
+  mainMuscleGroups: string[];
 }
 
 export interface DaySessionSummary {
@@ -47,6 +50,8 @@ export interface DaySessionSummary {
   totalDurationSeconds: number;
   /** 核心动作名列表：按快照 position 排序去重 */
   exerciseNames: string[];
+  /** 该场训练主要训练部位：按正式组数降序去重；仅有热身组 / 未完成组时回退取涉及动作的肌群 */
+  mainMuscleGroups: string[];
 }
 
 export interface ExerciseWithPRSummary {
@@ -89,6 +94,7 @@ interface MonthlyCalendarSqlRow {
   total_volume_kg: number | null;
   total_duration_seconds: number | null;
   summary_titles_raw: string | null;
+  muscle_counts_raw: string | null;
 }
 
 function parseYearMonthRange(yearMonth: string): { start: string; endExclusive: string } {
@@ -126,9 +132,38 @@ function parseSummaryTitles(raw: string | null | undefined): string[] {
   return titles;
 }
 
+/** 解析 SQL 聚合出的「肌群:次数」串（CHAR(30) 分隔），返回频次条目交由 rankMuscleGroups 排序 */
+function parseMuscleCounts(
+  raw: string | null | undefined
+): { muscleGroup: string; count: number }[] {
+  if (!raw) {
+    return [];
+  }
+  const totals = new Map<string, number>();
+  for (const part of raw.split('\u001e')) {
+    const separatorIndex = part.lastIndexOf(':');
+    if (separatorIndex <= 0) {
+      continue;
+    }
+    const muscleGroup = part.slice(0, separatorIndex).trim();
+    const count = Number(part.slice(separatorIndex + 1));
+    if (!muscleGroup || !Number.isFinite(count) || count <= 0) {
+      continue;
+    }
+    totals.set(muscleGroup, (totals.get(muscleGroup) ?? 0) + count);
+  }
+  return Array.from(totals.entries()).map(([muscleGroup, count]) => ({
+    muscleGroup,
+    count,
+  }));
+}
+
 /**
  * 训练日历月度聚合：单条 SQL 按训练日志 local_date 分组，一次返回该月每天的
- * 训练日志数、正式组数、总容量、总计时与计划名摘要；无训练日志的日期不返回。
+ * 训练日志数、正式组数、总容量、总计时、计划名摘要与主要训练部位；
+ * 主要训练部位按每场训练的正式组数聚合（去重、降序），若某场仅有热身组或未完成组
+ * 则回退取该场非软删除训练组涉及动作的肌群；软删除会话 / 训练组 / 动作一律排除。
+ * 无训练日志的日期不返回。
  */
 export async function getMonthlyCalendar(
   db: SQLiteDatabase,
@@ -136,26 +171,80 @@ export async function getMonthlyCalendar(
 ): Promise<MonthlyCalendarDay[]> {
   const { start, endExclusive } = parseYearMonthRange(yearMonth);
   const rows = await db.getAllAsync<MonthlyCalendarSqlRow>(
-    `SELECT
-       s.local_date AS local_date,
-       COUNT(DISTINCT s.id) AS session_count,
+    `WITH month_sessions AS (
+       SELECT s.id AS id, s.local_date AS local_date, s.title AS title
+       FROM workout_sessions s
+       WHERE s.deleted_at IS NULL
+         AND s.local_date >= ?
+         AND s.local_date < ?
+     ),
+     working_session_muscle AS (
+       SELECT
+         ws.session_id AS session_id,
+         ms.local_date AS local_date,
+         e.muscle_group AS muscle_group,
+         COUNT(ws.id) AS cnt
+       FROM month_sessions ms
+       JOIN workout_sets ws
+         ON ws.session_id = ms.id
+        AND ws.deleted_at IS NULL
+        AND ws.is_completed = 1
+        AND ws.set_type = 'normal'
+       JOIN exercises e
+         ON e.id = ws.exercise_id
+        AND e.deleted_at IS NULL
+       GROUP BY ws.session_id, ms.local_date, e.muscle_group
+     ),
+     fallback_session_muscle AS (
+       SELECT
+         ws.session_id AS session_id,
+         ms.local_date AS local_date,
+         e.muscle_group AS muscle_group,
+         COUNT(ws.id) AS cnt
+       FROM month_sessions ms
+       JOIN workout_sets ws
+         ON ws.session_id = ms.id
+        AND ws.deleted_at IS NULL
+       JOIN exercises e
+         ON e.id = ws.exercise_id
+        AND e.deleted_at IS NULL
+       WHERE NOT EXISTS (
+         SELECT 1 FROM working_session_muscle wsm WHERE wsm.session_id = ms.id
+       )
+       GROUP BY ws.session_id, ms.local_date, e.muscle_group
+     ),
+     session_muscle AS (
+       SELECT session_id, local_date, muscle_group, cnt FROM working_session_muscle
+       UNION ALL
+       SELECT session_id, local_date, muscle_group, cnt FROM fallback_session_muscle
+     ),
+     day_muscle AS (
+       SELECT local_date, muscle_group, SUM(cnt) AS cnt
+       FROM session_muscle
+       GROUP BY local_date, muscle_group
+     )
+     SELECT
+       ms.local_date AS local_date,
+       COUNT(DISTINCT ms.id) AS session_count,
        COUNT(ws.id) AS working_set_count,
        COALESCE(ROUND(SUM(${SET_VOLUME_SQL}), 2), 0) AS total_volume_kg,
        COALESCE(SUM(${SET_DURATION_SQL}), 0) AS total_duration_seconds,
        GROUP_CONCAT(
-         COALESCE(NULLIF(TRIM(s.title), ''), '空白训练'),
+         COALESCE(NULLIF(TRIM(ms.title), ''), '空白训练'),
          CHAR(31)
-       ) AS summary_titles_raw
-     FROM workout_sessions s
+       ) AS summary_titles_raw,
+       COALESCE((
+         SELECT GROUP_CONCAT(dm.muscle_group || ':' || dm.cnt, CHAR(30))
+         FROM day_muscle dm
+         WHERE dm.local_date = ms.local_date
+       ), '') AS muscle_counts_raw
+     FROM month_sessions ms
      LEFT JOIN workout_sets ws
-       ON ws.session_id = s.id
+       ON ws.session_id = ms.id
       AND ${WORKING_SET_FILTER_SQL}
      LEFT JOIN exercises e ON e.id = ws.exercise_id
-     WHERE s.deleted_at IS NULL
-       AND s.local_date >= ?
-       AND s.local_date < ?
-     GROUP BY s.local_date
-     ORDER BY s.local_date ASC`,
+     GROUP BY ms.local_date
+     ORDER BY ms.local_date ASC`,
     [start, endExclusive]
   );
 
@@ -166,6 +255,7 @@ export async function getMonthlyCalendar(
     totalVolumeKg: Number(row.total_volume_kg ?? 0),
     totalDurationSeconds: Number(row.total_duration_seconds ?? 0),
     summaryTitles: parseSummaryTitles(row.summary_titles_raw),
+    mainMuscleGroups: rankMuscleGroups(parseMuscleCounts(row.muscle_counts_raw)),
   }));
 }
 
@@ -183,14 +273,17 @@ interface DaySessionSummarySqlRow {
   total_duration_seconds: number | null;
 }
 
-interface SessionExerciseNameSqlRow {
+interface SessionExerciseMuscleSqlRow {
   session_id: string;
   exercise_name: string;
+  muscle_group: string | null;
+  working_set_count: number | null;
+  any_set_count: number | null;
 }
 
 /**
  * 指定日期下所有未删除训练日志的卡片数据：计划名、训练周类型名、正式组数、总容量、
- * 总计时与核心动作名列表。固定两条查询（汇总 + 动作名），无 N+1。
+ * 总计时、动作名列表与主要训练部位。固定两条查询（汇总 + 按动作分组的肌群统计），无 N+1。
  */
 export async function getDaySessionSummaries(
   db: SQLiteDatabase,
@@ -223,11 +316,16 @@ export async function getDaySessionSummaries(
     [localDate]
   );
 
-  const nameRows = await db.getAllAsync<SessionExerciseNameSqlRow>(
-    `SELECT s.id AS session_id, e.name AS exercise_name
+  const nameRows = await db.getAllAsync<SessionExerciseMuscleSqlRow>(
+    `SELECT
+       s.id AS session_id,
+       e.name AS exercise_name,
+       e.muscle_group AS muscle_group,
+       SUM(CASE WHEN ws.set_type = 'normal' AND ws.is_completed = 1 THEN 1 ELSE 0 END) AS working_set_count,
+       COUNT(ws.id) AS any_set_count
      FROM workout_sessions s
      JOIN workout_sets ws ON ws.session_id = s.id AND ws.deleted_at IS NULL
-     JOIN exercises e ON e.id = ws.exercise_id
+     JOIN exercises e ON e.id = ws.exercise_id AND e.deleted_at IS NULL
      LEFT JOIN session_exercises se ON se.id = ws.session_exercise_id
      WHERE s.local_date = ?
        AND s.deleted_at IS NULL
@@ -239,6 +337,25 @@ export async function getDaySessionSummaries(
   );
 
   const namesBySession = new Map<string, string[]>();
+  const workingMuscleBySession = new Map<string, Map<string, number>>();
+  const anyMuscleBySession = new Map<string, Map<string, number>>();
+  const addMuscleCount = (
+    target: Map<string, Map<string, number>>,
+    sessionId: string,
+    muscleGroup: string | null | undefined,
+    count: number
+  ) => {
+    const group = muscleGroup?.trim();
+    if (!group || !Number.isFinite(count) || count <= 0) {
+      return;
+    }
+    let muscleCounts = target.get(sessionId);
+    if (!muscleCounts) {
+      muscleCounts = new Map<string, number>();
+      target.set(sessionId, muscleCounts);
+    }
+    muscleCounts.set(group, (muscleCounts.get(group) ?? 0) + count);
+  };
   for (const row of nameRows) {
     const list = namesBySession.get(row.session_id);
     if (list) {
@@ -246,10 +363,30 @@ export async function getDaySessionSummaries(
     } else {
       namesBySession.set(row.session_id, [row.exercise_name]);
     }
+    addMuscleCount(
+      anyMuscleBySession,
+      row.session_id,
+      row.muscle_group,
+      Number(row.any_set_count ?? 0)
+    );
+    addMuscleCount(
+      workingMuscleBySession,
+      row.session_id,
+      row.muscle_group,
+      Number(row.working_set_count ?? 0)
+    );
   }
 
   return summaryRows.map((row) => {
     const planName = row.session_title?.trim() || row.plan_name?.trim() || null;
+    const workingMuscle = workingMuscleBySession.get(row.session_id);
+    const fallbackMuscle = anyMuscleBySession.get(row.session_id);
+    const muscleCounts = Array.from(
+      (workingMuscle && workingMuscle.size > 0
+        ? workingMuscle
+        : fallbackMuscle ?? new Map<string, number>()
+      ).entries()
+    ).map(([muscleGroup, count]) => ({ muscleGroup, count }));
     return {
       sessionId: row.session_id,
       title: planName ?? '空白训练',
@@ -263,6 +400,7 @@ export async function getDaySessionSummaries(
       totalVolumeKg: Number(row.total_volume_kg ?? 0),
       totalDurationSeconds: Number(row.total_duration_seconds ?? 0),
       exerciseNames: namesBySession.get(row.session_id) ?? [],
+      mainMuscleGroups: rankMuscleGroups(muscleCounts),
     };
   });
 }

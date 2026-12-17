@@ -23,6 +23,126 @@ const RANGE_MONTHS: Record<ChartRange, number | null> = {
   all: null,
 };
 
+/** 肌群排序的确定性次序（与 7 大肌群筛选条一致），同频次时按此顺序排 */
+const MUSCLE_GROUP_ORDER: readonly string[] = [
+  '胸',
+  '背',
+  '肩',
+  '腿',
+  '手臂',
+  '核心',
+  '全身',
+];
+const MUSCLE_GROUP_ORDER_INDEX = new Map(
+  MUSCLE_GROUP_ORDER.map((group, index) => [group, index])
+);
+
+/** 主要训练部位聚合输入：肌群 + 权重（正式组数 / 出现频次） */
+export interface MuscleGroupFrequency {
+  muscleGroup: string;
+  count: number;
+}
+
+/**
+ * 把肌群频次汇总为主要训练部位列表：
+ * - 同名肌群合并计数，去除空名与零 / 负计数；
+ * - 按计数降序；计数相同时按 7 大肌群固定顺序，未知肌群按名称码点升序，保证确定性；
+ * - 同一肌群只出现一次。
+ */
+export function rankMuscleGroups(
+  frequencies: readonly MuscleGroupFrequency[]
+): string[] {
+  const totals = new Map<string, number>();
+  for (const entry of frequencies) {
+    const name = entry.muscleGroup?.trim();
+    if (!name || !Number.isFinite(entry.count) || entry.count <= 0) {
+      continue;
+    }
+    totals.set(name, (totals.get(name) ?? 0) + entry.count);
+  }
+  return Array.from(totals.entries())
+    .sort(([leftGroup, leftCount], [rightGroup, rightCount]) => {
+      if (rightCount !== leftCount) {
+        return rightCount - leftCount;
+      }
+      const leftOrder = MUSCLE_GROUP_ORDER_INDEX.get(leftGroup);
+      const rightOrder = MUSCLE_GROUP_ORDER_INDEX.get(rightGroup);
+      if (leftOrder != null && rightOrder != null && leftOrder !== rightOrder) {
+        return leftOrder - rightOrder;
+      }
+      if (leftOrder != null && rightOrder == null) {
+        return -1;
+      }
+      if (leftOrder == null && rightOrder != null) {
+        return 1;
+      }
+      return leftGroup < rightGroup ? -1 : leftGroup > rightGroup ? 1 : 0;
+    })
+    .map(([group]) => group);
+}
+
+/** 训练日历格子里最多完整展示的主要训练部位数量，超出时用「+」收束 */
+export const CALENDAR_MUSCLE_GROUP_PREVIEW_LIMIT = 2;
+
+/** 7 大肌群的单字简称映射：日历格子里用单字紧凑展示 */
+export const MUSCLE_GROUP_SHORT_LABELS: Readonly<Record<string, string>> = {
+  胸: '胸',
+  背: '背',
+  肩: '肩',
+  腿: '腿',
+  手臂: '臂',
+  核心: '核',
+  全身: '全',
+};
+
+/** 单个肌群名称转单字简称；未知肌群回落到首个字符，空名返回空串 */
+export function formatMuscleGroupShortLabel(muscleGroup: string): string {
+  const name = muscleGroup?.trim() ?? '';
+  if (!name) {
+    return '';
+  }
+  return MUSCLE_GROUP_SHORT_LABELS[name] ?? Array.from(name)[0] ?? '';
+}
+
+/**
+ * 训练日历格子的紧凑主要训练部位文案：
+ * - 无部位为空串；
+ * - 肌群先转单字简称：胸 / 背 / 肩 / 腿 / 臂 / 核 / 全；
+ * - 1 个显示「胸」（或「臂」「核」「全」），2 个显示「胸背」（不加中间点）；
+ * - 超过 2 个只取前 2 个并追加「+」，如「胸背+」；
+ * 输入先去重（保留首次出现顺序），避免重复撑宽 7 列格子。
+ */
+export function formatMuscleGroupsCompact(
+  muscleGroups: readonly string[]
+): string {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of muscleGroups) {
+    const name = raw?.trim();
+    if (!name || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    unique.push(name);
+  }
+  if (unique.length === 0) {
+    return '';
+  }
+  const shortLabels = unique
+    .map((group) => formatMuscleGroupShortLabel(group))
+    .filter((label) => label.length > 0);
+  if (shortLabels.length === 0) {
+    return '';
+  }
+  if (shortLabels.length === 1) {
+    return shortLabels[0];
+  }
+  if (shortLabels.length <= CALENDAR_MUSCLE_GROUP_PREVIEW_LIMIT) {
+    return shortLabels.join('');
+  }
+  return `${shortLabels.slice(0, CALENDAR_MUSCLE_GROUP_PREVIEW_LIMIT).join('')}+`;
+}
+
 /**
  * 单动作历史行：训练组字段 + 所属训练日志的日期 / 训练周类型 / 标题。
  * 仓库层 `getExerciseHistoryRows` 与 `listExercisesWithPRSummary` 返回该形状；

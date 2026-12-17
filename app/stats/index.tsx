@@ -12,23 +12,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDatabase } from '../../src/db/database';
 import {
-  getDaySessionSummaries,
   getMonthlyCalendar,
   listExercisesWithPRSummary,
-  type DaySessionSummary,
   type ExerciseWithPRSummary,
   type MonthlyCalendarDay,
 } from '../../src/db/repositories/statsRepo';
-import type { ExercisePRs } from '../../src/domain/stats';
-import type { TrackingType } from '../../src/types/domain';
+import {
+  formatMuscleGroupsCompact,
+  type ExercisePRs,
+} from '../../src/domain/stats';
+import type { MuscleGroup, TrackingType } from '../../src/types/domain';
+import { BodyMuscleMap } from '../../src/ui/BodyMuscleMap';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
 import {
   EmptyState,
   Screen,
   SecondaryButton,
-  SectionTitle,
-  StatBlock,
-  Tag,
   TopBar,
 } from '../../src/ui/components';
 import {
@@ -38,7 +37,12 @@ import {
   trackingTypeLabel,
   type MuscleFilter,
 } from '../../src/ui/format';
-import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
+import {
+  getMuscleColor,
+  isMuscleGroup,
+  MUSCLE_COLOR_GROUPS,
+} from '../../src/ui/muscleColors';
+import { colors, radius, spacing } from '../../src/ui/theme';
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const;
 
@@ -128,6 +132,26 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
   );
 }
 
+function SummaryStat({
+  label,
+  value,
+  unit,
+}: {
+  label: string;
+  value: string;
+  unit: string;
+}) {
+  return (
+    <View style={styles.summaryStat}>
+      <Text style={styles.summaryLabel}>{label}</Text>
+      <Text style={styles.summaryValue} numberOfLines={1}>
+        {value}
+        <Text style={styles.summaryUnit}> {unit}</Text>
+      </Text>
+    </View>
+  );
+}
+
 /**
  * 统计页：训练日历（按月聚合 + 选中日期训练日志卡片）与动作曲线列表。
  * 页面只读本地 SQLite；断网、未登录、服务端停机时仍可完整使用。
@@ -139,17 +163,12 @@ export default function StatsScreen() {
   const [activeTab, setActiveTab] = useState<StatsTab>('calendar');
   const todayDate = useMemo(() => toLocalDateString(new Date()), []);
   const [visibleMonth, setVisibleMonth] = useState(() => todayDate.slice(0, 7));
-  const [selectedDate, setSelectedDate] = useState(todayDate);
   const [refreshTick, setRefreshTick] = useState(0);
   const mountedRef = useRef(false);
 
   const [monthDays, setMonthDays] = useState<MonthlyCalendarDay[]>([]);
   const [monthLoading, setMonthLoading] = useState(true);
   const [monthError, setMonthError] = useState<string | null>(null);
-
-  const [daySessions, setDaySessions] = useState<DaySessionSummary[]>([]);
-  const [dayLoading, setDayLoading] = useState(true);
-  const [dayError, setDayError] = useState<string | null>(null);
 
   const [summaries, setSummaries] = useState<ExerciseWithPRSummary[]>([]);
   const [exercisesLoading, setExercisesLoading] = useState(true);
@@ -198,33 +217,6 @@ export default function StatsScreen() {
       cancelled = true;
     };
   }, [visibleMonth, refreshTick]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setDaySessions([]);
-    setDayLoading(true);
-    setDayError(null);
-    void (async () => {
-      try {
-        const db = await getDatabase();
-        const sessions = await getDaySessionSummaries(db, selectedDate);
-        if (!cancelled) {
-          setDaySessions(sessions);
-        }
-      } catch {
-        if (!cancelled) {
-          setDayError('读取当日训练日志失败，请稍后重试。');
-        }
-      } finally {
-        if (!cancelled) {
-          setDayLoading(false);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedDate, refreshTick]);
 
   useEffect(() => {
     if (activeTab !== 'exercises') {
@@ -295,6 +287,31 @@ export default function StatsScreen() {
     return { trainingDays, workingSets, volume };
   }, [monthDays]);
 
+  const monthMuscleStats = useMemo(() => {
+    const counts: Partial<Record<MuscleGroup, number>> = {};
+    const active = new Set<MuscleGroup>();
+    for (const day of monthDays) {
+      if (day.sessionCount <= 0) {
+        continue;
+      }
+      const seenInDay = new Set<MuscleGroup>();
+      for (const raw of day.mainMuscleGroups) {
+        if (!isMuscleGroup(raw)) {
+          continue;
+        }
+        active.add(raw);
+        if (!seenInDay.has(raw)) {
+          seenInDay.add(raw);
+          counts[raw] = (counts[raw] ?? 0) + 1;
+        }
+      }
+    }
+    return {
+      activeGroups: MUSCLE_COLOR_GROUPS.filter((group) => active.has(group)),
+      groupDayCounts: counts,
+    };
+  }, [monthDays]);
+
   const filteredSummaries = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return summaries.filter(({ exercise }) => {
@@ -311,18 +328,11 @@ export default function StatsScreen() {
   const changeMonth = (deltaMonths: number) => {
     const nextMonth = shiftYearMonth(visibleMonth, deltaMonths);
     setVisibleMonth(nextMonth);
-    const today = toLocalDateString(new Date());
-    if (today.startsWith(nextMonth)) {
-      setSelectedDate(today);
-    } else {
-      setSelectedDate(`${nextMonth}-01`);
-    }
   };
 
   const goToday = () => {
     const today = toLocalDateString(new Date());
     setVisibleMonth(today.slice(0, 7));
-    setSelectedDate(today);
   };
 
   const monthTitle = `${monthGrid.year}年${String(monthGrid.month).padStart(2, '0')}月`;
@@ -400,17 +410,17 @@ export default function StatsScreen() {
           </View>
 
           <View style={styles.summaryCard}>
-            <StatBlock
+            <SummaryStat
               label="训练天数"
               value={String(monthSummary.trainingDays)}
               unit="天"
             />
-            <StatBlock
+            <SummaryStat
               label="正式组数"
               value={String(monthSummary.workingSets)}
               unit="组"
             />
-            <StatBlock
+            <SummaryStat
               label="总容量"
               value={formatKg(monthSummary.volume)}
               unit="kg"
@@ -444,46 +454,100 @@ export default function StatsScreen() {
                     );
                   }
                   const dayNumber = Number(dateKey.slice(8, 10));
-                  const hasTraining =
-                    (monthDayByDate.get(dateKey)?.sessionCount ?? 0) > 0;
+                  const daySummary = monthDayByDate.get(dateKey);
+                  const hasTraining = (daySummary?.sessionCount ?? 0) > 0;
+                  const dayGroups = hasTraining
+                    ? Array.from(
+                        new Set(
+                          (daySummary?.mainMuscleGroups ?? []).filter(
+                            isMuscleGroup
+                          )
+                        )
+                      )
+                    : [];
+                  const hasMoreGroups = dayGroups.length > 4;
+                  const visibleGroups = hasMoreGroups
+                    ? dayGroups.slice(0, 3)
+                    : dayGroups;
+                  const muscleSummary = formatMuscleGroupsCompact(dayGroups);
                   const isToday = dateKey === todayDate;
-                  const isSelected = dateKey === selectedDate;
                   return (
                     <View key={dateKey} style={styles.dayCellSlot}>
                       <Pressable
-                        onPress={() => setSelectedDate(dateKey)}
+                        onPress={() => {
+                          if (hasTraining) {
+                            router.push(`/stats/day/${dateKey}`);
+                          }
+                        }}
                         accessibilityRole="button"
-                        accessibilityState={{ selected: isSelected }}
                         accessibilityLabel={`${monthGrid.year}年${monthGrid.month}月${dayNumber}日${
                           hasTraining ? '，有训练' : ''
-                        }${isToday ? '，今天' : ''}${isSelected ? '，已选中' : ''}`}
+                        }${
+                          muscleSummary ? `，主要训练部位：${muscleSummary}` : ''
+                        }${isToday ? '，今天' : ''}`}
+                        accessibilityHint={
+                          hasTraining ? '点击查看当日训练复盘' : undefined
+                        }
                         style={({ pressed }) => [
                           styles.dayCell,
                           hasTraining && styles.dayCellTraining,
                           isToday && styles.dayCellToday,
-                          isSelected && styles.dayCellSelected,
-                          pressed && styles.pressed,
+                          pressed && hasTraining && styles.pressed,
                         ]}
                       >
                         <Text
                           style={[
                             styles.dayLabel,
                             hasTraining && styles.dayLabelTraining,
-                            isSelected && styles.dayLabelSelected,
                           ]}
                         >
                           {dayNumber}
                         </Text>
-                        {hasTraining ? (
-                          <View
-                            style={[
-                              styles.dayDot,
-                              isSelected && styles.dayDotSelected,
-                            ]}
-                          />
-                        ) : (
-                          <View style={styles.dayDotPlaceholder} />
-                        )}
+                        {hasTraining && dayGroups.length > 0 ? (
+                          <View style={styles.daySwatches}>
+                            {visibleGroups.map((group) => {
+                              const token = getMuscleColor(group);
+                              return (
+                                <View
+                                  key={group}
+                                  style={[
+                                    styles.daySwatch,
+                                    {
+                                      backgroundColor: token.bg,
+                                      borderColor: token.border,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.daySwatchLabel,
+                                      { color: token.text },
+                                    ]}
+                                  >
+                                    {token.shortLabel}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                            {hasMoreGroups ? (
+                              <View
+                                style={[
+                                  styles.daySwatch,
+                                  styles.daySwatchMore,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.daySwatchLabel,
+                                    styles.daySwatchMoreLabel,
+                                  ]}
+                                >
+                                  +
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : null}
                       </Pressable>
                     </View>
                   );
@@ -492,82 +556,12 @@ export default function StatsScreen() {
             )}
           </View>
 
-          <View style={styles.daySection}>
-            <SectionTitle
-              right={
-                <Text style={styles.dayCountLabel}>
-                  {dayLoading ? '…' : `${daySessions.length} 场`}
-                </Text>
-              }
-            >
-              {formatSessionDate(selectedDate)}
-            </SectionTitle>
-
-            {dayError ? (
-              <ErrorCard message={dayError} onRetry={retry} />
-            ) : dayLoading ? (
-              <View style={styles.inlineLoading}>
-                <ActivityIndicator color={colors.accent} />
-                <Text style={styles.loadingLabel}>正在读取训练日志…</Text>
-              </View>
-            ) : daySessions.length === 0 ? (
-              <EmptyState
-                title="这一天没有训练日志"
-                body="点日历上的绿点日期，或切换月份查看其他训练。"
-              />
-            ) : (
-              <View style={styles.sessionList}>
-                {daySessions.map((session) => (
-                  <Pressable
-                    key={session.sessionId}
-                    onPress={() => router.push(`/workout/${session.sessionId}`)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`复盘训练日志：${session.title}`}
-                    style={({ pressed }) => [
-                      styles.sessionCard,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <View style={styles.sessionCardHeader}>
-                      <Text style={styles.sessionTitle} numberOfLines={1}>
-                        {session.title}
-                      </Text>
-                      <View style={styles.sessionTags}>
-                        {session.status === 'active' ? (
-                          <Tag label="进行中" tone="warmup" />
-                        ) : null}
-                        <Tag label={session.weekTypeName} tone="accent" />
-                      </View>
-                    </View>
-                    <View style={styles.sessionMetaRow}>
-                      <Text style={styles.sessionMeta}>
-                        正式组 {session.workingSetCount} 组
-                      </Text>
-                      <Text style={styles.sessionMeta}>
-                        总容量 {formatKg(session.totalVolumeKg)} kg
-                      </Text>
-                    </View>
-                    {session.totalDurationSeconds > 0 ? (
-                      <Text style={styles.sessionDuration}>
-                        总时长 {formatClock(session.totalDurationSeconds)}
-                      </Text>
-                    ) : null}
-                    {session.exerciseNames.length > 0 ? (
-                      <View style={styles.exerciseTags}>
-                        {session.exerciseNames.map((name, index) => (
-                          <Tag
-                            key={`${session.sessionId}-${name}-${index}`}
-                            label={name}
-                          />
-                        ))}
-                      </View>
-                    ) : null}
-                    <Text style={styles.reviewHint}>点击卡片复盘 →</Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
-          </View>
+          <BodyMuscleMap
+            activeGroups={monthMuscleStats.activeGroups}
+            groupDayCounts={monthMuscleStats.groupDayCounts}
+            title="本月训练肌群"
+            subtitle="点击有记录的日期查看详情复盘"
+          />
         </ScrollView>
       ) : (
         <View style={styles.exercisesRoot}>
@@ -644,7 +638,9 @@ export default function StatsScreen() {
                     </View>
                     <View style={styles.exerciseRight}>
                       {item.exercise.isUnilateral ? (
-                        <Tag label="单侧动作" tone="accent" />
+                        <View style={styles.unilateralPill}>
+                          <Text style={styles.unilateralPillLabel}>单侧动作</Text>
+                        </View>
                       ) : null}
                       <Text style={styles.chevron}>›</Text>
                     </View>
@@ -655,6 +651,7 @@ export default function StatsScreen() {
           )}
         </View>
       )}
+
     </Screen>
   );
 }
@@ -663,7 +660,7 @@ const styles = StyleSheet.create({
   tabsWrapper: {
     flexDirection: 'row',
     gap: spacing.xs,
-    marginHorizontal: spacing.lg,
+    marginHorizontal: spacing.md,
     marginBottom: spacing.sm,
     padding: 4,
     borderRadius: radius.pill,
@@ -673,7 +670,7 @@ const styles = StyleSheet.create({
   },
   tabButton: {
     flex: 1,
-    minHeight: MIN_TOUCH_SIZE,
+    minHeight: 48,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -682,9 +679,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   tabLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.textMuted,
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
   },
   tabLabelSelected: {
     color: colors.surface,
@@ -693,7 +690,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.sm,
     paddingTop: spacing.sm,
     gap: spacing.lg,
   },
@@ -703,59 +700,83 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   monthNavButton: {
-    width: MIN_TOUCH_SIZE,
-    height: MIN_TOUCH_SIZE,
+    width: 48,
+    height: 48,
     borderRadius: radius.pill,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   monthNavGlyph: {
-    fontSize: 24,
-    lineHeight: 28,
-    fontWeight: '600',
+    fontSize: 28,
+    lineHeight: 32,
+    fontWeight: '800',
     color: colors.text,
   },
   monthTitle: {
     flex: 1,
-    fontSize: 18,
+    fontSize: 22,
+    lineHeight: 28,
     fontWeight: '800',
     color: colors.text,
     textAlign: 'center',
     fontVariant: ['tabular-nums'],
   },
   todayButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 56,
-    paddingHorizontal: spacing.md,
+    minHeight: 48,
+    minWidth: 64,
+    paddingHorizontal: spacing.sm,
     borderRadius: radius.pill,
     backgroundColor: colors.accentSoft,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
   todayLabel: {
-    fontSize: 13,
+    fontSize: 15,
     fontWeight: '800',
     color: colors.accent,
   },
   summaryCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: spacing.sm,
     paddingVertical: spacing.md,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.sm,
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
   },
+  summaryStat: {
+    flex: 1,
+  },
+  summaryLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  summaryValue: {
+    marginTop: 2,
+    fontSize: 24,
+    lineHeight: 30,
+    fontWeight: '800',
+    color: colors.text,
+    fontVariant: ['tabular-nums'],
+  },
+  summaryUnit: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
   calendarCard: {
-    padding: spacing.md,
-    borderRadius: radius.xl,
+    paddingHorizontal: 4,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.lg,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
@@ -768,8 +789,8 @@ const styles = StyleSheet.create({
   weekdayLabel: {
     width: '14.2857%',
     textAlign: 'center',
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '800',
     color: colors.textMuted,
   },
   calendarGrid: {
@@ -781,11 +802,14 @@ const styles = StyleSheet.create({
     padding: 2,
   },
   dayCell: {
-    minHeight: 46,
+    minHeight: 74,
     borderRadius: radius.md,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 3,
+    justifyContent: 'flex-start',
+    paddingTop: 5,
+    paddingHorizontal: 3,
+    paddingBottom: 4,
+    gap: 4,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.surface,
@@ -797,35 +821,43 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: colors.accent,
   },
-  dayCellSelected: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-  },
   dayLabel: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 16,
+    lineHeight: 19,
+    fontWeight: '800',
     color: colors.text,
     fontVariant: ['tabular-nums'],
   },
   dayLabelTraining: {
-    fontWeight: '800',
     color: colors.accent,
   },
-  dayLabelSelected: {
-    color: colors.surface,
+  daySwatches: {
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 2,
   },
-  dayDot: {
-    width: 5,
-    height: 5,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accent,
+  daySwatch: {
+    minWidth: 17,
+    height: 17,
+    paddingHorizontal: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  dayDotSelected: {
-    backgroundColor: colors.surface,
+  daySwatchLabel: {
+    fontSize: 11,
+    lineHeight: 13,
+    fontWeight: '800',
   },
-  dayDotPlaceholder: {
-    width: 5,
-    height: 5,
+  daySwatchMore: {
+    backgroundColor: colors.surfaceMuted,
+    borderColor: colors.borderStrong,
+  },
+  daySwatchMoreLabel: {
+    color: colors.textMuted,
   },
   inlineLoading: {
     alignItems: 'center',
@@ -834,7 +866,8 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xxl,
   },
   loadingLabel: {
-    fontSize: 14,
+    fontSize: 16,
+    fontWeight: '600',
     color: colors.textMuted,
   },
   center: {
@@ -844,24 +877,38 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   daySection: {
-    gap: spacing.xs,
+    gap: spacing.sm,
+  },
+  dayHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  dayDateTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 20,
+    lineHeight: 26,
+    fontWeight: '800',
+    color: colors.text,
   },
   dayCountLabel: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '800',
     color: colors.textMuted,
     fontVariant: ['tabular-nums'],
   },
   sessionList: {
-    gap: spacing.sm,
+    gap: spacing.md,
   },
   sessionCard: {
-    padding: spacing.md,
+    padding: spacing.lg,
     borderRadius: radius.xl,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
-    gap: spacing.sm,
+    borderColor: colors.borderStrong,
+    gap: spacing.md,
   },
   sessionCardHeader: {
     flexDirection: 'row',
@@ -871,44 +918,103 @@ const styles = StyleSheet.create({
   sessionTitle: {
     flex: 1,
     minWidth: 0,
-    fontSize: 17,
+    fontSize: 19,
+    lineHeight: 26,
     fontWeight: '800',
     color: colors.text,
   },
   sessionTags: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: spacing.xs,
+  },
+  sessionPill: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+  },
+  sessionPillActive: {
+    backgroundColor: colors.warmupSoft,
+  },
+  sessionPillAccent: {
+    backgroundColor: colors.accentSoft,
+  },
+  sessionPillLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.textMuted,
+  },
+  sessionPillLabelActive: {
+    color: colors.warmup,
+  },
+  sessionPillLabelAccent: {
+    color: colors.accent,
   },
   sessionMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: spacing.md,
+    gap: spacing.lg,
   },
   sessionMeta: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textMuted,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '700',
+    color: colors.text,
     fontVariant: ['tabular-nums'],
   },
   sessionDuration: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textMuted,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '700',
+    color: colors.text,
     fontVariant: ['tabular-nums'],
   },
-  exerciseTags: {
+  muscleTagsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  muscleTagsLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.textMuted,
+  },
+  muscleTags: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: spacing.xs,
   },
-  reviewHint: {
-    fontSize: 12,
-    fontWeight: '700',
+  musclePill: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  musclePillLabel: {
+    fontSize: 15,
+    fontWeight: '800',
     color: colors.accent,
-    textAlign: 'right',
+  },
+  reviewBar: {
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reviewHint: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.surface,
+    textAlign: 'center',
   },
   exercisesRoot: {
     flex: 1,
@@ -922,13 +1028,14 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xs,
   },
   countLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.textMuted,
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
   },
   countHint: {
-    fontSize: 12,
-    color: colors.textFaint,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textMuted,
   },
   exerciseListContent: {
     paddingHorizontal: spacing.lg,
@@ -939,31 +1046,35 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    minHeight: 68,
+    minHeight: 80,
     paddingVertical: spacing.md,
     paddingHorizontal: spacing.md,
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
   },
   exerciseText: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 4,
   },
   exerciseName: {
-    fontSize: 17,
-    fontWeight: '700',
+    fontSize: 18,
+    lineHeight: 26,
+    fontWeight: '800',
     color: colors.text,
   },
   exerciseMeta: {
-    fontSize: 13,
+    fontSize: 15,
+    lineHeight: 22,
+    fontWeight: '600',
     color: colors.textMuted,
   },
   exercisePr: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 15,
+    lineHeight: 22,
+    fontWeight: '800',
     color: colors.accent,
     fontVariant: ['tabular-nums'],
   },
@@ -976,10 +1087,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,
   },
+  unilateralPill: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft,
+  },
+  unilateralPillLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.accent,
+  },
   chevron: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: colors.textFaint,
+    fontSize: 26,
+    fontWeight: '800',
+    color: colors.textMuted,
   },
   errorCard: {
     gap: spacing.md,
@@ -990,9 +1112,9 @@ const styles = StyleSheet.create({
     borderColor: colors.danger,
   },
   errorText: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '700',
     color: colors.danger,
   },
   pressed: {

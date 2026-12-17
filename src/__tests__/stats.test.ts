@@ -1,6 +1,8 @@
 import {
   buildExerciseChartSeries,
   computeExercisePRs,
+  formatMuscleGroupsCompact,
+  rankMuscleGroups,
   type ExerciseHistoryRow,
 } from '../domain/stats';
 import { calculateSetVolume } from '../domain/workout';
@@ -268,6 +270,42 @@ describe('M3 单动作历史曲线与 PR 计算（DoD #3）', () => {
   });
 });
 
+describe('训练日历主要训练部位聚合与紧凑文案', () => {
+  test('rankMuscleGroups 去重合并计数、按频次降序并保证同频次确定性排序', () => {
+    expect(
+      rankMuscleGroups([
+        { muscleGroup: '背', count: 2 },
+        { muscleGroup: '胸', count: 1 },
+        { muscleGroup: '胸', count: 2 },
+        { muscleGroup: '肩', count: 0 },
+        { muscleGroup: '  ', count: 9 },
+      ])
+    ).toEqual(['胸', '背']);
+
+    // 同频次按 7 大肌群固定顺序（胸 → 背 → 肩 → 腿 → 手臂 → 核心 → 全身）打破平局
+    expect(
+      rankMuscleGroups([
+        { muscleGroup: '肩', count: 2 },
+        { muscleGroup: '背', count: 1 },
+        { muscleGroup: '胸', count: 1 },
+        { muscleGroup: '肩', count: 1 },
+      ])
+    ).toEqual(['肩', '胸', '背']);
+  });
+
+  test('formatMuscleGroupsCompact：单字简称、2 个「胸背」、超过 2 个「胸背+」并去重', () => {
+    expect(formatMuscleGroupsCompact([])).toBe('');
+    expect(formatMuscleGroupsCompact(['胸'])).toBe('胸');
+    expect(formatMuscleGroupsCompact(['手臂'])).toBe('臂');
+    expect(formatMuscleGroupsCompact(['核心'])).toBe('核');
+    expect(formatMuscleGroupsCompact(['全身'])).toBe('全');
+    expect(formatMuscleGroupsCompact(['胸', '背'])).toBe('胸背');
+    expect(formatMuscleGroupsCompact(['胸', '背', '肩'])).toBe('胸背+');
+    expect(formatMuscleGroupsCompact(['胸', '胸', '背', '肩'])).toBe('胸背+');
+    expect(formatMuscleGroupsCompact(['手臂', '核心', '全身'])).toBe('臂核+');
+  });
+});
+
 describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', () => {
   let db: SeededTestDb;
 
@@ -328,6 +366,7 @@ describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', ()
       totalVolumeKg: 1040, // 640 + 400
       totalDurationSeconds: 90,
       summaryTitles: ['胸背日'],
+      mainMuscleGroups: ['胸', '背', '核心'],
     });
 
     const dayCards = await getDaySessionSummaries(db, '2026-12-15');
@@ -339,7 +378,92 @@ describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', ()
       totalVolumeKg: 1040,
       totalDurationSeconds: 90,
       exerciseNames: ['杠铃卧推', '单臂哑铃划船', '平板支撑'],
+      mainMuscleGroups: ['胸', '背', '核心'],
     });
+  });
+
+  test('日历主要训练部位：按正式组频次降序、排除软删除，整场仅热身/未完成组时回退涉及动作肌群', async () => {
+    const now = '2026-12-20T10:00:00.000Z';
+    const sessionA = testUuid();
+    const sessionB = testUuid();
+    const sessionC = testUuid(); // 软删除会话
+    const sessionD = testUuid();
+    const deletedExerciseId = testUuid();
+
+    await db.runAsync(
+      `INSERT INTO exercises
+         (id, name, muscle_group, tracking_type, is_unilateral, default_rest_seconds, is_archived, sort_order, created_at, updated_at, deleted_at)
+       VALUES (?, '软删动作', '腿', 'weight_reps', 0, NULL, 0, 999, ?, ?, ?)`,
+      [deletedExerciseId, now, now, now]
+    );
+
+    await db.runAsync(
+      `INSERT INTO workout_sessions (id, title, local_date, started_at, ended_at, status, created_at, updated_at, deleted_at)
+       VALUES
+         (?, '正式组日 A', '2026-12-20', '2026-12-20T09:00:00.000Z', ?, 'done', ?, ?, NULL),
+         (?, '仅热身日 B', '2026-12-20', '2026-12-20T10:00:00.000Z', ?, 'done', ?, ?, NULL),
+         (?, '软删会话 C', '2026-12-20', '2026-12-20T08:00:00.000Z', ?, 'done', ?, ?, ?),
+         (?, '仅热身日 D', '2026-12-21', '2026-12-21T09:00:00.000Z', ?, 'done', ?, ?, NULL)`,
+      [
+        sessionA, now, now, now,
+        sessionB, now, now, now,
+        sessionC, now, now, now, now,
+        sessionD, now, now, now,
+      ]
+    );
+
+    await db.runAsync(
+      `INSERT INTO workout_sets
+         (id, session_id, exercise_id, set_index, set_type, weight_kg, reps, is_completed, created_at, updated_at, deleted_at)
+       VALUES
+         (?, ?, ?, 1, 'normal', 80, 8, 1, ?, ?, NULL),
+         (?, ?, ?, 2, 'normal', 80, 8, 1, ?, ?, NULL),
+         (?, ?, ?, 3, 'normal', 60, 10, 1, ?, ?, NULL),
+         (?, ?, ?, 4, 'warmup', 40, 10, 1, ?, ?, NULL),
+         (?, ?, ?, 5, 'normal', 50, 8, 0, ?, ?, NULL),
+         (?, ?, ?, 6, 'normal', 90, 5, 1, ?, ?, ?),
+         (?, ?, ?, 7, 'normal', 0, 1, 1, ?, ?, NULL),
+         (?, ?, ?, 1, 'warmup', 40, 10, 1, ?, ?, NULL),
+         (?, ?, ?, 2, 'normal', 40, 8, 0, ?, ?, NULL),
+         (?, ?, ?, 3, 'normal', 100, 5, 1, ?, ?, ?),
+         (?, ?, ?, 1, 'normal', 80, 8, 1, ?, ?, NULL),
+         (?, ?, ?, 1, 'warmup', 60, 10, 1, ?, ?, NULL)`,
+      [
+        testUuid(), sessionA, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), sessionA, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), sessionA, SEED_EXERCISE_IDS.barbellRow, now, now,
+        testUuid(), sessionA, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), sessionA, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), sessionA, SEED_EXERCISE_IDS.barbellRow, now, now, now,
+        testUuid(), sessionA, deletedExerciseId, now, now,
+        testUuid(), sessionB, SEED_EXERCISE_IDS.overheadPress, now, now,
+        testUuid(), sessionB, SEED_EXERCISE_IDS.overheadPress, now, now,
+        testUuid(), sessionB, SEED_EXERCISE_IDS.barbellSquat, now, now, now,
+        testUuid(), sessionC, SEED_EXERCISE_IDS.barbellSquat, now, now,
+        testUuid(), sessionD, SEED_EXERCISE_IDS.barbellSquat, now, now,
+      ]
+    );
+
+    const month = await getMonthlyCalendar(db, '2026-12');
+    const day20 = month.find((item) => item.localDate === '2026-12-20');
+    const day21 = month.find((item) => item.localDate === '2026-12-21');
+    expect(day20?.sessionCount).toBe(2);
+    // 胸 2 正式组、背 1 正式组；B 仅有热身/未完成组，回退取「肩」；软删会话 / 组 / 动作均不计
+    expect(day20?.mainMuscleGroups).toEqual(['胸', '肩', '背']);
+    expect(day21?.mainMuscleGroups).toEqual(['腿']);
+
+    const day20Cards = await getDaySessionSummaries(db, '2026-12-20');
+    expect(day20Cards.map((card) => card.sessionId)).toEqual([sessionA, sessionB]);
+    expect(
+      day20Cards.find((card) => card.sessionId === sessionA)?.mainMuscleGroups
+    ).toEqual(['胸', '背']);
+    expect(
+      day20Cards.find((card) => card.sessionId === sessionB)?.mainMuscleGroups
+    ).toEqual(['肩']);
+
+    const day21Cards = await getDaySessionSummaries(db, '2026-12-21');
+    expect(day21Cards).toHaveLength(1);
+    expect(day21Cards[0].mainMuscleGroups).toEqual(['腿']);
   });
 
   test('10,000 组数据集下训练日历切月查询 ≤ 200ms 且 EXPLAIN QUERY PLAN 命中索引', async () => {

@@ -9,11 +9,17 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  useFocusEffect,
+  useLocalSearchParams,
+  usePreventRemove,
+  useRouter,
+} from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   calculateSessionStats,
+  shouldAutoDiscardWorkoutOnBack,
   type SessionStatsItem,
 } from '../../src/domain/workout';
 import {
@@ -180,7 +186,9 @@ export default function WorkoutScreen() {
   const deleteSet = useWorkoutStore((state) => state.deleteSet);
   const completeSet = useWorkoutStore((state) => state.completeSet);
   const finishWorkout = useWorkoutStore((state) => state.finishWorkout);
-  const discardWorkout = useWorkoutStore((state) => state.discardWorkout);
+  const discardActiveWorkout = useWorkoutStore(
+    (state) => state.discardWorkout
+  );
   const extendRest = useWorkoutStore((state) => state.extendRest);
   const adjustRest = useWorkoutStore((state) => state.adjustRest);
   const skipRest = useWorkoutStore((state) => state.skipRest);
@@ -213,6 +221,8 @@ export default function WorkoutScreen() {
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [deletingHistory, setDeletingHistory] = useState(false);
   const createAttemptedRef = useRef(false);
+  const bypassAutoDiscardRef = useRef(false);
+  const autoDiscardingRef = useRef(false);
 
   useEffect(() => {
     void bootstrap();
@@ -222,6 +232,18 @@ export default function WorkoutScreen() {
   // 绝不清空或覆盖 activeSession。
   const historyMode =
     initialized && routeId != null && activeSession?.id !== routeId;
+
+  const activeWorkoutView =
+    initialized && !historyMode && activeSession != null;
+  const activeWorkoutSets = useMemo(
+    () =>
+      activeWorkoutView && activeSession
+        ? Object.values(setsBySessionExercise)
+            .flat()
+            .filter((set) => set.sessionId === activeSession.id)
+        : [],
+    [activeSession, activeWorkoutView, setsBySessionExercise]
+  );
 
   useEffect(() => {
     if (!initialized || !historyMode || !routeId) {
@@ -260,6 +282,63 @@ export default function WorkoutScreen() {
     () => (router.canGoBack() ? router.back() : router.replace('/')),
     [router]
   );
+
+  // 进行中训练态拦截系统物理 / 手势返回：0 组打勾完成时静默放弃再离开。
+  // expo-router 58 已移除 beforeRemove 事件，改用 usePreventRemove 的 repeat 继续原导航动作。
+  const shouldInterceptBack =
+    activeWorkoutView &&
+    !bypassAutoDiscardRef.current &&
+    shouldAutoDiscardWorkoutOnBack(activeWorkoutSets);
+  const disablePreventRemove = usePreventRemove(
+    shouldInterceptBack,
+    ({ repeat }) => {
+      if (autoDiscardingRef.current) {
+        return;
+      }
+      autoDiscardingRef.current = true;
+      void (async () => {
+        try {
+          await discardActiveWorkout();
+        } catch {
+          // 静默放弃失败仍不阻塞返回
+        } finally {
+          autoDiscardingRef.current = false;
+          bypassAutoDiscardRef.current = true;
+          repeat();
+        }
+      })();
+    }
+  );
+
+  const handleActiveBack = useCallback(() => {
+    if (autoDiscardingRef.current) {
+      return;
+    }
+    if (!shouldAutoDiscardWorkoutOnBack(activeWorkoutSets)) {
+      bypassAutoDiscardRef.current = true;
+      disablePreventRemove();
+      goBack();
+      return;
+    }
+    autoDiscardingRef.current = true;
+    void (async () => {
+      try {
+        await discardActiveWorkout();
+      } catch {
+        // 静默放弃失败仍不阻塞返回
+      } finally {
+        autoDiscardingRef.current = false;
+        bypassAutoDiscardRef.current = true;
+        disablePreventRemove();
+        goBack();
+      }
+    })();
+  }, [
+    activeWorkoutSets,
+    disablePreventRemove,
+    discardActiveWorkout,
+    goBack,
+  ]);
 
   // 打开弹层时重置筛选，避免上次的条件残留
   useEffect(() => {
@@ -447,6 +526,8 @@ export default function WorkoutScreen() {
     setFinishing(true);
     try {
       await finishWorkout();
+      bypassAutoDiscardRef.current = true;
+      disablePreventRemove();
       router.replace('/');
     } catch {
       Alert.alert('操作失败', '结束训练失败，请重试。');
@@ -461,7 +542,9 @@ export default function WorkoutScreen() {
     }
     setDiscarding(true);
     try {
-      await discardWorkout();
+      await discardActiveWorkout();
+      bypassAutoDiscardRef.current = true;
+      disablePreventRemove();
       router.replace('/');
     } catch {
       Alert.alert('操作失败', '放弃训练失败，请重试。');
@@ -849,7 +932,7 @@ export default function WorkoutScreen() {
       <TopBar
         title={activeSession.title?.trim() || '训练日志'}
         subtitle={sessionSubtitle}
-        onBack={goBack}
+        onBack={handleActiveBack}
         right={
           <View style={styles.topActions}>
             <Pressable

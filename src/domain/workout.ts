@@ -133,6 +133,16 @@ export function calculateSessionStats(items: readonly SessionStatsItem[]): Sessi
   return stats;
 }
 
+/**
+ * 离开进行中训练页时是否应自动静默放弃：
+ * 仅统计未软删除且已打勾完成的训练组；0 组完成（没有任何打勾的组）返回 true。
+ */
+export function shouldAutoDiscardWorkoutOnBack(
+  sets: readonly Pick<WorkoutSet, 'deletedAt' | 'isCompleted'>[]
+): boolean {
+  return !sets.some((set) => set.deletedAt == null && set.isCompleted);
+}
+
 /** 重量向后跟进判定所需的最小组信息 */
 export interface WeightFollowForwardSet {
   id: string;

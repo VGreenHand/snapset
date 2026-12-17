@@ -30,7 +30,6 @@ import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
 import {
   ChipRow,
   EmptyState,
-  NumberField,
   PrimaryButton,
   Screen,
   SecondaryButton,
@@ -61,6 +60,89 @@ const TRACKING_OPTIONS: readonly TrackingType[] = [
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 目标组数 / 目标次数(秒数) / 休息秒数的合并快照 */
+interface TargetValues {
+  targetSets: number | null;
+  targetReps: number | null;
+  restSeconds: number | null;
+}
+
+function targetValuesFromItem(item: PlanExerciseItem, weekTypeId: string): TargetValues {
+  const target = item.targetsByWeekType[weekTypeId];
+  return {
+    targetSets: target?.targetSets ?? null,
+    targetReps: target?.targetReps ?? null,
+    restSeconds: target?.restSeconds ?? null,
+  };
+}
+
+/** 动作卡标签：肌群 / 记录方式 / 单侧，大字高对比 */
+function ItemTag({ label, accent = false }: { label: string; accent?: boolean }) {
+  return (
+    <View style={[styles.itemTagBadge, accent && styles.itemTagBadgeAccent]}>
+      <Text style={[styles.itemTagText, accent && styles.itemTagTextAccent]}>{label}</Text>
+    </View>
+  );
+}
+
+/** 适老化大号数字输入：保留输入草稿，失焦后对齐最新外部值 */
+function PlanTargetField({
+  value,
+  onValueChange,
+  accessibilityLabel,
+}: {
+  value: number | null;
+  onValueChange: (value: number | null) => void;
+  accessibilityLabel: string;
+}) {
+  const [focused, setFocused] = useState(false);
+  const focusedRef = useRef(false);
+  const [draft, setDraft] = useState(value == null ? '' : String(value));
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(value == null ? '' : String(value));
+    }
+  }, [value]);
+
+  return (
+    <View style={[styles.targetFieldBox, focused && styles.targetFieldFocused]}>
+      <TextInput
+        value={draft}
+        onChangeText={(text) => {
+          const cleaned = text.replace(/[^\d]/g, '');
+          setDraft(cleaned);
+          if (cleaned.trim() === '') {
+            onValueChange(null);
+            return;
+          }
+          const parsed = Number(cleaned);
+          onValueChange(Number.isFinite(parsed) ? Math.round(parsed) : null);
+        }}
+        onFocus={() => {
+          focusedRef.current = true;
+          setFocused(true);
+        }}
+        onBlur={() => {
+          focusedRef.current = false;
+          setFocused(false);
+          const latest = valueRef.current;
+          setDraft(latest == null ? '' : String(latest));
+        }}
+        keyboardType="number-pad"
+        inputMode="numeric"
+        selectTextOnFocus
+        placeholder="—"
+        placeholderTextColor={colors.textFaint}
+        accessibilityLabel={accessibilityLabel}
+        style={styles.targetFieldInput}
+      />
+    </View>
+  );
 }
 
 function buildTemplateFileName(planId: string): string {
@@ -102,6 +184,11 @@ export default function PlanDetailScreen() {
   const [detail, setDetail] = useState<PlanDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const detailRef = useRef<PlanDetail | null>(null);
+  detailRef.current = detail;
+  const [pendingTargets, setPendingTargets] = useState<Record<string, TargetValues>>({});
+  const pendingTargetsRef = useRef<Record<string, TargetValues>>({});
+  const targetSaveChainsRef = useRef<Record<string, Promise<void>>>({});
 
   const [selectedWeekTypeId, setSelectedWeekTypeId] = useState<string>(WEEK_TYPE_IDS.plain);
 
@@ -197,8 +284,8 @@ export default function PlanDetailScreen() {
       null
     : null;
   const startButtonLabel = selectedWeekTypeLabel
-    ? `按${selectedWeekTypeLabel}开练`
-    : '按此计划开练';
+    ? `开始训练（${selectedWeekTypeLabel}）`
+    : '开始训练';
 
   useEffect(() => {
     if (pickerVisible) {
@@ -256,18 +343,28 @@ export default function PlanDetailScreen() {
     if (!planId) {
       return;
     }
-    const target = item.targetsByWeekType[activeWeekTypeId];
-    const next = {
-      targetSets: patch.targetSets !== undefined ? patch.targetSets : target?.targetSets ?? null,
-      targetReps: patch.targetReps !== undefined ? patch.targetReps : target?.targetReps ?? null,
-      restSeconds:
-        patch.restSeconds !== undefined ? patch.restSeconds : target?.restSeconds ?? null,
+    const weekTypeId = activeWeekTypeId;
+    const planExerciseId = item.planExercise.id;
+    const key = `${planExerciseId}:${weekTypeId}`;
+    const latestItem = detailRef.current?.items.find(
+      (candidate) => candidate.planExercise.id === planExerciseId
+    );
+    const base =
+      pendingTargetsRef.current[key] ??
+      targetValuesFromItem(latestItem ?? item, weekTypeId);
+    const next: TargetValues = {
+      targetSets: patch.targetSets !== undefined ? patch.targetSets : base.targetSets,
+      targetReps: patch.targetReps !== undefined ? patch.targetReps : base.targetReps,
+      restSeconds: patch.restSeconds !== undefined ? patch.restSeconds : base.restSeconds,
     };
-    void (async () => {
+    pendingTargetsRef.current = { ...pendingTargetsRef.current, [key]: next };
+    setPendingTargets(pendingTargetsRef.current);
+
+    const runSave = async () => {
       try {
         await savePlanTarget({
-          planExerciseId: item.planExercise.id,
-          weekTypeId: activeWeekTypeId,
+          planExerciseId,
+          weekTypeId,
           targetSets: next.targetSets,
           targetReps: next.targetReps,
           restSeconds: next.restSeconds,
@@ -276,7 +373,21 @@ export default function PlanDetailScreen() {
         showFailure('保存目标失败，请重试。');
       }
       await refresh(planId);
-    })();
+      const latest = pendingTargetsRef.current[key];
+      if (
+        latest &&
+        latest.targetSets === next.targetSets &&
+        latest.targetReps === next.targetReps &&
+        latest.restSeconds === next.restSeconds
+      ) {
+        const copy = { ...pendingTargetsRef.current };
+        delete copy[key];
+        pendingTargetsRef.current = copy;
+        setPendingTargets(copy);
+      }
+    };
+    const previous = targetSaveChainsRef.current[key] ?? Promise.resolve();
+    targetSaveChainsRef.current[key] = previous.then(runSave, runSave);
   };
 
   const handleRemove = (item: PlanExerciseItem) => {
@@ -426,18 +537,51 @@ export default function PlanDetailScreen() {
     }
   };
 
-  const handleArchiveToggle = async () => {
+  const performArchiveToggle = async (nextArchived: boolean) => {
     if (!planId || !detail || archiving) {
       return;
     }
     setArchiving(true);
     try {
-      await archivePlan(planId, !detail.plan.isArchived);
+      await archivePlan(planId, nextArchived);
       await refresh(planId);
     } catch {
       showFailure('归档 / 恢复失败，请重试。');
     } finally {
       setArchiving(false);
+    }
+  };
+
+  const handleArchiveToggle = () => {
+    if (!planId || !detail || archiving) {
+      return;
+    }
+    if (detail.plan.isArchived) {
+      // 取消归档可直接执行
+      void performArchiveToggle(false);
+      return;
+    }
+    Alert.alert(
+      '归档训练计划',
+      `确定归档「${detail.plan.name}」吗？归档后仍可在「已归档」中恢复。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '归档',
+          style: 'destructive',
+          onPress: () => void performArchiveToggle(true),
+        },
+      ]
+    );
+  };
+
+  const handleBack = () => {
+    // 先收起键盘，让数字输入失焦并按最新目标值对齐显示
+    Keyboard.dismiss();
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/plans');
     }
   };
 
@@ -585,7 +729,7 @@ export default function PlanDetailScreen() {
       <Screen>
         <TopBar
           title="训练计划"
-          onBack={() => (router.canGoBack() ? router.back() : router.replace('/plans'))}
+          onBack={handleBack}
         />
         <EmptyState
           title="找不到这个训练计划"
@@ -610,10 +754,21 @@ export default function PlanDetailScreen() {
       <TopBar
         title={plan.name}
         subtitle={plan.isArchived ? '已归档' : plan.note?.trim() || '模板不存重量'}
-        onBack={() => (router.canGoBack() ? router.back() : router.replace('/plans'))}
+        onBack={handleBack}
       />
 
       <View style={styles.actionBar}>
+        <View style={styles.actionBarHeader}>
+          <Text style={styles.autoSaveHint}>修改自动保存</Text>
+          <Pressable
+            onPress={handleSave}
+            accessibilityRole="button"
+            accessibilityLabel="完成并返回训练计划列表"
+            style={({ pressed }) => [styles.saveButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.saveButtonLabel}>完成</Text>
+          </Pressable>
+        </View>
         <View style={styles.actionBarChips}>
           <Pressable
             onPress={handleOpenRename}
@@ -624,7 +779,7 @@ export default function PlanDetailScreen() {
             <Text style={styles.topBarChipLabel}>改名</Text>
           </Pressable>
           <Pressable
-            onPress={() => void handleArchiveToggle()}
+            onPress={handleArchiveToggle}
             disabled={archiving || deleting}
             accessibilityRole="button"
             accessibilityLabel={plan.isArchived ? '恢复训练计划' : '归档训练计划'}
@@ -663,14 +818,6 @@ export default function PlanDetailScreen() {
             </Text>
           </Pressable>
         </View>
-        <Pressable
-          onPress={handleSave}
-          accessibilityRole="button"
-          accessibilityLabel="保存训练计划"
-          style={({ pressed }) => [styles.saveButton, pressed && styles.pressed]}
-        >
-          <Text style={styles.saveButtonLabel}>保存</Text>
-        </Pressable>
       </View>
 
       <ScrollView
@@ -731,9 +878,11 @@ export default function PlanDetailScreen() {
               </Text>
             </>
           ) : (
-            <Text style={styles.weekTypeHint}>
-              当前未开启周期模式，编辑通用目标组次；重量开练时按同次数历史自动带出
-            </Text>
+            <View style={styles.plainModeBanner}>
+              <Text style={styles.plainModeBannerText}>
+                常规模式（不分周）· 以下为默认目标组次
+              </Text>
+            </View>
           )}
         </View>
 
@@ -745,126 +894,112 @@ export default function PlanDetailScreen() {
         ) : (
           <View style={styles.itemList}>
             {items.map((item, index) => {
-              const target = item.targetsByWeekType[activeWeekTypeId];
+              const targetKey = `${item.planExercise.id}:${activeWeekTypeId}`;
+              const target =
+                pendingTargets[targetKey] ??
+                targetValuesFromItem(item, activeWeekTypeId);
               const isDuration = item.exercise.trackingType === 'duration';
               const busy =
                 itemBusyKey === item.planExercise.id || itemBusyKey === 'reorder';
-              const moveBusy = itemBusyKey === 'reorder';
               return (
                 <View key={item.planExercise.id} style={styles.itemCard}>
-                  <View style={styles.itemHeader}>
-                    <View style={styles.itemTitleBlock}>
-                      <Text style={styles.itemName} numberOfLines={2}>
-                        {item.exercise.name}
+                  <View style={styles.itemTitleBlock}>
+                    <Text style={styles.itemName} numberOfLines={2}>
+                      {item.exercise.name}
+                    </Text>
+                    <View style={styles.itemTags}>
+                      <ItemTag label={item.exercise.muscleGroup} />
+                      <ItemTag label={trackingTypeLabel(item.exercise.trackingType)} />
+                      {item.exercise.isUnilateral ? <ItemTag label="单侧" accent /> : null}
+                    </View>
+                  </View>
+
+                  <View style={styles.itemActions}>
+                    <Pressable
+                      onPress={() => handleMove(index, -1)}
+                      disabled={busy || index === 0}
+                      accessibilityRole="button"
+                      accessibilityLabel={`上移${item.exercise.name}`}
+                      accessibilityState={{ disabled: busy || index === 0 }}
+                      style={({ pressed }) => [
+                        styles.actionButton,
+                        (busy || index === 0) && styles.disabled,
+                        pressed && !busy && index !== 0 && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.actionButtonLabel}>↑ 上移</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleMove(index, 1)}
+                      disabled={busy || index === items.length - 1}
+                      accessibilityRole="button"
+                      accessibilityLabel={`下移${item.exercise.name}`}
+                      accessibilityState={{
+                        disabled: busy || index === items.length - 1,
+                      }}
+                      style={({ pressed }) => [
+                        styles.actionButton,
+                        (busy || index === items.length - 1) && styles.disabled,
+                        pressed &&
+                          !busy &&
+                          index !== items.length - 1 &&
+                          styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.actionButtonLabel}>↓ 下移</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleRemove(item)}
+                      disabled={busy}
+                      accessibilityRole="button"
+                      accessibilityLabel={`移除${item.exercise.name}`}
+                      accessibilityState={{ disabled: busy }}
+                      style={({ pressed }) => [
+                        styles.actionButton,
+                        styles.removeButton,
+                        busy && styles.disabled,
+                        pressed && !busy && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.actionButtonLabel, styles.removeButtonLabel]}>
+                        {itemBusyKey === item.planExercise.id ? '…' : '移除'}
                       </Text>
-                      <View style={styles.itemTags}>
-                        <Tag label={item.exercise.muscleGroup} />
-                        <Tag label={trackingTypeLabel(item.exercise.trackingType)} />
-                        {item.exercise.isUnilateral ? <Tag label="单侧" tone="accent" /> : null}
-                      </View>
-                    </View>
-                    <View style={styles.itemActions}>
-                      <Pressable
-                        onPress={() => handleMove(index, -1)}
-                        disabled={busy || index === 0}
-                        accessibilityRole="button"
-                        accessibilityLabel={`上移${item.exercise.name}`}
-                        accessibilityState={{ disabled: busy || index === 0 }}
-                        style={({ pressed }) => [
-                          styles.iconButton,
-                          (busy || index === 0) && styles.disabled,
-                          pressed && !busy && index !== 0 && styles.pressed,
-                        ]}
-                      >
-                        <Text style={styles.iconButtonLabel}>↑</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => handleMove(index, 1)}
-                        disabled={busy || index === items.length - 1}
-                        accessibilityRole="button"
-                        accessibilityLabel={`下移${item.exercise.name}`}
-                        accessibilityState={{
-                          disabled: busy || index === items.length - 1,
-                        }}
-                        style={({ pressed }) => [
-                          styles.iconButton,
-                          (busy || index === items.length - 1) && styles.disabled,
-                          pressed &&
-                            !busy &&
-                            index !== items.length - 1 &&
-                            styles.pressed,
-                        ]}
-                      >
-                        <Text style={styles.iconButtonLabel}>↓</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => handleRemove(item)}
-                        disabled={busy}
-                        accessibilityRole="button"
-                        accessibilityLabel={`移除${item.exercise.name}`}
-                        accessibilityState={{ disabled: busy }}
-                        style={({ pressed }) => [
-                          styles.iconButton,
-                          styles.removeButton,
-                          busy && styles.disabled,
-                          pressed && !busy && styles.pressed,
-                        ]}
-                      >
-                        <Text style={styles.removeButtonLabel}>
-                          {itemBusyKey === item.planExercise.id ? '…' : '×'}
-                        </Text>
-                      </Pressable>
-                    </View>
+                    </Pressable>
                   </View>
 
                   <View style={styles.targetRow}>
                     <View style={styles.targetCell}>
                       <Text style={styles.targetLabel}>目标组数</Text>
-                      <NumberField
-                        value={target?.targetSets ?? null}
-                        placeholder="—"
+                      <PlanTargetField
+                        value={target.targetSets}
                         accessibilityLabel={`${item.exercise.name} 目标组数`}
-                        integerOnly
                         onValueChange={(value) =>
-                          handleTargetChange(item, {
-                            targetSets: value == null ? null : Math.round(value),
-                          })
+                          handleTargetChange(item, { targetSets: value })
                         }
-                        style={styles.targetField}
                       />
                     </View>
                     <View style={styles.targetCell}>
                       <Text style={styles.targetLabel}>
                         {isDuration ? '目标秒数' : '目标次数'}
                       </Text>
-                      <NumberField
-                        value={target?.targetReps ?? null}
-                        placeholder="—"
+                      <PlanTargetField
+                        value={target.targetReps}
                         accessibilityLabel={`${item.exercise.name} ${
                           isDuration ? '目标秒数' : '目标次数'
                         }`}
-                        integerOnly
                         onValueChange={(value) =>
-                          handleTargetChange(item, {
-                            targetReps: value == null ? null : Math.round(value),
-                          })
+                          handleTargetChange(item, { targetReps: value })
                         }
-                        style={styles.targetField}
                       />
                     </View>
                     <View style={styles.targetCell}>
-                      <Text style={styles.targetLabel}>休息(秒)</Text>
-                      <NumberField
-                        value={target?.restSeconds ?? null}
-                        placeholder="—"
+                      <Text style={styles.targetLabel}>休息（秒）</Text>
+                      <PlanTargetField
+                        value={target.restSeconds}
                         accessibilityLabel={`${item.exercise.name} 休息秒数`}
-                        integerOnly
                         onValueChange={(value) =>
-                          handleTargetChange(item, {
-                            restSeconds: value == null ? null : Math.round(value),
-                          })
+                          handleTargetChange(item, { restSeconds: value })
                         }
-                        style={styles.targetField}
                       />
                     </View>
                   </View>
@@ -890,7 +1025,7 @@ export default function PlanDetailScreen() {
           <Text style={styles.addButtonLabel}>+ 添加动作</Text>
         </Pressable>
         <PrimaryButton
-          label={startButtonLabel}
+          label="开始训练"
           loading={starting}
           onPress={() => void handleStartWorkout()}
           accessibilityLabel={startButtonLabel}
@@ -1171,26 +1306,35 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   actionBar: {
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  actionBarHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.sm,
+  },
+  autoSaveHint: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.textMuted,
   },
   actionBarChips: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    flexShrink: 1,
+    flexWrap: 'wrap',
   },
   topBarChip: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 56,
+    minHeight: 48,
+    minWidth: 64,
     paddingHorizontal: spacing.md,
     borderRadius: radius.pill,
     backgroundColor: colors.surface,
-    borderWidth: 1,
+    borderWidth: 2,
     borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1204,8 +1348,8 @@ const styles = StyleSheet.create({
     borderColor: colors.dangerSoft,
   },
   topBarChipLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '800',
     color: colors.text,
   },
   topBarChipLabelAccent: {
@@ -1215,8 +1359,8 @@ const styles = StyleSheet.create({
     color: colors.danger,
   },
   saveButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 72,
+    minHeight: 48,
+    minWidth: 88,
     paddingHorizontal: spacing.lg,
     borderRadius: radius.pill,
     backgroundColor: colors.accent,
@@ -1224,8 +1368,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   saveButtonLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '800',
     color: colors.surface,
   },
   scroll: {
@@ -1259,11 +1403,11 @@ const styles = StyleSheet.create({
   },
   segment: {
     flex: 1,
-    minHeight: MIN_TOUCH_SIZE,
+    minHeight: 52,
     borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.xs,
@@ -1273,24 +1417,41 @@ const styles = StyleSheet.create({
     borderColor: colors.text,
   },
   segmentLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.textMuted,
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
   },
   segmentLabelSelected: {
     color: colors.surface,
   },
   weekTypeHint: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: colors.textMuted,
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  plainModeBanner: {
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  plainModeBannerText: {
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '800',
+    color: colors.surface,
+    textAlign: 'center',
   },
   shareEntry: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    minHeight: 60,
-    paddingVertical: spacing.sm,
+    minHeight: 68,
+    paddingVertical: spacing.md,
     paddingHorizontal: spacing.md,
     borderRadius: radius.lg,
     backgroundColor: colors.accentSoft,
@@ -1303,17 +1464,18 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   shareEntryTitle: {
-    fontSize: 16,
+    fontSize: 18,
     fontWeight: '800',
     color: colors.text,
   },
   shareEntryHint: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.textMuted,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '600',
+    color: colors.text,
   },
   shareEntryGlyph: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '800',
     color: colors.accent,
   },
@@ -1321,26 +1483,20 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   itemCard: {
-    padding: spacing.md,
-    borderRadius: radius.lg,
+    padding: spacing.lg,
+    borderRadius: radius.xl,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     gap: spacing.md,
   },
-  itemHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
+  itemTitleBlock: {
     gap: spacing.sm,
   },
-  itemTitleBlock: {
-    flex: 1,
-    minWidth: 0,
-    gap: spacing.xs,
-  },
   itemName: {
-    fontSize: 17,
-    fontWeight: '700',
+    fontSize: 20,
+    fontWeight: '800',
+    lineHeight: 26,
     color: colors.text,
   },
   itemTags: {
@@ -1348,33 +1504,53 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: spacing.xs,
   },
-  itemActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  iconButton: {
-    width: MIN_TOUCH_SIZE,
-    height: MIN_TOUCH_SIZE,
-    borderRadius: radius.md,
+  itemTagBadge: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
     backgroundColor: colors.surfaceMuted,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  itemTagBadgeAccent: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentSoft,
+  },
+  itemTagText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  itemTagTextAccent: {
+    color: colors.accent,
+  },
+  itemActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  actionButton: {
+    flex: 1,
+    minHeight: 48,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  iconButtonLabel: {
-    fontSize: 18,
-    fontWeight: '700',
+  actionButtonLabel: {
+    fontSize: 15,
+    fontWeight: '800',
     color: colors.text,
+    textAlign: 'center',
   },
   removeButton: {
     backgroundColor: colors.dangerSoft,
     borderColor: colors.dangerSoft,
   },
   removeButtonLabel: {
-    fontSize: 18,
-    fontWeight: '700',
     color: colors.danger,
   },
   targetRow: {
@@ -1387,13 +1563,32 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
   },
   targetLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.text,
   },
-  targetField: {
-    minWidth: 0,
-    alignSelf: 'stretch',
+  targetFieldBox: {
+    minHeight: 56,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.md,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  targetFieldFocused: {
+    borderColor: colors.accent,
+  },
+  targetFieldInput: {
+    width: '100%',
+    minHeight: 52,
+    paddingVertical: 0,
+    fontSize: 20,
+    fontWeight: '800',
+    color: colors.text,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   bottomBar: {
     paddingHorizontal: spacing.lg,
@@ -1417,8 +1612,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   addButtonLabel: {
-    fontSize: 16,
-    fontWeight: '700',
+    fontSize: 17,
+    fontWeight: '800',
     color: colors.text,
   },
   bottomBarPrimary: {
