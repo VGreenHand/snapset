@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 真机体验修复（大屏下一组锁定当前动作、滚轮选框防遮挡、大屏快捷时长改方案 B 底部竖向滚轮）已落地并发布 `v0.3.4-m3` 真机 APK，待真机验收（来源：流水 16）；M4 架构已按 ADR 0004 收敛，保持待启动（来源：流水 12）
-- 当前状态：🔶 待验收（流水 16：大屏下一组匹配当前动作、滚轮高亮框底层渲染、大屏快捷时长改底部竖向滚轮）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 16）
-- 最近刷新：流水 16（来源：流水 16）
-- 最新基线：完成 3 项真机反馈修复与回归单测；`npm run typecheck` 退出码 `0`，Jest **20 套件 / 201 用例**全通过，`GLOSSARY.md` `_Avoid_` 与倒计时 UI 字面「跳过」均 `0` 命中；`v0.3.4-m3` 真机 `arm64-v8a` Release APK 构建成功（`30,280,946` 字节，SHA256 `6861F554507D87E686406B36A302A1FE54B015C8EC5C081408EF993776DC117C`），随流水 16 按用户授权提交推送并发布 GitHub Release（来源：流水 16）
-- 下一步：在 Android 真机覆盖安装 `v0.3.4-m3` 验收流水 14~16 优化（重点核验跳着练动作时大屏下一组、滚轮清晰度与大屏快捷时长弹窗、后台倒计时准点率）；M4 待启动（来源：流水 16）
-- 阻塞项 / 去向：无（来源：流水 16）
+- 当前阶段 / 任务：M3 真机体验修复（持久化「本次不做」状态、修正未做动作不计入未完成、开练默认全折叠且做完仅收起当前动作）已落地并发布 `v0.3.5-m3` 真机 APK，待真机验收（来源：流水 17）；M4 架构已按 ADR 0004 收敛，保持待启动（来源：流水 12）
+- 当前状态：🔶 待验收（流水 17：持久化略过动作、未做动作不计未完成、开始训练全折叠）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 17）
+- 最近刷新：流水 17（来源：流水 17）
+- 最新基线：完成 3 项真机体验修复与回归单测；`npm run typecheck` 退出码 `0`，Jest **21 套件 / 207 用例**全通过，`GLOSSARY.md` `_Avoid_` 与倒计时 UI 字面「跳过」均 `0` 命中；`v0.3.5-m3` 真机 `arm64-v8a` Release APK 构建成功（`30,285,650` 字节，SHA256 `35C4251B614D5E7A45F8F1DFC707D2D6B850A185814AC71AD32881D11A3E1AB4`），随流水 17 按用户授权提交推送并发布 GitHub Release（来源：流水 17）
+- 下一步：在 Android 真机覆盖安装 `v0.3.5-m3` 验收流水 14~17 优化（重点核验退出续练保持略过状态、完成训练弹窗与训练日志排除未做动作、开练全折叠与做完收起交互）；M4 待启动（来源：流水 17）
+- 阻塞项 / 去向：无（来源：流水 17）
 
 ## 2. 里程碑任务清单
 
@@ -568,3 +568,39 @@
 ### 交接说明
 
 - 按用户明确授权提交推送流水 16 至 `origin/main` 并发布 `v0.3.4-m3`；待真机验收通过后可按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4。
+
+## 流水 17 — 2026-12-17 持久化「本次不做」状态、修正未做动作未完成计数、开练默认全折叠并发布 v0.3.5-m3
+
+**类型**：真机反馈修复与发版（流水 17 修复 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **前置发布记录**：流水 16 按用户授权完成提交推送（`e498eb1`）并发布 GitHub Release `v0.3.4-m3`。
+- **1. 持久化「本次不做」（略过动作）状态**：
+  - `src/db/repositories/settingsRepo.ts` 新增运行态配置键 `active_skipped_exercise_ids` 及安全读写函数（不纳入业务备份白名单）。
+  - `src/store/workoutStore.ts` 新增 `skippedExerciseIds` 与 `skipExerciseForSession` / `restoreSkippedExercise`，冷启动与返回续练自动恢复并过滤无效 id，开新训练 / 完成 / 丢弃训练自动清空；`app/workout/[id].tsx` 改为消费 Store 状态；`app/index.tsx` 进行中卡片的动作数同步扣除已略过动作。
+- **2. 未做动作不计入未完成与日志统计**：
+  - `src/domain/workout.ts` 新增纯函数 `countUncompletedSetsInStartedExercises(exercises, skippedIds?)`，仅统计未略过且已至少完成 1 组的动作中剩余未完成组，彻底排除「本次不做」与 0 组未做动作。
+  - `app/workout/[id].tsx` 的 `handleFinish` 接入该函数；历史复盘页（`buildHistoryGroups`）仅展示已实际完成的训练组。
+  - `src/db/repositories/statsRepo.ts` 单日动作列表与日历 / 单日回退肌群查询限定仅计入 `ws.is_completed = 1`，排除未做动作与残留未完成组。
+- **3. 开始训练默认全折叠 + 做完仅收起当前动作**：
+  - `app/workout/[id].tsx` 首次进入会话默认 `expandedExerciseIds = []`（所有动作折叠）；某动作全部正式组刚完成时仅自动收起当前动作，不再自动展开其他动作。
+- **4. 回归单测与 `v0.3.5-m3` 真机 APK 构建发版**：
+  - 新增 `src/__tests__/skipped-exercises.test.ts` 并扩展 `src/__tests__/stats.test.ts`（总计 **21 套件 / 207 用例**全通过）。
+  - 构建并校验 `v0.3.5-m3` 真机 `arm64-v8a` Release APK（`30,285,650` 字节，仅含 `lib/arm64-v8a/` 22 个 `.so`），按用户明确授权提交推送并发布至 GitHub Release `v0.3.5-m3`。
+
+### 证据指针
+
+- 前置提交与 Release：`e498eb1` / `https://github.com/VGreenHand/snapset/releases/tag/v0.3.4-m3`
+- 改动与新增文件：`app/index.tsx`、`app/workout/[id].tsx`、`src/db/repositories/settingsRepo.ts`、`src/db/repositories/statsRepo.ts`、`src/domain/workout.ts`、`src/store/workoutStore.ts`、`src/__tests__/stats.test.ts`、`src/__tests__/skipped-exercises.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**21 套件 / 207 用例全通过**）
+- 术语与文案扫描：`GLOSSARY.md` `_Avoid_` 禁用词 `0` 命中；倒计时 UI 字面「跳过」`0` 命中
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a' --console=plain` → 退出码 `0`（`30,285,650` 字节，`lib/arm64-v8a` 22 个 `.so`，SHA256 `35C4251B614D5E7A45F8F1DFC707D2D6B850A185814AC71AD32881D11A3E1AB4`）
+- GitHub Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.5-m3`（附件 `snapset-v0.3.5-m3-arm64-v8a.apk`）
+- 未实测项：Android 真机覆盖安装 `v0.3.5-m3` 后的略过跨页持久化、完成训练弹窗与开练全折叠交互需真机验收。
+
+### 交接说明
+
+- 按用户明确授权提交推送流水 17 至 `origin/main` 并发布 `v0.3.5-m3`；待真机验收通过后可按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4。

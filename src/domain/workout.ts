@@ -143,6 +143,43 @@ export function shouldAutoDiscardWorkoutOnBack(
   return !sets.some((set) => set.deletedAt == null && set.isCompleted);
 }
 
+/** 训练完成前统计未完成组所需的最小动作快照 */
+export interface StartedExerciseSets {
+  /** session_exercises.id（当日快照动作 id） */
+  id: string;
+  sets: readonly {
+    isCompleted?: boolean;
+    deletedAt?: string | null;
+  }[];
+}
+
+/**
+ * 统计「已开始但仍有未完成组」的动作里未完成组的数量：
+ * - 已略过的动作不计入；
+ * - 全程 0 组完成的动作（未做动作）不计入；
+ * - 仅统计已至少完成 1 组、但仍存在未完成组的动作，且只累计该动作的未完成组数。
+ */
+export function countUncompletedSetsInStartedExercises(
+  exercises: readonly StartedExerciseSets[],
+  skippedIds?: readonly string[] | ReadonlySet<string>
+): number {
+  let uncompletedCount = 0;
+  for (const exercise of exercises) {
+    if (isSkippedExerciseId(skippedIds, exercise.id)) {
+      continue;
+    }
+    const visibleSets = exercise.sets.filter((set) => set.deletedAt == null);
+    const hasCompletedSet = visibleSets.some((set) => set.isCompleted === true);
+    if (!hasCompletedSet) {
+      continue;
+    }
+    uncompletedCount += visibleSets.filter(
+      (set) => set.isCompleted !== true
+    ).length;
+  }
+  return uncompletedCount;
+}
+
 /** 重量向后跟进判定所需的最小组信息 */
 export interface WeightFollowForwardSet {
   id: string;

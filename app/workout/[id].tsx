@@ -23,6 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   calculateSessionStats,
+  countUncompletedSetsInStartedExercises,
   findNextUncompletedSetForExercise,
   shouldAutoDiscardWorkoutOnBack,
   type SessionStatsItem,
@@ -131,6 +132,9 @@ function buildHistoryGroups(review: SessionReview): HistoryExerciseGroup[] {
 
   const setsByExerciseId = new Map<string, WorkoutSet[]>();
   for (const set of review.sets) {
+    if (set.isCompleted !== true) {
+      continue;
+    }
     const list = setsByExerciseId.get(set.exerciseId);
     if (list) {
       list.push(set);
@@ -195,6 +199,9 @@ export default function WorkoutScreen() {
   const activeSession = useWorkoutStore((state) => state.activeSession);
   const exercises = useWorkoutStore((state) => state.exercises);
   const sessionExercises = useWorkoutStore((state) => state.sessionExercises);
+  const skippedExerciseIds = useWorkoutStore(
+    (state) => state.skippedExerciseIds
+  );
   const setsBySessionExercise = useWorkoutStore(
     (state) => state.setsBySessionExercise
   );
@@ -215,6 +222,12 @@ export default function WorkoutScreen() {
   const startBlankWorkout = useWorkoutStore((state) => state.startBlankWorkout);
   const addExerciseToSession = useWorkoutStore(
     (state) => state.addExerciseToSession
+  );
+  const skipExerciseForSession = useWorkoutStore(
+    (state) => state.skipExerciseForSession
+  );
+  const restoreSkippedExercise = useWorkoutStore(
+    (state) => state.restoreSkippedExercise
   );
   const addSet = useWorkoutStore((state) => state.addSet);
   const updateSetFields = useWorkoutStore((state) => state.updateSetFields);
@@ -260,7 +273,6 @@ export default function WorkoutScreen() {
   const [switchingWeekType, setSwitchingWeekType] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
   const [restModalVisible, setRestModalVisible] = useState(false);
-  const [skippedExerciseIds, setSkippedExerciseIds] = useState<string[]>([]);
   const [expandedExerciseIds, setExpandedExerciseIds] = useState<string[]>([]);
   const [planSyncCheck, setPlanSyncCheck] = useState<PlanSyncCheckResult | null>(null);
   const [planSyncDismissedKey, setPlanSyncDismissedKey] = useState<string | null>(null);
@@ -333,11 +345,6 @@ export default function WorkoutScreen() {
     },
     []
   );
-
-  // 「本次不做」只属于当前进行中的训练日志；切换训练日志时清空折叠状态
-  useEffect(() => {
-    setSkippedExerciseIds([]);
-  }, [activeSession?.id]);
 
   // 路由 id 不是进行中的训练日志时，按 id 读取历史 / 已完成日志的只读复盘，
   // 绝不清空或覆盖 activeSession。
@@ -524,6 +531,7 @@ export default function WorkoutScreen() {
     return map;
   }, [exercises]);
 
+
   const stats = useMemo(() => {
     const items: SessionStatsItem[] = [];
     for (const sessionExercise of sessionExercises) {
@@ -653,8 +661,8 @@ export default function WorkoutScreen() {
     [sessionExercises, skippedIdSet]
   );
 
-  // 手风琴：默认只展开当前动作（首个未全部完成正式组的动作）；
-  // 某动作全部正式组刚完成时自动收起并展开下一个未完成动作；支持手动多张同时展开做超级组。
+  // 手风琴：首次进入会话时所有动作默认折叠；
+  // 某动作全部正式组刚完成时仅自动收起该动作，不自动展开其他动作；支持手动多张同时展开做超级组。
   useEffect(() => {
     const sessionId = activeSession?.id ?? null;
     if (!sessionId) {
@@ -677,10 +685,7 @@ export default function WorkoutScreen() {
     if (accordionSessionIdRef.current !== sessionId) {
       accordionSessionIdRef.current = sessionId;
       prevAllCompletedRef.current = allCompleted;
-      const firstIncomplete = sessionExercises.find(
-        (sessionExercise) => !allCompleted.has(sessionExercise.id)
-      );
-      setExpandedExerciseIds(firstIncomplete ? [firstIncomplete.id] : []);
+      setExpandedExerciseIds([]);
       return;
     }
     const newlyCompleted = [...allCompleted].filter(
@@ -690,22 +695,14 @@ export default function WorkoutScreen() {
     if (newlyCompleted.length === 0) {
       return;
     }
-    const visibleOrderedIds = sessionExercises
-      .filter((item) => !skippedIdSet.has(item.id))
-      .map((item) => item.id);
-    const nextIncompleteId =
-      visibleOrderedIds.find((id) => !allCompleted.has(id)) ?? null;
     setExpandedExerciseIds((previous) => {
       const next = new Set(previous);
       for (const id of newlyCompleted) {
         next.delete(id);
       }
-      if (nextIncompleteId) {
-        next.add(nextIncompleteId);
-      }
       return [...next];
     });
-  }, [activeSession?.id, sessionExercises, setsBySessionExercise, skippedIdSet]);
+  }, [activeSession?.id, sessionExercises, setsBySessionExercise]);
 
   // 进行中训练关联了训练计划时，聚焦页面检查原计划是否在开练 / 上次同步后被修改
   useFocusEffect(
@@ -746,22 +743,22 @@ export default function WorkoutScreen() {
     );
   }, []);
 
-  const handleSkipExercise = useCallback((sessionExerciseId: string) => {
-    setSkippedExerciseIds((previous) =>
-      previous.includes(sessionExerciseId)
-        ? previous
-        : [...previous, sessionExerciseId]
-    );
-    setExpandedExerciseIds((previous) =>
-      previous.filter((id) => id !== sessionExerciseId)
-    );
-  }, []);
+  const handleSkipExercise = useCallback(
+    (sessionExerciseId: string) => {
+      void skipExerciseForSession(sessionExerciseId);
+      setExpandedExerciseIds((previous) =>
+        previous.filter((id) => id !== sessionExerciseId)
+      );
+    },
+    [skipExerciseForSession]
+  );
 
-  const handleRestoreExercise = useCallback((sessionExerciseId: string) => {
-    setSkippedExerciseIds((previous) =>
-      previous.filter((id) => id !== sessionExerciseId)
-    );
-  }, []);
+  const handleRestoreExercise = useCallback(
+    (sessionExerciseId: string) => {
+      void restoreSkippedExercise(sessionExerciseId);
+    },
+    [restoreSkippedExercise]
+  );
 
   const handleCompleteSet = useCallback(
     (setId: string) => {
@@ -890,7 +887,13 @@ export default function WorkoutScreen() {
       .flat()
       .filter((set) => !set.deletedAt);
     const completedCount = allSets.filter((set) => set.isCompleted).length;
-    const uncompletedCount = allSets.filter((set) => !set.isCompleted).length;
+    const uncompletedCount = countUncompletedSetsInStartedExercises(
+      sessionExercises.map((sessionExercise) => ({
+        id: sessionExercise.id,
+        sets: setsBySessionExercise[sessionExercise.id] ?? [],
+      })),
+      skippedExerciseIds
+    );
 
     if (completedCount === 0) {
       Alert.alert('完成训练', '当前尚未完成任何一组，确定结束训练吗？', [
@@ -1005,20 +1008,6 @@ export default function WorkoutScreen() {
           : null
       );
       setPlanSyncDismissedKey(null);
-      const latest = useWorkoutStore.getState();
-      setExpandedExerciseIds((previous) => {
-        if (previous.length > 0) {
-          return previous;
-        }
-        const firstIncomplete = latest.sessionExercises.find(
-          (sessionExercise) =>
-            !isAllNormalSetsCompleted(
-              sessionExercise,
-              latest.setsBySessionExercise[sessionExercise.id]
-            )
-        );
-        return firstIncomplete ? [firstIncomplete.id] : previous;
-      });
     } catch {
       Alert.alert('同步失败', '无法把训练计划同步到本次训练，请稍后重试。');
     } finally {

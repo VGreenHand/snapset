@@ -30,7 +30,7 @@ export interface MonthlyCalendarDay {
   totalDurationSeconds: number;
   /** 当天训练计划名（空白开练回落「空白训练」），去重 */
   summaryTitles: string[];
-  /** 当天主要训练部位：按正式组数降序去重；当日仅有热身组 / 未完成组时回退取涉及动作的肌群 */
+  /** 当天主要训练部位：按正式组数降序去重；当日仅有已完成热身组时回退取已完成组涉及动作的肌群 */
   mainMuscleGroups: string[];
 }
 
@@ -50,7 +50,7 @@ export interface DaySessionSummary {
   totalDurationSeconds: number;
   /** 核心动作名列表：按快照 position 排序去重 */
   exerciseNames: string[];
-  /** 该场训练主要训练部位：按正式组数降序去重；仅有热身组 / 未完成组时回退取涉及动作的肌群 */
+  /** 该场训练主要训练部位：按正式组数降序去重；仅有已完成热身组时回退取已完成组涉及动作的肌群 */
   mainMuscleGroups: string[];
 }
 
@@ -161,8 +161,9 @@ function parseMuscleCounts(
 /**
  * 训练日历月度聚合：单条 SQL 按训练日志 local_date 分组，一次返回该月每天的
  * 训练日志数、正式组数、总容量、总计时、计划名摘要与主要训练部位；
- * 主要训练部位按每场训练的正式组数聚合（去重、降序），若某场仅有热身组或未完成组
- * 则回退取该场非软删除训练组涉及动作的肌群；软删除会话 / 训练组 / 动作一律排除。
+ * 主要训练部位按每场训练的正式组数聚合（去重、降序），若某场无已完成正式组
+ * 则回退取该场已完成（is_completed = 1）且非软删除训练组涉及动作的肌群；
+ * 未完成组不参与动作名与肌群统计；软删除会话 / 训练组 / 动作一律排除。
  * 无训练日志的日期不返回。
  */
 export async function getMonthlyCalendar(
@@ -205,6 +206,7 @@ export async function getMonthlyCalendar(
        JOIN workout_sets ws
          ON ws.session_id = ms.id
         AND ws.deleted_at IS NULL
+        AND ws.is_completed = 1
        JOIN exercises e
          ON e.id = ws.exercise_id
         AND e.deleted_at IS NULL
@@ -324,7 +326,10 @@ export async function getDaySessionSummaries(
        SUM(CASE WHEN ws.set_type = 'normal' AND ws.is_completed = 1 THEN 1 ELSE 0 END) AS working_set_count,
        COUNT(ws.id) AS any_set_count
      FROM workout_sessions s
-     JOIN workout_sets ws ON ws.session_id = s.id AND ws.deleted_at IS NULL
+     JOIN workout_sets ws
+       ON ws.session_id = s.id
+      AND ws.deleted_at IS NULL
+      AND ws.is_completed = 1
      JOIN exercises e ON e.id = ws.exercise_id AND e.deleted_at IS NULL
      LEFT JOIN session_exercises se ON se.id = ws.session_exercise_id
      WHERE s.local_date = ?

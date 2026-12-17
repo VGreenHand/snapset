@@ -80,6 +80,7 @@ import {
 } from '../db/repositories/setRepo';
 import {
   clearRestTimerState,
+  getActiveSkippedExerciseIds,
   getAutoOpenRestModal,
   getCycleSettings,
   getCustomCyclePresets,
@@ -87,6 +88,7 @@ import {
   saveCycleSettings,
   saveCustomCyclePreset as saveCustomCyclePresetRecord,
   deleteCustomCyclePreset as deleteCustomCyclePresetRecord,
+  setActiveSkippedExerciseIds,
   setAutoOpenRestModal as setAutoOpenRestModalSetting,
   setActiveSessionId,
   setRestTimerState,
@@ -368,6 +370,8 @@ export interface WorkoutStoreState {
   recentSessions: WorkoutSession[];
   activeSession: WorkoutSession | null;
   sessionExercises: SessionExercise[];
+  /** 本次进行中训练日志里「本次不做」的动作快照 id */
+  skippedExerciseIds: string[];
   /** session_exercise_id -> 该动作当天的训练组 */
   setsBySessionExercise: Record<string, WorkoutSet[]>;
   /** 倒计时结束时间戳（毫秒），null 表示没有进行中的倒计时 */
@@ -414,6 +418,10 @@ export interface WorkoutStoreActions {
   startSoloWorkout: (exerciseId: string, exerciseName?: string) => Promise<WorkoutSession>;
   /** 往当天训练日志加动作，并自动生成第 1 个待记录训练组 */
   addExerciseToSession: (exerciseId: string) => Promise<SessionExercise>;
+  /** 标记某动作「本次不做」（略过）：只影响当前训练日志并持久化运行态 */
+  skipExerciseForSession: (sessionExerciseId: string) => Promise<void>;
+  /** 恢复某个「本次不做」的动作并同步持久化运行态 */
+  restoreSkippedExercise: (sessionExerciseId: string) => Promise<void>;
   /** 追加训练组；默认正式组 */
   addSet: (
     sessionExerciseId: string,
@@ -535,6 +543,7 @@ const initialState: WorkoutStoreState = {
   recentSessions: [],
   activeSession: null,
   sessionExercises: [],
+  skippedExerciseIds: [],
   setsBySessionExercise: {},
   restEndTimestampMs: null,
   restStartTimestamp: null,
@@ -586,6 +595,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             activePhase,
             customCyclePresets,
             autoOpenRestModal,
+            persistedSkippedExerciseIds,
           ] = await Promise.all([
             activeSession
               ? listSessionExercises(activeSession.id)
@@ -600,6 +610,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             getActiveTrainingPhase(),
             getCustomCyclePresets(),
             getAutoOpenRestModal(),
+            getActiveSkippedExerciseIds(),
           ]);
 
           const inheritanceBySessionExercise = activeSession
@@ -610,12 +621,22 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
               })
             : {};
 
+          const activeSessionExerciseIds = new Set(
+            sessionExercises.map((exercise) => exercise.id)
+          );
+          const skippedExerciseIds = activeSession
+            ? persistedSkippedExerciseIds.filter((id) =>
+                activeSessionExerciseIds.has(id)
+              )
+            : [];
+
           clearManuallyEditedSetFields();
           set({
             exercises,
             recentSessions,
             activeSession,
             sessionExercises,
+            skippedExerciseIds,
             setsBySessionExercise: groupSetsBySessionExercise(sets),
             restEndTimestampMs: restTimer.restEndTimestamp,
             restStartTimestamp: restTimer.restStartTimestamp ?? null,
@@ -661,6 +682,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       phaseId: get().activePhase?.id ?? null,
     });
     await setActiveSessionId(session.id);
+    await setActiveSkippedExerciseIds([]);
     // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
     await clearRestTimerState();
     void cancelRestNotification();
@@ -669,6 +691,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     set({
       activeSession: session,
       sessionExercises: [],
+      skippedExerciseIds: [],
       setsBySessionExercise: {},
       restEndTimestampMs: null,
       restStartTimestamp: null,
@@ -701,6 +724,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       title,
     });
     await setActiveSessionId(session.id);
+    await setActiveSkippedExerciseIds([]);
     // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
     await clearRestTimerState();
     void cancelRestNotification();
@@ -727,6 +751,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     set({
       activeSession: session,
       sessionExercises: [sessionExercise],
+      skippedExerciseIds: [],
       setsBySessionExercise: { [sessionExercise.id]: [firstSet] },
       restEndTimestampMs: null,
       restStartTimestamp: null,
@@ -786,6 +811,34 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
         : state.inheritanceBySessionExercise,
     }));
     return sessionExercise;
+  },
+
+  skipExerciseForSession: async (sessionExerciseId) => {
+    const state = get();
+    if (!state.activeSession) {
+      return;
+    }
+    if (!state.sessionExercises.some((item) => item.id === sessionExerciseId)) {
+      return;
+    }
+    if (state.skippedExerciseIds.includes(sessionExerciseId)) {
+      return;
+    }
+    const nextSkipped = [...state.skippedExerciseIds, sessionExerciseId];
+    set({ skippedExerciseIds: nextSkipped });
+    await setActiveSkippedExerciseIds(nextSkipped);
+  },
+
+  restoreSkippedExercise: async (sessionExerciseId) => {
+    const state = get();
+    if (!state.skippedExerciseIds.includes(sessionExerciseId)) {
+      return;
+    }
+    const nextSkipped = state.skippedExerciseIds.filter(
+      (id) => id !== sessionExerciseId
+    );
+    set({ skippedExerciseIds: nextSkipped });
+    await setActiveSkippedExerciseIds(nextSkipped);
   },
 
   addSet: async (sessionExerciseId, exerciseId, setType = 'normal') => {
@@ -1157,6 +1210,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       await finishSession(session.id);
     }
     await setActiveSessionId(null);
+    await setActiveSkippedExerciseIds([]);
     await clearRestTimerState();
     void cancelRestNotification();
 
@@ -1168,6 +1222,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     set({
       activeSession: null,
       sessionExercises: [],
+      skippedExerciseIds: [],
       setsBySessionExercise: {},
       restEndTimestampMs: null,
       restStartTimestamp: null,
@@ -1186,12 +1241,14 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     if (session) {
       await discardSession(session.id);
     }
+    await setActiveSkippedExerciseIds([]);
     await clearRestTimerState();
     void cancelRestNotification();
     clearManuallyEditedSetFields();
     set({
       activeSession: null,
       sessionExercises: [],
+      skippedExerciseIds: [],
       setsBySessionExercise: {},
       inheritanceBySessionExercise: {},
       restEndTimestampMs: null,
@@ -1437,6 +1494,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       phaseId: activePhase?.id ?? null,
     });
     await setActiveSessionId(session.id);
+    await setActiveSkippedExerciseIds([]);
     // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
     await clearRestTimerState();
     void cancelRestNotification();
@@ -1452,6 +1510,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     set({
       activeSession: session,
       sessionExercises,
+      skippedExerciseIds: [],
       setsBySessionExercise: groupSetsBySessionExercise(sets),
       restEndTimestampMs: null,
       restStartTimestamp: null,
@@ -1579,13 +1638,24 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       result.sessionExercises.some((item) => item.id === currentRestExerciseId)
         ? currentRestExerciseId
         : null;
+    const validSessionExerciseIds = new Set(
+      result.sessionExercises.map((item) => item.id)
+    );
+    const currentSkippedIds = get().skippedExerciseIds;
+    const nextSkippedIds = currentSkippedIds.filter((id) =>
+      validSessionExerciseIds.has(id)
+    );
     set({
       activeSession: result.session,
       sessionExercises: result.sessionExercises,
+      skippedExerciseIds: nextSkippedIds,
       setsBySessionExercise: groupSetsBySessionExercise(result.sets),
       inheritanceBySessionExercise,
       restSessionExerciseId: nextRestExerciseId,
     });
+    if (nextSkippedIds.length !== currentSkippedIds.length) {
+      await setActiveSkippedExerciseIds(nextSkippedIds);
+    }
     await logDiagnostic('plan_synced', {
       sessionId: session.id,
       planId: session.planId,

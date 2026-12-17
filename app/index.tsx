@@ -97,6 +97,7 @@ export default function IndexScreen() {
   const exercises = useWorkoutStore((state) => state.exercises);
   const activeSession = useWorkoutStore((state) => state.activeSession);
   const sessionExercises = useWorkoutStore((state) => state.sessionExercises);
+  const skippedExerciseIds = useWorkoutStore((state) => state.skippedExerciseIds);
   const setsBySessionExercise = useWorkoutStore((state) => state.setsBySessionExercise);
   const plans = useWorkoutStore((state) => state.plans);
   const weekTypes = useWorkoutStore((state) => state.weekTypes);
@@ -416,7 +417,10 @@ export default function IndexScreen() {
   const weekTypeBusy = weekTypeBusyId != null || cycleBusy;
   const cycleStepBusy = cycleStepBusyIndex != null || cycleBusy;
   const activeTitle = activeSession?.title?.trim() || '今天的训练';
-  const activeActionCount = sessionExercises.length;
+  const skippedExerciseIdSet = new Set(skippedExerciseIds);
+  const activeActionCount = sessionExercises.filter(
+    (item) => !skippedExerciseIdSet.has(item.id)
+  ).length;
   const activeMetaText = `${
     activeActionCount > 0 ? `${activeActionCount} 个动作 · ` : ''
   }已练 ${activeCompletedSetCount} 组`;

@@ -448,8 +448,9 @@ describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', ()
     const day20 = month.find((item) => item.localDate === '2026-12-20');
     const day21 = month.find((item) => item.localDate === '2026-12-21');
     expect(day20?.sessionCount).toBe(2);
-    // 胸 2 正式组、背 1 正式组；B 仅有热身/未完成组，回退取「肩」；软删会话 / 组 / 动作均不计
-    expect(day20?.mainMuscleGroups).toEqual(['胸', '肩', '背']);
+    // 胸 2 正式组、背 1 正式组；B 仅有已完成热身组（未完成组不计），回退取「肩」1 次；
+    // 软删会话 / 组 / 动作均不计；同频次「背」先于「肩」
+    expect(day20?.mainMuscleGroups).toEqual(['胸', '背', '肩']);
     expect(day21?.mainMuscleGroups).toEqual(['腿']);
 
     const day20Cards = await getDaySessionSummaries(db, '2026-12-20');
@@ -464,6 +465,69 @@ describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', ()
     const day21Cards = await getDaySessionSummaries(db, '2026-12-21');
     expect(day21Cards).toHaveLength(1);
     expect(day21Cards[0].mainMuscleGroups).toEqual(['腿']);
+  });
+
+  test('仅有未完成组的动作不计入单日训练日志动作名与日历 / 单日回退肌群', async () => {
+    const now = '2026-12-22T10:00:00.000Z';
+    const mixedSession = testUuid();
+    const incompleteOnlySession = testUuid();
+    const seBench = testUuid();
+    const seRow = testUuid();
+    const seSquat = testUuid();
+
+    await db.runAsync(
+      `INSERT INTO workout_sessions (id, title, local_date, started_at, ended_at, status, created_at, updated_at)
+       VALUES
+         (?, '混合日', '2026-12-22', ?, ?, 'done', ?, ?),
+         (?, '只有未完成组', '2026-12-22', ?, ?, 'done', ?, ?)`,
+      [
+        mixedSession, now, now, now, now,
+        incompleteOnlySession, now, now, now, now,
+      ]
+    );
+    await db.runAsync(
+      `INSERT INTO session_exercises (id, session_id, exercise_id, position, created_at, updated_at)
+       VALUES
+         (?, ?, ?, 0, ?, ?),
+         (?, ?, ?, 1, ?, ?),
+         (?, ?, ?, 0, ?, ?)`,
+      [
+        seBench, mixedSession, SEED_EXERCISE_IDS.benchPress, now, now,
+        seRow, mixedSession, SEED_EXERCISE_IDS.barbellRow, now, now,
+        seSquat, incompleteOnlySession, SEED_EXERCISE_IDS.barbellSquat, now, now,
+      ]
+    );
+    await db.runAsync(
+      `INSERT INTO workout_sets
+         (id, session_id, session_exercise_id, exercise_id, set_index, set_type, weight_kg, reps, is_completed, created_at, updated_at)
+       VALUES
+         (?, ?, ?, ?, 1, 'normal', 80, 8, 1, ?, ?),
+         (?, ?, ?, ?, 2, 'normal', 80, 8, 0, ?, ?),
+         (?, ?, ?, ?, 1, 'normal', 60, 8, 0, ?, ?),
+         (?, ?, ?, ?, 1, 'normal', 100, 5, 0, ?, ?)`,
+      [
+        testUuid(), mixedSession, seBench, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), mixedSession, seBench, SEED_EXERCISE_IDS.benchPress, now, now,
+        testUuid(), mixedSession, seRow, SEED_EXERCISE_IDS.barbellRow, now, now,
+        testUuid(), incompleteOnlySession, seSquat, SEED_EXERCISE_IDS.barbellSquat, now, now,
+      ]
+    );
+
+    const dayCards = await getDaySessionSummaries(db, '2026-12-22');
+    const mixedCard = dayCards.find((card) => card.sessionId === mixedSession);
+    expect(mixedCard?.exerciseNames).toEqual(['杠铃卧推']);
+    expect(mixedCard?.mainMuscleGroups).toEqual(['胸']);
+    const incompleteCard = dayCards.find(
+      (card) => card.sessionId === incompleteOnlySession
+    );
+    expect(incompleteCard?.exerciseNames).toEqual([]);
+    expect(incompleteCard?.mainMuscleGroups).toEqual([]);
+
+    const month = await getMonthlyCalendar(db, '2026-12');
+    const day22 = month.find((item) => item.localDate === '2026-12-22');
+    expect(day22?.sessionCount).toBe(2);
+    expect(day22?.workingSetCount).toBe(1);
+    expect(day22?.mainMuscleGroups).toEqual(['胸']);
   });
 
   test('10,000 组数据集下训练日历切月查询 ≤ 200ms 且 EXPLAIN QUERY PLAN 命中索引', async () => {

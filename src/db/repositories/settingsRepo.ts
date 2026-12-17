@@ -26,6 +26,8 @@ export const SETTING_KEYS = {
   customCyclePresets: 'custom_cycle_presets',
   activePhaseId: 'active_phase_id',
   activeSessionId: 'active_session_id',
+  /** 进行中训练日志里「本次不做」的动作快照 id（仅本地运行态，不参与导出） */
+  ACTIVE_SKIPPED_EXERCISE_IDS: 'active_skipped_exercise_ids',
   restEndTimestamp: 'rest_end_timestamp',
   restStartTimestamp: 'rest_start_timestamp',
   restSessionId: 'rest_session_id',
@@ -207,6 +209,58 @@ export async function setActiveSessionId(
     return;
   }
   await setSetting(SETTING_KEYS.activeSessionId, sessionId, db);
+}
+
+/** 解析 active_skipped_exercise_ids：仅接受 JSON 字符串数组，非法内容回落空数组 */
+function parseSkippedExerciseIds(raw: string | null | undefined): string[] {
+  if (raw == null) {
+    return [];
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(
+      (item): item is string => typeof item === 'string' && item.length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** 读取进行中训练日志的「本次不做」动作快照 id 列表 */
+export async function getActiveSkippedExerciseIds(
+  db?: SQLiteDatabase
+): Promise<string[]> {
+  const raw = await getSetting(
+    SETTING_KEYS.ACTIVE_SKIPPED_EXERCISE_IDS,
+    db
+  );
+  return parseSkippedExerciseIds(raw);
+}
+
+/** 持久化进行中训练日志的「本次不做」动作快照 id 列表；空列表时删除该键 */
+export async function setActiveSkippedExerciseIds(
+  ids: readonly string[],
+  db?: SQLiteDatabase
+): Promise<void> {
+  const normalized = Array.from(
+    new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))
+  );
+  if (normalized.length === 0) {
+    await deleteSetting(SETTING_KEYS.ACTIVE_SKIPPED_EXERCISE_IDS, db);
+    return;
+  }
+  await setSetting(
+    SETTING_KEYS.ACTIVE_SKIPPED_EXERCISE_IDS,
+    JSON.stringify(normalized),
+    db
+  );
 }
 
 /** 周期模式下当前套用的训练周类型；关闭周期模式时为空 */
