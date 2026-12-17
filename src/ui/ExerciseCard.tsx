@@ -11,6 +11,7 @@ import type {
 } from '../types/domain';
 import { SetRow, type WorkoutSetPatch } from './SetRow';
 import { NumberField, Tag } from './components';
+import { RestDurationPicker } from './RestDurationPicker';
 import { trackingTypeLabel } from './format';
 import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
@@ -63,13 +64,16 @@ export function ExerciseCard({
   onPatchSet,
   onToggleWarmup,
   onCompleteSet,
+  onUncompleteSet,
   onDeleteSet,
+  onFieldFocus,
   inheritanceContext,
   activePhaseKind = null,
   onUpdateTargets,
   onSkip,
   collapsed = false,
   onToggleCollapsed,
+  readOnly = false,
 }: {
   sessionExercise: SessionExercise;
   exercise: Exercise;
@@ -79,7 +83,11 @@ export function ExerciseCard({
   onPatchSet: (setId: string, patch: WorkoutSetPatch) => void | Promise<void>;
   onToggleWarmup: (setId: string) => void;
   onCompleteSet: (setId: string) => void;
+  /** 取消完成某一组（已完成组展开编辑态使用） */
+  onUncompleteSet?: (setId: string) => void;
   onDeleteSet: (setId: string) => void;
+  /** 输入框聚焦时上报屏幕 Y 坐标，供训练页滚动避让键盘 */
+  onFieldFocus?: (windowY: number | null) => void;
   inheritanceContext?: ExerciseInheritanceContext;
   activePhaseKind?: TrainingPhaseKind | null;
   onUpdateTargets?: (patch: ExerciseTargetPatch) => void;
@@ -89,6 +97,8 @@ export function ExerciseCard({
   collapsed?: boolean;
   /** 点击卡片头部展开 / 收起（支持同时展开多张做超级组） */
   onToggleCollapsed?: () => void;
+  /** 只读复盘：训练组只展示简洁摘要，不提供删除 / 完成按钮 */
+  readOnly?: boolean;
 }) {
   const visibleSets = sets ?? EMPTY_SETS;
   const { rf } = useResponsive();
@@ -332,6 +342,7 @@ export function ExerciseCard({
                   accessibilityLabel={`${exercise.name} 当天目标组数`}
                   integerOnly
                   onValueChange={setDraftSets}
+                  onFocus={onFieldFocus}
                 />
               </View>
               <View style={styles.targetField}>
@@ -342,16 +353,18 @@ export function ExerciseCard({
                   accessibilityLabel={`${exercise.name} ${targetRepsLabel}`}
                   integerOnly
                   onValueChange={setDraftReps}
+                  onFocus={onFieldFocus}
                 />
               </View>
               <View style={styles.targetField}>
-                <Text style={styles.targetFieldLabel}>组间休息（秒）</Text>
-                <NumberField
+                <Text style={styles.targetFieldLabel}>组间休息</Text>
+                <RestDurationPicker
                   value={draftRestSeconds}
-                  placeholder="—"
-                  accessibilityLabel={`${exercise.name} 组间休息秒数`}
-                  integerOnly
+                  placeholder="未设置"
+                  accessibilityLabel={`${exercise.name} 组间休息`}
                   onValueChange={setDraftRestSeconds}
+                  testID={`exercise-rest-${sessionExercise.id}`}
+                  style={styles.targetRestPicker}
                 />
               </View>
               <View style={styles.targetActions}>
@@ -394,7 +407,12 @@ export function ExerciseCard({
             onPatch={(patch) => onPatchSet(set.id, patch)}
             onToggleWarmup={() => onToggleWarmup(set.id)}
             onComplete={() => onCompleteSet(set.id)}
+            onUncomplete={
+              onUncompleteSet ? () => onUncompleteSet(set.id) : undefined
+            }
             onDelete={() => onDeleteSet(set.id)}
+            onFieldFocus={onFieldFocus}
+            readOnly={readOnly}
           />
         ))}
       </View>
@@ -568,6 +586,10 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.textMuted,
+  },
+  targetRestPicker: {
+    minWidth: 96,
+    flexShrink: 0,
   },
   targetActions: {
     flexDirection: 'row',

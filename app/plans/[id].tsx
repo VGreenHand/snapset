@@ -10,6 +10,10 @@ import {
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+  type TextInputInstance,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -27,6 +31,11 @@ import type {
   TrackingType,
 } from '../../src/types/domain';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
+import { RestDurationPicker } from '../../src/ui/RestDurationPicker';
+import {
+  measureCurrentlyFocusedInput,
+  scrollFieldIntoView,
+} from '../../src/ui/keyboardAvoidance';
 import {
   ChipRow,
   EmptyState,
@@ -92,13 +101,17 @@ function PlanTargetField({
   value,
   onValueChange,
   accessibilityLabel,
+  onFocus,
 }: {
   value: number | null;
   onValueChange: (value: number | null) => void;
   accessibilityLabel: string;
+  /** 聚焦时上报输入框屏幕 Y 坐标，供页面滚动避让键盘 */
+  onFocus?: (windowY: number | null) => void;
 }) {
   const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
+  const inputRef = useRef<TextInputInstance>(null);
   const [draft, setDraft] = useState(value == null ? '' : String(value));
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -112,6 +125,7 @@ function PlanTargetField({
   return (
     <View style={[styles.targetFieldBox, focused && styles.targetFieldFocused]}>
       <TextInput
+        ref={inputRef}
         value={draft}
         onChangeText={(text) => {
           const cleaned = text.replace(/[^\d]/g, '');
@@ -126,6 +140,14 @@ function PlanTargetField({
         onFocus={() => {
           focusedRef.current = true;
           setFocused(true);
+          if (onFocus) {
+            const input = inputRef.current;
+            if (input && typeof input.measureInWindow === 'function') {
+              input.measureInWindow((_x: number, y: number) => onFocus(y));
+            } else {
+              onFocus(null);
+            }
+          }
         }}
         onBlur={() => {
           focusedRef.current = false;
@@ -216,6 +238,11 @@ export default function PlanDetailScreen() {
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollOffsetRef = useRef(0);
+  const keyboardHeightRef = useRef(0);
+  const lastFocusedWindowYRef = useRef<number | null>(null);
 
   const [shareVisible, setShareVisible] = useState(false);
   const [shareBusy, setShareBusy] = useState<'file' | 'clipboard' | null>(null);
@@ -239,6 +266,54 @@ export default function PlanDetailScreen() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 监听键盘弹出 / 收起：为计划详情滚动区动态追加底部留白，并把输入框滚入可视区中上部
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      const height = event.endCoordinates.height;
+      keyboardHeightRef.current = height;
+      setKeyboardHeight(height);
+      measureCurrentlyFocusedInput((windowY) => {
+        if (windowY != null) {
+          lastFocusedWindowYRef.current = windowY;
+        }
+        scrollFieldIntoView({
+          scrollRef,
+          offsetY: scrollOffsetRef.current,
+          windowY: windowY ?? lastFocusedWindowYRef.current,
+          keyboardHeight: height,
+          topRatio: 0.3,
+        });
+      });
+    });
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardHeightRef.current = 0;
+      setKeyboardHeight(0);
+      lastFocusedWindowYRef.current = null;
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
+  const handleFieldFocus = useCallback((windowY: number | null) => {
+    lastFocusedWindowYRef.current = windowY;
+    scrollFieldIntoView({
+      scrollRef,
+      offsetY: scrollOffsetRef.current,
+      windowY,
+      keyboardHeight: keyboardHeightRef.current,
+      topRatio: 0.3,
+    });
+  }, []);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    },
+    []
+  );
 
   useEffect(() => {
     if (!planId) {
@@ -821,10 +896,19 @@ export default function PlanDetailScreen() {
       </View>
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          keyboardHeight > 0 && {
+            paddingBottom:
+              spacing.xl + keyboardHeight + insets.bottom + 120,
+          },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
       >
         <Pressable
           onPress={handleOpenShare}
@@ -976,6 +1060,7 @@ export default function PlanDetailScreen() {
                         onValueChange={(value) =>
                           handleTargetChange(item, { targetSets: value })
                         }
+                        onFocus={handleFieldFocus}
                       />
                     </View>
                     <View style={styles.targetCell}>
@@ -990,16 +1075,20 @@ export default function PlanDetailScreen() {
                         onValueChange={(value) =>
                           handleTargetChange(item, { targetReps: value })
                         }
+                        onFocus={handleFieldFocus}
                       />
                     </View>
                     <View style={styles.targetCell}>
-                      <Text style={styles.targetLabel}>休息（秒）</Text>
-                      <PlanTargetField
+                      <Text style={styles.targetLabel}>组间休息</Text>
+                      <RestDurationPicker
                         value={target.restSeconds}
-                        accessibilityLabel={`${item.exercise.name} 休息秒数`}
-                        onValueChange={(value) =>
-                          handleTargetChange(item, { restSeconds: value })
+                        placeholder="未设置"
+                        accessibilityLabel={`${item.exercise.name} 组间休息`}
+                        onValueChange={(seconds) =>
+                          handleTargetChange(item, { restSeconds: seconds })
                         }
+                        testID={`plan-rest-${item.planExercise.id}`}
+                        style={styles.restPickerTrigger}
                       />
                     </View>
                   </View>
@@ -1561,6 +1650,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     gap: spacing.xs,
+  },
+  restPickerTrigger: {
+    minWidth: 0,
+    width: '100%',
+    minHeight: 56,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.md,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
   },
   targetLabel: {
     fontSize: 14,

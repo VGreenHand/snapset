@@ -74,6 +74,8 @@ import {
   listSetsBySession,
   toggleSetWarmup as toggleSetWarmupRecord,
   updateSet,
+  updateSetsBatch,
+  type SetBatchUpdate,
   type SetUpdate,
 } from '../db/repositories/setRepo';
 import {
@@ -91,6 +93,7 @@ import {
 } from '../db/repositories/settingsRepo';
 import {
   cancelRestNotification,
+  cancelRestNotifications,
   scheduleRestNotification,
   triggerLightHaptic,
   triggerSuccessHaptic,
@@ -874,55 +877,52 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       return existing;
     }
 
-    const completed = await updateSet(setId, { isCompleted: true });
+    const exercise = get().exercises.find(
+      (item) => item.id === existing.exerciseId
+    );
+
+    // 当前组完成 + 同动作后续正式组字段级跟随先做纯函数判定，再合并进单次 SQLite 事务，
+    // 避免多次事务往返拖慢倒计时起跳。
+    // 仅正式组触发跟随；绝不改写 targetReps；用户手动改过的非空字段保留原值。
+    const completedDraft: WorkoutSet = { ...existing, isCompleted: true };
+    const followForwardUpdates = exercise
+      ? computeFollowForwardUpdates({
+          completedSet: completedDraft,
+          trackingType: exercise.trackingType,
+          isUnilateral: exercise.isUnilateral,
+          sets: Object.values(get().setsBySessionExercise).flat(),
+          manuallyEditedFields: manuallyEditedFieldsBySetId,
+        })
+      : [];
+    const batchUpdates: SetBatchUpdate[] = [
+      { id: setId, patch: { isCompleted: true } },
+      ...followForwardUpdates.map((update) => ({
+        id: update.setId,
+        patch: update.patch as SetUpdate,
+      })),
+    ];
+
+    const savedSets = await updateSetsBatch(batchUpdates);
+    const completed = savedSets.find((set) => set.id === setId) ?? null;
     if (!completed) {
       return null;
     }
+    const syncedSets = savedSets.filter((set) => set.id !== setId);
+    const syncedIds = new Set(syncedSets.map((set) => set.id));
+    const followedFieldCount = followForwardUpdates
+      .filter((update) => syncedIds.has(update.setId))
+      .reduce((count, update) => count + Object.keys(update.patch).length, 0);
 
-    set((state) => ({
-      setsBySessionExercise: upsertSet(state.setsBySessionExercise, completed),
-    }));
+    set((state) => {
+      let next = state.setsBySessionExercise;
+      for (const saved of savedSets) {
+        next = upsertSet(next, saved);
+      }
+      return { setsBySessionExercise: next };
+    });
 
     // 完成反馈：通知能力不可用时内部静默降级，不阻塞记组
     void triggerSuccessHaptic();
-
-    const exercise = get().exercises.find(
-      (item) => item.id === completed.exerciseId
-    );
-
-    // 正式组完成后字段级向后跟随：重量 / 助力 + 实际次数（单侧同步左右次数）+ 计时时长。
-    // 仅正式组触发；绝不改写 targetReps；用户手动改过的非空字段保留原值。
-    let followedFieldCount = 0;
-    if (exercise) {
-      const followForwardUpdates = computeFollowForwardUpdates({
-        completedSet: completed,
-        trackingType: exercise.trackingType,
-        isUnilateral: exercise.isUnilateral,
-        sets: Object.values(get().setsBySessionExercise).flat(),
-        manuallyEditedFields: manuallyEditedFieldsBySetId,
-      });
-      const syncedSets: WorkoutSet[] = [];
-      for (const update of followForwardUpdates) {
-        try {
-          const saved = await updateSet(update.setId, update.patch);
-          if (saved) {
-            syncedSets.push(saved);
-            followedFieldCount += Object.keys(update.patch).length;
-          }
-        } catch {
-          // 向后跟随是打勾后的增强；单组落盘失败不阻塞完成状态与倒计时。
-        }
-      }
-      if (syncedSets.length > 0) {
-        set((state) => {
-          let next = state.setsBySessionExercise;
-          for (const saved of syncedSets) {
-            next = upsertSet(next, saved);
-          }
-          return { setsBySessionExercise: next };
-        });
-      }
-    }
 
     const sessionExercise = get().sessionExercises.find(
       (item) => item.id === completed.sessionExerciseId
@@ -938,12 +938,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     const restStartTimestamp = Date.now();
     const restEndTimestampMs = restStartTimestamp + restSeconds * 1000;
 
-    await setRestTimerState({
-      restEndTimestamp: restEndTimestampMs,
-      restStartTimestamp,
-      restSessionId: session.id,
-      restSessionExerciseId: completed.sessionExerciseId ?? null,
-    });
+    // 尽快更新内存态并发起通知调度；倒计时状态落盘并行进行
     set({
       restStartTimestamp,
       restEndTimestampMs,
@@ -951,6 +946,12 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       remainingRestSeconds: computeRemainingRestSeconds(restEndTimestampMs),
     });
     void scheduleRestNotification(restEndTimestampMs);
+    await setRestTimerState({
+      restEndTimestamp: restEndTimestampMs,
+      restStartTimestamp,
+      restSessionId: session.id,
+      restSessionExerciseId: completed.sessionExerciseId ?? null,
+    });
     await logDiagnostic('set_completed', {
       sessionId: session.id,
       setId: completed.id,
@@ -1139,6 +1140,8 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       });
       void clearRestTimerState();
       void triggerSuccessHaptic();
+      // 前台自然归零后主动取消已调度的系统通知，避免迟到的通知补响
+      void cancelRestNotifications();
       void logDiagnostic('rest_ended', { reason: 'timer_elapsed' });
       return;
     }

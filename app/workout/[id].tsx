@@ -3,11 +3,15 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
 } from 'react-native';
 import {
   useFocusEffect,
@@ -53,6 +57,10 @@ import {
   type MuscleFilter,
 } from '../../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
+import {
+  measureCurrentlyFocusedInput,
+  scrollFieldIntoView,
+} from '../../src/ui/keyboardAvoidance';
 import { useResponsive } from '../../src/ui/responsive';
 
 interface HistoryExerciseGroup {
@@ -258,15 +266,68 @@ export default function WorkoutScreen() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [deletingHistory, setDeletingHistory] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const createAttemptedRef = useRef(false);
   const bypassAutoDiscardRef = useRef(false);
   const autoDiscardingRef = useRef(false);
   const accordionSessionIdRef = useRef<string | null>(null);
   const prevAllCompletedRef = useRef<Set<string>>(new Set());
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollOffsetRef = useRef(0);
+  const keyboardHeightRef = useRef(0);
+  const lastFocusedWindowYRef = useRef<number | null>(null);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 监听键盘弹出 / 收起：为训练组滚动区动态追加底部留白，并把当前输入框滚入可视区中上部
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      const height = event.endCoordinates.height;
+      keyboardHeightRef.current = height;
+      setKeyboardHeight(height);
+      measureCurrentlyFocusedInput((windowY) => {
+        if (windowY != null) {
+          lastFocusedWindowYRef.current = windowY;
+        }
+        scrollFieldIntoView({
+          scrollRef,
+          offsetY: scrollOffsetRef.current,
+          windowY: windowY ?? lastFocusedWindowYRef.current,
+          keyboardHeight: height,
+          topRatio: 0.3,
+        });
+      });
+    });
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardHeightRef.current = 0;
+      setKeyboardHeight(0);
+      lastFocusedWindowYRef.current = null;
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
+  const handleFieldFocus = useCallback((windowY: number | null) => {
+    lastFocusedWindowYRef.current = windowY;
+    scrollFieldIntoView({
+      scrollRef,
+      offsetY: scrollOffsetRef.current,
+      windowY,
+      keyboardHeight: keyboardHeightRef.current,
+      topRatio: 0.3,
+    });
+  }, []);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    },
+    []
+  );
 
   // 「本次不做」只属于当前进行中的训练日志；切换训练日志时清空折叠状态
   useEffect(() => {
@@ -1332,10 +1393,19 @@ export default function WorkoutScreen() {
       ) : null}
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          keyboardHeight > 0 && {
+            paddingBottom:
+              spacing.xl + keyboardHeight + insets.bottom + 180,
+          },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
       >
         {sessionExercises.length === 0 ? (
           <EmptyState
@@ -1369,9 +1439,15 @@ export default function WorkoutScreen() {
                     void toggleSetWarmup(setId).catch(() => undefined);
                   }}
                   onCompleteSet={handleCompleteSet}
+                  onUncompleteSet={(setId) => {
+                    void updateSetFields(setId, { isCompleted: false }).catch(
+                      () => undefined
+                    );
+                  }}
                   onDeleteSet={(setId) => {
                     void deleteSet(setId).catch(() => undefined);
                   }}
+                  onFieldFocus={handleFieldFocus}
                   inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
                   activePhaseKind={activePhase?.kind ?? null}
                   onUpdateTargets={(patch) => {

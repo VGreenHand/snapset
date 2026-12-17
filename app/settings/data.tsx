@@ -27,6 +27,11 @@ import {
 } from '../../src/db/repositories/backupRepo';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import {
+  getExactAlarmPermissionState,
+  requestExactAlarmPermissionState,
+  type ExactAlarmPermissionState,
+} from '../../src/services/restTimer';
+import {
   buildDiagnosticLogText,
   countDiagnosticLogs,
   listDiagnosticLogs,
@@ -115,6 +120,18 @@ function describeNotificationPermission(
   return '未授权（请点下方按钮到系统设置开启通知权限）';
 }
 
+function describeExactAlarmPermission(
+  state: ExactAlarmPermissionState
+): string {
+  if (state === 'granted') {
+    return '已授权';
+  }
+  if (state === 'denied') {
+    return '未授权';
+  }
+  return '未知';
+}
+
 async function loadLocalCounts(): Promise<LocalCounts> {
   const db = await getDatabase();
   const [sessions, sets, exercises, plans] = await Promise.all([
@@ -161,6 +178,10 @@ export default function DataBackupScreen() {
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState | null>(null);
   const [permissionLoading, setPermissionLoading] = useState(true);
+  const [exactAlarmPermission, setExactAlarmPermission] =
+    useState<ExactAlarmPermissionState>('unknown');
+  const [exactAlarmLoading, setExactAlarmLoading] = useState(true);
+  const [exactAlarmBusy, setExactAlarmBusy] = useState(false);
   const [logCount, setLogCount] = useState<number | null>(null);
   const [recentLogs, setRecentLogs] = useState<DiagnosticLogEntry[]>([]);
   const [logsLoading, setLogsLoading] = useState(true);
@@ -198,6 +219,17 @@ export default function DataBackupScreen() {
     }
   }, []);
 
+  const refreshExactAlarmPermission = useCallback(async () => {
+    try {
+      const state = await getExactAlarmPermissionState();
+      setExactAlarmPermission(state);
+    } catch {
+      setExactAlarmPermission('unknown');
+    } finally {
+      setExactAlarmLoading(false);
+    }
+  }, []);
+
   const refreshDiagnosticLogs = useCallback(async () => {
     try {
       const [count, logs] = await Promise.all([
@@ -217,8 +249,13 @@ export default function DataBackupScreen() {
   useFocusEffect(
     useCallback(() => {
       void refreshNotificationPermission();
+      void refreshExactAlarmPermission();
       void refreshDiagnosticLogs();
-    }, [refreshDiagnosticLogs, refreshNotificationPermission])
+    }, [
+      refreshDiagnosticLogs,
+      refreshExactAlarmPermission,
+      refreshNotificationPermission,
+    ])
   );
 
   const handleOpenAppSettings = async () => {
@@ -229,6 +266,28 @@ export default function DataBackupScreen() {
         '无法打开设置',
         '请手动进入系统设置 → 应用 → Workout Logger 调整通知与电池设置。'
       );
+    }
+  };
+
+  const handleExactAlarmGuide = async () => {
+    if (exactAlarmBusy) {
+      return;
+    }
+    setExactAlarmBusy(true);
+    try {
+      const state = await requestExactAlarmPermissionState();
+      setExactAlarmPermission(state);
+      setExactAlarmLoading(false);
+      // 不支持的平台或原生能力缺失时，兜底跳系统应用设置
+      if (state === 'unknown') {
+        await handleOpenAppSettings();
+      }
+    } catch {
+      setExactAlarmPermission('unknown');
+      setExactAlarmLoading(false);
+      await handleOpenAppSettings();
+    } finally {
+      setExactAlarmBusy(false);
     }
   };
 
@@ -428,10 +487,40 @@ export default function DataBackupScreen() {
                 : describeNotificationPermission(notificationPermission)}
             </Text>
           </View>
+          <View style={styles.diagRow}>
+            <Text style={styles.diagLabel}>精确闹钟</Text>
+            <Text
+              style={[
+                styles.diagValue,
+                exactAlarmPermission === 'granted'
+                  ? styles.diagOk
+                  : exactAlarmPermission === 'denied'
+                    ? styles.diagWarn
+                    : undefined,
+              ]}
+              numberOfLines={2}
+              maxFontSizeMultiplier={1.2}
+            >
+              {exactAlarmLoading
+                ? '正在检查…'
+                : describeExactAlarmPermission(exactAlarmPermission)}
+            </Text>
+          </View>
           <Text style={styles.cardHint}>
-            Android 12+ 精确闹钟：请在系统设置中允许「闹钟和提醒」，否则后台到点提醒可能延后。Android
+            Android 12+ 精确闹钟：若未授权，可先点「申请精确闹钟权限」在系统设置中允许「闹钟和提醒」，否则后台到点提醒可能延后。Android
             厂商机型还需把 Workout Logger 设为「电池无限制 / 允许后台运行」，避免省电策略拦截倒计时通知。
           </Text>
+          <SecondaryButton
+            label={
+              exactAlarmPermission === 'granted'
+                ? '精确闹钟已授权'
+                : '申请精确闹钟权限'
+            }
+            loading={exactAlarmBusy}
+            disabled={exactAlarmBusy || exactAlarmPermission === 'granted'}
+            onPress={() => void handleExactAlarmGuide()}
+            accessibilityLabel="申请精确闹钟权限"
+          />
           <SecondaryButton
             label="打开系统应用设置"
             onPress={() => void handleOpenAppSettings()}

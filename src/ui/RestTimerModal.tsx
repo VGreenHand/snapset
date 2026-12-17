@@ -1,42 +1,42 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  DURATION_STEP_LARGE_SECONDS,
-  DURATION_STEP_SMALL_SECONDS,
-  WEIGHT_STEP_LARGE_KG,
-  WEIGHT_STEP_SMALL_KG,
-  stepDuration,
-  stepWeight,
-} from '../domain/workout';
 import type { SetUpdate } from '../db/repositories/setRepo';
 import { useWorkoutStore } from '../store/workoutStore';
 import type { Exercise, SessionExercise, WorkoutSet } from '../types/domain';
-import { formatClock, formatKg } from './format';
+import { NumberField } from './components';
+import { formatClock } from './format';
+import { formatRestDurationLabel } from './RestDurationPicker';
+import {
+  measureCurrentlyFocusedInput,
+  scrollFieldIntoView,
+} from './keyboardAvoidance';
 import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
-/** 一行紧凑常用档：1:00 / 1:30 / 2:00 / 3:00（秒） */
-export const REST_TIMER_PRESET_SECONDS = [60, 90, 120, 180] as const;
-
-/** 预设按钮文案：1:00 / 1:30 / 2:00 / 3:00 */
-function formatPresetSeconds(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
-  return `${minutes}:${String(remainder).padStart(2, '0')}`;
-}
+/** 快捷休息时长档位（秒）：1:00 ~ 5:00，每 30 秒一档，共 9 档 */
+export const REST_TIMER_PRESET_SECONDS = [
+  60, 90, 120, 150, 180, 210, 240, 270, 300,
+] as const;
 
 const EMPTY_SKIPPED_IDS: readonly string[] = [];
+const BODY_KEYBOARD_EXTRA_PADDING = 160;
 
 export interface RestTimerModalProps {
   visible: boolean;
@@ -108,109 +108,15 @@ function formatNextSetLabel(info: NextSetInfo): string {
   return `第 ${info.displayIndex}/${total} 组`;
 }
 
-function formatNextWeight(set: WorkoutSet, trackingType: Exercise['trackingType']): string {
-  if (trackingType === 'assist_reps') {
-    return set.assistWeightKg == null ? '—' : `${formatKg(set.assistWeightKg)} kg`;
-  }
-  if (set.weightKg == null) {
-    return '—';
-  }
-  return set.weightKg === 0 ? '自重' : `${formatKg(set.weightKg)} kg`;
-}
-
-function getNextReps(set: WorkoutSet, exercise: Exercise): number {
-  if (exercise.isUnilateral) {
-    return set.repsLeft ?? set.repsRight ?? set.reps ?? set.targetReps ?? 0;
-  }
-  return set.reps ?? set.targetReps ?? 0;
-}
-
-function formatNextReps(set: WorkoutSet, exercise: Exercise): string {
-  if (exercise.isUnilateral) {
-    const left = set.repsLeft ?? set.reps ?? set.targetReps;
-    const right = set.repsRight ?? set.reps ?? set.targetReps;
-    if (left == null && right == null) {
-      return '— 次/侧';
-    }
-    return `${left ?? 0}/${right ?? 0} 次/侧`;
-  }
-  const reps = set.reps ?? set.targetReps;
-  return reps == null ? '— 次' : `${reps} 次`;
-}
-
-interface QuickAdjustAction {
-  key: string;
-  label: string;
-  accessibilityLabel: string;
-  onPress: () => void;
-}
-
-function QuickAdjustRow({
-  label,
-  value,
-  actions,
-}: {
-  label: string;
-  value: string;
-  actions: readonly QuickAdjustAction[];
-}) {
-  const { rf } = useResponsive();
-  return (
-    <View style={styles.quickGroup}>
-      <View style={styles.quickHeader}>
-        <Text
-          style={[styles.quickLabel, { fontSize: rf(13) }]}
-          numberOfLines={1}
-          maxFontSizeMultiplier={1.2}
-        >
-          {label}
-        </Text>
-        <Text
-          style={[styles.quickValue, { fontSize: rf(17) }]}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.7}
-          maxFontSizeMultiplier={1.2}
-        >
-          {value}
-        </Text>
-      </View>
-      <View style={styles.quickActionsRow}>
-        {actions.map((action) => (
-          <Pressable
-            key={action.key}
-            onPress={action.onPress}
-            accessibilityRole="button"
-            accessibilityLabel={action.accessibilityLabel}
-            style={({ pressed }) => [
-              styles.quickButton,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text
-              style={[styles.quickButtonLabel, { fontSize: rf(15) }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.7}
-              maxFontSizeMultiplier={1.2}
-            >
-              {action.label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
-  );
-}
-
 /**
  * 大屏组间休息倒计时弹窗：
  * - 顶部轻量开关「正式组自动大屏」，控制正式组完成后是否自动打开本弹窗；
  * - 超大号 mm:ss 剩余时间，字号按屏幕宽度缩放并自动收缩防溢出；
- * - 下一组快捷卡片：展示下一个未完成组的动作、组序号与预设重量 / 次数 / 助力 / 时长，
- *   支持单手微调并用「完成下一组」直接落盘打勾、开启新一轮倒计时；
+ * - 下一组快捷卡片：展示下一个未完成组的动作、组序号，并用并排自填输入框
+ *   直接修改负重 / 助力 kg、次数 / 单侧左右次数、时长秒，点「完成下一组」落盘打勾；
+ * - 自填区由 KeyboardAvoidingView + ScrollView 承载，聚焦时滚动到可视区中上部；
  * - [-30s] [+30s] [结束休息] 在现有结束时间戳上加减 / 立即清空，不重置已流逝时间；
- * - 一行紧凑常用档 1:00 / 1:30 / 2:00 / 3:00。
+ * - 横向可滚动快捷时长胶囊条 1:00 ~ 5:00（半分钟间隔）并高亮当前档位。
  */
 export function RestTimerModal({
   visible,
@@ -220,6 +126,8 @@ export function RestTimerModal({
   const insets = useSafeAreaInsets();
   const { rf } = useResponsive();
   const remainingRestSeconds = useWorkoutStore((state) => state.remainingRestSeconds);
+  const restEndTimestampMs = useWorkoutStore((state) => state.restEndTimestampMs);
+  const restStartTimestamp = useWorkoutStore((state) => state.restStartTimestamp);
   const adjustRest = useWorkoutStore((state) => state.adjustRest);
   const extendRest = useWorkoutStore((state) => state.extendRest);
   const skipRest = useWorkoutStore((state) => state.skipRest);
@@ -236,6 +144,11 @@ export function RestTimerModal({
     (state) => state.setAutoOpenRestModal
   );
   const [completing, setCompleting] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const bodyScrollRef = useRef<ScrollViewInstance>(null);
+  const bodyScrollOffsetRef = useRef(0);
+  const keyboardHeightRef = useRef(0);
+  const lastFocusedWindowYRef = useRef<number | null>(null);
 
   const nextSet = useMemo(
     () =>
@@ -254,6 +167,55 @@ export function RestTimerModal({
     }
   }, [visible, remainingRestSeconds, onClose]);
 
+  // 监听键盘弹出 / 收起：追加底部留白，并把聚焦输入框滚入可视区中上部
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      const height = event.endCoordinates.height;
+      keyboardHeightRef.current = height;
+      setKeyboardHeight(height);
+      measureCurrentlyFocusedInput((windowY) => {
+        if (windowY != null) {
+          lastFocusedWindowYRef.current = windowY;
+        }
+        const targetY = windowY ?? lastFocusedWindowYRef.current;
+        scrollFieldIntoView({
+          scrollRef: bodyScrollRef,
+          offsetY: bodyScrollOffsetRef.current,
+          windowY: targetY,
+          keyboardHeight: height,
+          topRatio: 0.35,
+        });
+      });
+    });
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardHeightRef.current = 0;
+      setKeyboardHeight(0);
+      lastFocusedWindowYRef.current = null;
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
+  const handleFieldFocus = useCallback((windowY: number | null) => {
+    lastFocusedWindowYRef.current = windowY;
+    scrollFieldIntoView({
+      scrollRef: bodyScrollRef,
+      offsetY: bodyScrollOffsetRef.current,
+      windowY,
+      keyboardHeight: keyboardHeightRef.current,
+      topRatio: 0.35,
+    });
+  }, []);
+
+  const handleBodyScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      bodyScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    },
+    []
+  );
+
   const handleEndRest = () => {
     void skipRest()
       .catch(() => undefined)
@@ -267,41 +229,31 @@ export function RestTimerModal({
     void updateSetFields(nextSet.set.id, patch).catch(() => undefined);
   };
 
-  const handleWeightStep = (delta: number) => {
+  const handleWeightChange = (value: number | null) => {
     if (!nextSet) {
       return;
     }
-    if (nextSet.exercise.trackingType === 'weight_reps') {
-      applySetPatch({
-        weightKg: stepWeight(nextSet.set.weightKg ?? 0, delta),
-      });
-    } else if (nextSet.exercise.trackingType === 'assist_reps') {
-      applySetPatch({
-        assistWeightKg: stepWeight(nextSet.set.assistWeightKg ?? 0, delta),
-      });
-    }
-  };
-
-  const handleRepsStep = (delta: number) => {
-    if (!nextSet) {
-      return;
-    }
-    const currentReps = getNextReps(nextSet.set, nextSet.exercise);
-    const nextReps = Math.max(0, Math.round(currentReps + delta));
-    if (nextSet.exercise.isUnilateral) {
-      // 单侧动作同步调整左右次数，保持两侧一致
-      applySetPatch({ reps: nextReps, repsLeft: nextReps, repsRight: nextReps });
+    if (nextSet.exercise.trackingType === 'assist_reps') {
+      applySetPatch({ assistWeightKg: value });
     } else {
-      applySetPatch({ reps: nextReps });
+      applySetPatch({ weightKg: value });
     }
   };
 
-  const handleDurationStep = (delta: number) => {
-    if (!nextSet) {
-      return;
-    }
-    const current = nextSet.set.durationSeconds ?? nextSet.set.targetReps ?? 0;
-    applySetPatch({ durationSeconds: stepDuration(current, delta) });
+  const handleRepsChange = (value: number | null) => {
+    applySetPatch({ reps: value });
+  };
+
+  const handleRepsLeftChange = (value: number | null) => {
+    applySetPatch({ repsLeft: value });
+  };
+
+  const handleRepsRightChange = (value: number | null) => {
+    applySetPatch({ repsRight: value });
+  };
+
+  const handleDurationChange = (value: number | null) => {
+    applySetPatch({ durationSeconds: value });
   };
 
   const handleCompleteNext = () => {
@@ -314,78 +266,22 @@ export function RestTimerModal({
       .finally(() => setCompleting(false));
   };
 
-  const weightActions: readonly QuickAdjustAction[] = [
-    {
-      key: 'weight-minus-large',
-      label: '−5',
-      accessibilityLabel: '减轻 5 公斤',
-      onPress: () => handleWeightStep(-WEIGHT_STEP_LARGE_KG),
-    },
-    {
-      key: 'weight-minus-small',
-      label: '−2.5',
-      accessibilityLabel: '减轻 2.5 公斤',
-      onPress: () => handleWeightStep(-WEIGHT_STEP_SMALL_KG),
-    },
-    {
-      key: 'weight-plus-small',
-      label: '+2.5',
-      accessibilityLabel: '增加 2.5 公斤',
-      onPress: () => handleWeightStep(WEIGHT_STEP_SMALL_KG),
-    },
-    {
-      key: 'weight-plus-large',
-      label: '+5',
-      accessibilityLabel: '增加 5 公斤',
-      onPress: () => handleWeightStep(WEIGHT_STEP_LARGE_KG),
-    },
-  ];
-
-  const repsActions: readonly QuickAdjustAction[] = [
-    {
-      key: 'reps-minus-one',
-      label: '−1',
-      accessibilityLabel: '减少 1 次',
-      onPress: () => handleRepsStep(-1),
-    },
-    {
-      key: 'reps-plus-one',
-      label: '+1',
-      accessibilityLabel: '增加 1 次',
-      onPress: () => handleRepsStep(1),
-    },
-  ];
-
-  const durationActions: readonly QuickAdjustAction[] = [
-    {
-      key: 'duration-minus-large',
-      label: '−30s',
-      accessibilityLabel: '减少 30 秒',
-      onPress: () => handleDurationStep(-DURATION_STEP_LARGE_SECONDS),
-    },
-    {
-      key: 'duration-minus-small',
-      label: '−15s',
-      accessibilityLabel: '减少 15 秒',
-      onPress: () => handleDurationStep(-DURATION_STEP_SMALL_SECONDS),
-    },
-    {
-      key: 'duration-plus-small',
-      label: '+15s',
-      accessibilityLabel: '增加 15 秒',
-      onPress: () => handleDurationStep(DURATION_STEP_SMALL_SECONDS),
-    },
-    {
-      key: 'duration-plus-large',
-      label: '+30s',
-      accessibilityLabel: '增加 30 秒',
-      onPress: () => handleDurationStep(DURATION_STEP_LARGE_SECONDS),
-    },
-  ];
-
   const handleToggleAutoOpen = (value: boolean) => {
     void setAutoOpenRestModal(value).catch(() => undefined);
   };
+
+  const currentPresetSeconds = useMemo(() => {
+    if (restStartTimestamp != null && restEndTimestampMs != null) {
+      return Math.round((restEndTimestampMs - restStartTimestamp) / 1000);
+    }
+    return remainingRestSeconds;
+  }, [remainingRestSeconds, restEndTimestampMs, restStartTimestamp]);
+
+  const bodyBottomPadding =
+    spacing.md +
+    (keyboardHeight > 0
+      ? keyboardHeight + BODY_KEYBOARD_EXTRA_PADDING + insets.bottom
+      : 0);
 
   return (
     <Modal
@@ -395,7 +291,10 @@ export function RestTimerModal({
       statusBarTranslucent
       onRequestClose={onClose}
     >
-      <View style={styles.backdrop}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.backdrop}
+      >
         <View
           style={[
             styles.panel,
@@ -438,9 +337,17 @@ export function RestTimerModal({
           </View>
 
           <ScrollView
+            ref={bodyScrollRef}
             style={styles.body}
-            contentContainerStyle={styles.bodyContent}
+            contentContainerStyle={[
+              styles.bodyContent,
+              { paddingBottom: bodyBottomPadding },
+            ]}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            scrollEventThrottle={16}
+            onScroll={handleBodyScroll}
           >
             <View style={styles.clockArea}>
               <Text
@@ -489,38 +396,140 @@ export function RestTimerModal({
 
                   {nextSet.exercise.trackingType === 'weight_reps' ||
                   nextSet.exercise.trackingType === 'assist_reps' ? (
-                    <QuickAdjustRow
-                      label={
-                        nextSet.exercise.trackingType === 'assist_reps'
-                          ? '助力'
-                          : '负重'
-                      }
-                      value={formatNextWeight(
-                        nextSet.set,
-                        nextSet.exercise.trackingType
+                    <View style={styles.nextFieldsRow}>
+                      <View style={styles.nextField}>
+                        <Text
+                          style={styles.nextFieldLabel}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
+                        >
+                          {nextSet.exercise.trackingType === 'assist_reps'
+                            ? '助力（kg）'
+                            : '负重（kg）'}
+                        </Text>
+                        <NumberField
+                          value={
+                            nextSet.exercise.trackingType === 'assist_reps'
+                              ? nextSet.set.assistWeightKg
+                              : nextSet.set.weightKg
+                          }
+                          onValueChange={handleWeightChange}
+                          accessibilityLabel={
+                            nextSet.exercise.trackingType === 'assist_reps'
+                              ? '下一组助力（公斤）'
+                              : '下一组负重（公斤）'
+                          }
+                          placeholder="0"
+                          suffix="kg"
+                          testID="rest-next-weight"
+                          onFocus={handleFieldFocus}
+                          inputStyle={styles.nextFieldInput}
+                          style={styles.nextNumberField}
+                        />
+                      </View>
+                      {nextSet.exercise.isUnilateral ? (
+                        <>
+                          <View style={styles.nextField}>
+                            <Text
+                              style={styles.nextFieldLabel}
+                              numberOfLines={1}
+                              maxFontSizeMultiplier={1.2}
+                            >
+                              左（次）
+                            </Text>
+                            <NumberField
+                              value={
+                                nextSet.set.repsLeft ??
+                                nextSet.set.reps ??
+                                nextSet.set.targetReps
+                              }
+                              onValueChange={handleRepsLeftChange}
+                              accessibilityLabel="下一组左侧次数"
+                              placeholder="0"
+                              suffix="次"
+                              integerOnly
+                              testID="rest-next-reps-left"
+                              onFocus={handleFieldFocus}
+                              inputStyle={styles.nextFieldInput}
+                              style={styles.nextNumberField}
+                            />
+                          </View>
+                          <View style={styles.nextField}>
+                            <Text
+                              style={styles.nextFieldLabel}
+                              numberOfLines={1}
+                              maxFontSizeMultiplier={1.2}
+                            >
+                              右（次）
+                            </Text>
+                            <NumberField
+                              value={
+                                nextSet.set.repsRight ??
+                                nextSet.set.reps ??
+                                nextSet.set.targetReps
+                              }
+                              onValueChange={handleRepsRightChange}
+                              accessibilityLabel="下一组右侧次数"
+                              placeholder="0"
+                              suffix="次"
+                              integerOnly
+                              testID="rest-next-reps-right"
+                              onFocus={handleFieldFocus}
+                              inputStyle={styles.nextFieldInput}
+                              style={styles.nextNumberField}
+                            />
+                          </View>
+                        </>
+                      ) : (
+                        <View style={styles.nextField}>
+                          <Text
+                            style={styles.nextFieldLabel}
+                            numberOfLines={1}
+                            maxFontSizeMultiplier={1.2}
+                          >
+                            次数
+                          </Text>
+                          <NumberField
+                            value={nextSet.set.reps ?? nextSet.set.targetReps}
+                            onValueChange={handleRepsChange}
+                            accessibilityLabel="下一组次数"
+                            placeholder="0"
+                            suffix="次"
+                            integerOnly
+                            testID="rest-next-reps"
+                            onFocus={handleFieldFocus}
+                            inputStyle={styles.nextFieldInput}
+                            style={styles.nextNumberField}
+                          />
+                        </View>
                       )}
-                      actions={weightActions}
-                    />
-                  ) : null}
-
-                  {nextSet.exercise.trackingType !== 'duration' ? (
-                    <QuickAdjustRow
-                      label={
-                        nextSet.exercise.isUnilateral ? '次数（每侧）' : '次数'
-                      }
-                      value={formatNextReps(nextSet.set, nextSet.exercise)}
-                      actions={repsActions}
-                    />
+                    </View>
                   ) : (
-                    <QuickAdjustRow
-                      label="时长"
-                      value={formatClock(
-                        nextSet.set.durationSeconds ??
-                          nextSet.set.targetReps ??
-                          0
-                      )}
-                      actions={durationActions}
-                    />
+                    <View style={styles.nextFieldsRow}>
+                      <View style={styles.nextField}>
+                        <Text
+                          style={styles.nextFieldLabel}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
+                        >
+                          时长（秒）
+                        </Text>
+                        <NumberField
+                          value={
+                            nextSet.set.durationSeconds ?? nextSet.set.targetReps
+                          }
+                          onValueChange={handleDurationChange}
+                          accessibilityLabel="下一组时长（秒）"
+                          placeholder="0"
+                          suffix="秒"
+                          integerOnly
+                          testID="rest-next-duration"
+                          onFocus={handleFieldFocus}
+                          inputStyle={styles.nextFieldInput}
+                          style={styles.nextNumberField}
+                        />
+                      </View>
+                    </View>
                   )}
 
                   <Pressable
@@ -641,22 +650,34 @@ export function RestTimerModal({
             >
               快捷时长
             </Text>
-            <View style={styles.presetRow}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.presetRow}
+              keyboardShouldPersistTaps="handled"
+            >
               {REST_TIMER_PRESET_SECONDS.map((seconds) => {
-                const label = formatPresetSeconds(seconds);
+                const label = formatRestDurationLabel(seconds);
+                const selected = currentPresetSeconds === seconds;
                 return (
                   <Pressable
                     key={seconds}
                     onPress={() => void setRestDuration(seconds)}
                     accessibilityRole="button"
                     accessibilityLabel={`设为 ${label}`}
+                    accessibilityState={{ selected }}
+                    testID={`rest-preset-${seconds}`}
                     style={({ pressed }) => [
                       styles.presetButton,
+                      selected && styles.presetButtonSelected,
                       pressed && styles.pressed,
                     ]}
                   >
                     <Text
-                      style={styles.presetButtonLabel}
+                      style={[
+                        styles.presetButtonLabel,
+                        selected && styles.presetButtonLabelSelected,
+                      ]}
                       numberOfLines={1}
                       adjustsFontSizeToFit
                       maxFontSizeMultiplier={1.2}
@@ -666,10 +687,10 @@ export function RestTimerModal({
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -784,48 +805,29 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.text,
   },
-  quickGroup: {
-    gap: spacing.xs,
-  },
-  quickHeader: {
+  nextFieldsRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    alignItems: 'flex-end',
     gap: spacing.sm,
   },
-  quickLabel: {
-    flexShrink: 0,
+  nextField: {
+    flex: 1,
+    minWidth: 0,
+    gap: spacing.xs,
+  },
+  nextFieldLabel: {
+    fontSize: 12,
     fontWeight: '700',
     color: colors.textMuted,
   },
-  quickValue: {
-    flex: 1,
-    fontWeight: '800',
-    color: colors.text,
-    textAlign: 'right',
-    fontVariant: ['tabular-nums'],
-  },
-  quickActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  quickButton: {
-    flex: 1,
+  nextNumberField: {
     minWidth: 0,
-    minHeight: MIN_TOUCH_SIZE,
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.xs,
+    width: '100%',
+    minHeight: 52,
   },
-  quickButtonLabel: {
+  nextFieldInput: {
+    fontSize: 20,
     fontWeight: '800',
-    color: colors.text,
-    fontVariant: ['tabular-nums'],
   },
   nextCompleteButton: {
     minHeight: 52,
@@ -905,25 +907,33 @@ const styles = StyleSheet.create({
   },
   presetRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.sm,
+    paddingVertical: spacing.xs,
   },
   presetButton: {
-    flex: 1,
-    minWidth: 0,
     minHeight: MIN_TOUCH_SIZE,
-    borderRadius: radius.md,
+    minWidth: 64,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: spacing.xs,
+  },
+  presetButtonSelected: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
   },
   presetButtonLabel: {
     fontSize: 16,
     fontWeight: '700',
     color: colors.text,
     fontVariant: ['tabular-nums'],
+  },
+  presetButtonLabelSelected: {
+    color: colors.surface,
   },
   pressed: {
     opacity: 0.6,

@@ -166,7 +166,7 @@ function isRestTimerRequest(
  * 取消当前进程记录的通知 + 清理所有带休息标记的遗留通知。
  * 杀进程后内存里的 id 会丢失，因此必须回查系统里已调度的通知。
  */
-async function cancelRestNotifications(): Promise<void> {
+export async function cancelRestNotifications(): Promise<void> {
   const pending: Promise<void>[] = [];
   let cancelledCount = 0;
 
@@ -268,6 +268,8 @@ export async function scheduleRestNotification(
           date: restEndTimestampMs,
           channelId:
             Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
+          // Android 走 AlarmManager.setAlarmClock()，避免 Doze / 厂商省电延迟
+          delivery: 'alarmClock',
         },
       });
       void logDiagnostic('rest_scheduled', {
@@ -287,6 +289,79 @@ export async function scheduleRestNotification(
       );
     }
   });
+}
+
+/** Android 精确闹钟权限状态（未知用于非 Android / 原生能力缺失 / 测试 mock 缺失兜底） */
+export type ExactAlarmPermissionState = 'granted' | 'denied' | 'unknown';
+
+function mapExactAlarmPermissionResponse(
+  response: unknown
+): ExactAlarmPermissionState {
+  if (response == null || typeof response !== 'object') {
+    return 'unknown';
+  }
+  const candidate = response as { granted?: unknown; status?: unknown };
+  if (candidate.granted === true || candidate.status === 'granted') {
+    return 'granted';
+  }
+  if (
+    candidate.granted === false ||
+    candidate.status === 'denied' ||
+    candidate.status === 'undetermined'
+  ) {
+    return 'denied';
+  }
+  return 'unknown';
+}
+
+/**
+ * 查询 Android 精确闹钟授权状态。
+ * 非 Android、原生方法缺失或调用失败时安全降级为 unknown，不抛错。
+ */
+export async function getExactAlarmPermissionState(): Promise<ExactAlarmPermissionState> {
+  if (Platform.OS !== 'android') {
+    return 'unknown';
+  }
+  try {
+    if (typeof Notifications.getExactAlarmPermissionsAsync !== 'function') {
+      return 'unknown';
+    }
+    const response = await Notifications.getExactAlarmPermissionsAsync();
+    return mapExactAlarmPermissionResponse(response);
+  } catch (error: unknown) {
+    void logDiagnostic(
+      'exact_alarm_permission_check_failed',
+      { error: error instanceof Error ? error.message : String(error) },
+      'warn'
+    );
+    return 'unknown';
+  }
+}
+
+/**
+ * 申请 Android 精确闹钟权限（打开系统精确闹钟授权页，返回后 resolve 当前授权结果）。
+ * 非 Android、原生方法缺失或调用失败时返回 unknown，由调用方兜底跳系统应用设置。
+ */
+export async function requestExactAlarmPermissionState(): Promise<ExactAlarmPermissionState> {
+  if (Platform.OS !== 'android') {
+    return 'unknown';
+  }
+  try {
+    if (typeof Notifications.requestExactAlarmPermissionsAsync !== 'function') {
+      return 'unknown';
+    }
+    const response = await Notifications.requestExactAlarmPermissionsAsync();
+    const state = mapExactAlarmPermissionResponse(response);
+    void logDiagnostic('exact_alarm_permission_request', { state });
+    return state;
+  } catch (error: unknown) {
+    void logDiagnostic(
+      'exact_alarm_permission_request_failed',
+      { error: error instanceof Error ? error.message : String(error) },
+      'warn'
+    );
+    return 'unknown';
+  }
 }
 
 /** 取消休息提醒；失败静默 */

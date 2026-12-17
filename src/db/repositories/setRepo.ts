@@ -182,43 +182,77 @@ export async function getSetById(
   return row ? mapWorkoutSetRow(row) : null;
 }
 
+/** 在既有事务内应用单条局部更新；isCompleted 切换时自动维护 completed_at，并始终刷新 updated_at */
+async function applySetUpdate(
+  db: SQLiteDatabase,
+  id: string,
+  patch: SetUpdate
+): Promise<WorkoutSet | null> {
+  const timestamp = nowIso();
+  const assignments: string[] = [];
+  const params: (string | number | null)[] = [];
+
+  for (const key of Object.keys(patch) as (keyof SetUpdate)[]) {
+    const value = patch[key];
+    if (value === undefined) {
+      continue;
+    }
+    assignments.push(`${SET_UPDATE_COLUMNS[key]} = ?`);
+    if (typeof value === 'boolean') {
+      params.push(value ? 1 : 0);
+    } else {
+      params.push(value);
+    }
+  }
+
+  if (patch.isCompleted !== undefined && patch.completedAt === undefined) {
+    assignments.push('completed_at = ?');
+    params.push(patch.isCompleted ? timestamp : null);
+  }
+
+  assignments.push('updated_at = ?');
+  params.push(timestamp, id);
+
+  const result = await db.runAsync(
+    `UPDATE workout_sets SET ${assignments.join(', ')}
+     WHERE id = ? AND deleted_at IS NULL`,
+    params
+  );
+  if (result.changes === 0) {
+    return null;
+  }
+  return getSetById(id, db);
+}
+
 /** 局部更新；isCompleted 切换时自动维护 completed_at，并始终刷新 updated_at */
 export async function updateSet(id: string, patch: SetUpdate): Promise<WorkoutSet | null> {
+  return withTransactionAsync((db) => applySetUpdate(db, id, patch));
+}
+
+export interface SetBatchUpdate {
+  id: string;
+  patch: SetUpdate;
+}
+
+/**
+ * 单事务批量局部更新：把当前组完成与同动作后续组跟随更新合并进同一次 SQLite 事务，
+ * 任一语句失败整体回滚；返回成功更新的训练组（已软删除 / 不存在的行会被跳过）。
+ */
+export async function updateSetsBatch(
+  updates: readonly SetBatchUpdate[]
+): Promise<WorkoutSet[]> {
+  if (updates.length === 0) {
+    return [];
+  }
   return withTransactionAsync(async (db) => {
-    const timestamp = nowIso();
-    const assignments: string[] = [];
-    const params: (string | number | null)[] = [];
-
-    for (const key of Object.keys(patch) as (keyof SetUpdate)[]) {
-      const value = patch[key];
-      if (value === undefined) {
-        continue;
-      }
-      assignments.push(`${SET_UPDATE_COLUMNS[key]} = ?`);
-      if (typeof value === 'boolean') {
-        params.push(value ? 1 : 0);
-      } else {
-        params.push(value);
+    const saved: WorkoutSet[] = [];
+    for (const update of updates) {
+      const updated = await applySetUpdate(db, update.id, update.patch);
+      if (updated) {
+        saved.push(updated);
       }
     }
-
-    if (patch.isCompleted !== undefined && patch.completedAt === undefined) {
-      assignments.push('completed_at = ?');
-      params.push(patch.isCompleted ? timestamp : null);
-    }
-
-    assignments.push('updated_at = ?');
-    params.push(timestamp, id);
-
-    const result = await db.runAsync(
-      `UPDATE workout_sets SET ${assignments.join(', ')}
-       WHERE id = ? AND deleted_at IS NULL`,
-      params
-    );
-    if (result.changes === 0) {
-      return null;
-    }
-    return getSetById(id, db);
+    return saved;
   });
 }
 

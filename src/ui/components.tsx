@@ -12,6 +12,7 @@ import {
   View,
   type StyleProp,
   type TextInputInstance,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -334,6 +335,9 @@ export function NumberField({
   accessibilityLabel,
   integerOnly = false,
   style,
+  inputStyle,
+  testID,
+  onFocus,
 }: {
   value: number | null;
   onValueChange: (value: number | null) => void;
@@ -343,9 +347,14 @@ export function NumberField({
   /** 仅接受整数：使用 number-pad 并过滤小数输入 */
   integerOnly?: boolean;
   style?: StyleProp<ViewStyle>;
+  inputStyle?: StyleProp<TextStyle>;
+  testID?: string;
+  /** 获得焦点时回调输入框在屏幕坐标系中的顶部位置，供页面平滑滚动避让键盘 */
+  onFocus?: (windowY: number | null) => void;
 }) {
   const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
+  const inputRef = useRef<TextInputInstance>(null);
   const [draft, setDraft] = useState(value == null ? '' : String(value));
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -359,6 +368,8 @@ export function NumberField({
   return (
     <View style={[styles.numberField, focused && styles.numberFieldFocused, style]}>
       <TextInput
+        ref={inputRef}
+        testID={testID}
         value={draft}
         onChangeText={(text) => {
           const cleaned = integerOnly
@@ -375,6 +386,14 @@ export function NumberField({
         onFocus={() => {
           focusedRef.current = true;
           setFocused(true);
+          if (onFocus) {
+            const input = inputRef.current;
+            if (input && typeof input.measureInWindow === 'function') {
+              input.measureInWindow((_x: number, y: number) => onFocus(y));
+            } else {
+              onFocus(null);
+            }
+          }
         }}
         onBlur={() => {
           focusedRef.current = false;
@@ -390,7 +409,7 @@ export function NumberField({
         placeholderTextColor={colors.textFaint}
         accessibilityLabel={accessibilityLabel}
         maxFontSizeMultiplier={1.2}
-        style={styles.numberInput}
+        style={[styles.numberInput, inputStyle]}
       />
       {suffix ? (
         <Text

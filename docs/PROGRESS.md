@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 后续 5 项已确认体验优化与回归加固已实现，待用户 / 真机验收（来源：流水 14）；M4 架构已按 ADR 0004 收敛，保持待启动（来源：流水 13）
-- 当前状态：🔶 待验收（流水 14：次数 / 时长向后跟随与动作级休息覆盖、训练计划一键同步条、后台倒计时可靠性加固与诊断引导、本地诊断日志收集 / 导出、训练页动作手风琴折叠卡片）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 14）
-- 最近刷新：流水 14（来源：流水 14）
-- 最新基线：完成 5 项已确认优化与回归单测；`npm run typecheck` 退出码 `0`，Jest **17 套件 / 187 用例**全通过；倒计时 UI 字面禁用词命中 `0`，修改文件 `GLOSSARY.md` `_Avoid_` 命中 `0`；未运行 `expo prebuild --clean`，未执行 `git commit` / `git push`（来源：流水 14）
-- 下一步：在 Android 真机验收流水 14 的 5 项优化（重点复测后台倒计时通知渠道 `rest-timer-v2`、锁屏提醒、精确闹钟 / 电池无限制引导与诊断日志导出）；M4 待启动（来源：流水 14）
-- 阻塞项 / 去向：无（来源：流水 14）
+- 当前阶段 / 任务：M3 后续 5 项 UX 优化与倒计时 / 通知延迟根治已实现并编出 `v0.3.3-m3` 真机 APK，待提交推送、发布 Release 与真机验收（来源：流水 15）；M4 架构已按 ADR 0004 收敛，保持待启动（来源：流水 12）
+- 当前状态：🔶 待验收（流水 15：预设休息 1:00~5:00 滚轮与大屏 9 档、纯自填数值、Android 键盘避让、完成按钮下置与自动折叠、`setAlarmClock` + `USE_EXACT_ALARM` 倒计时零延迟加固）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 15）
+- 最近刷新：流水 15（来源：流水 15）
+- 最新基线：完成 5 项 UX 优化、倒计时 / 通知延迟根治修复与 3 个新增回归单测套件；`npm run typecheck` 退出码 `0`，Jest **20 套件 / 196 用例**全通过，`GLOSSARY.md` `_Avoid_` 与倒计时 UI 字面「跳过」均 `0` 命中；已发布 `v0.3.2-m3`（`59a4014`）并编出 `v0.3.3-m3` 真机 `arm64-v8a` Release APK（`30,278,798` 字节，SHA256 `79A043DFB663C19CDF0CC6BDA54048108CBF853B78AF3B25793E9B0D1E0EE23C`）；未运行 `expo prebuild --clean`，未自行 `git commit` / `git push`（来源：流水 15）
+- 下一步：确认提交推送流水 15 至 `origin/main` 并发布 GitHub Release `v0.3.3-m3`，在 Android 真机覆盖安装验收流水 14~15 优化（重点核验后台倒计时准点率、输入法避让、滚轮与折叠组交互）；M4 待启动（来源：流水 15）
+- 阻塞项 / 去向：无（来源：流水 15）
 
 ## 2. 里程碑任务清单
 
@@ -493,3 +493,44 @@
 
 - 按用户明确指令暂停 APK 构建并将流水 14 全部代码、单测与账本提交推送至 `origin/main`。
 - 下一会话可直接重打 `arm64-v8a` Release APK 供真机验收流水 14，或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4。
+
+## 流水 15 — 2026-12-17 落地 5 项 UX 优化、倒计时/通知延迟根治与 v0.3.3-m3 真机 APK 构建
+
+**类型**：实现方收尾与真机包构建（流水 15 优化 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **前置发布与环境补全**：在本机安装并登录 GitHub CLI（`gh 2.108.0`，账号 `VGreenHand`），基于 `59a4014`（流水 14）构建并发布 `v0.3.2-m3` 真机 `arm64-v8a` Release APK（`30,259,838` 字节，SHA256 `db9e73ed9c87a1e81e731635e0be6c90678d86edeaaa941e8a5252ab0b1915d9`）。
+- **1. 预设休息时间 1:00~5:00 滚轮选择（步长 30s）+ 大屏 9 档扩展**：
+  - 新增纯 RN 组件 `src/ui/RestDurationPicker.tsx`（9 档 `60..300s` 底部滚轮选择器，兼容历史非 30s 整倍值展示并自动吸附最近档位）。
+  - 接入 `app/plans/[id].tsx` 与 `src/ui/ExerciseCard.tsx` 的休息时间编辑；`src/ui/RestTimerModal.tsx` 快捷档位同步扩展为 1:00 ~ 5:00 横向可滚动 9 档。
+- **2. 去掉步进按钮，改为纯自填数值（含大屏下一组）**：
+  - `src/ui/SetRow.tsx` 移除负重/助力 `±5 / ±2.5` 与计时 `±30s / ±15s` 步进按钮，改为紧凑并排自填数值输入框（计时动作保留手动计时开始/暂停）。
+  - `src/ui/RestTimerModal.tsx`「下一组」快捷卡片同步改为自填数值输入框并补充弹层内键盘避让。
+- **3. Android 输入法自适应避让**：
+  - `app.json` 新增 `android.softwareKeyboardLayoutMode: "resize"`，`android/app/src/main/AndroidManifest.xml` 主 Activity 设为 `android:windowSoftInputMode="adjustResize"`。
+  - 新增 `src/ui/keyboardAvoidance.ts`，接入 `app/workout/[id].tsx`、`app/plans/[id].tsx` 与 `app/plans/index.tsx`，监听键盘高度动态补底部留白并在聚焦时自动滚动至可视区。
+- **4. 训练组完成按钮下置 + 完成后自动折叠（点开后才显删除）**：
+  - `src/ui/SetRow.tsx` 未完成组保留左上角 `×` 删除、「✓ 完成本组」大按钮移至正下方；完成后自动折叠为紧凑单行摘要且折叠态隐藏删除，点击展开后显示 `×` 删除与编辑项。
+- **5. 根治下一组通知与休息倒计时延迟**：
+  - `app.json` 与 `android/app/src/main/AndroidManifest.xml` 补充 `android.permission.USE_EXACT_ALARM`。
+  - `src/services/restTimer.ts` 的 `DATE` trigger 启用 `delivery: 'alarmClock'`（走 Android `AlarmManager.setAlarmClock()`，防止 Doze 与厂商延迟），并新增真实精确闹钟权限查询与申请封装，接入 `app/settings/data.tsx`「后台提醒诊断」。
+  - `src/store/workoutStore.ts` 与 `src/db/repositories/setRepo.ts`：`completeSet` 将当前组落盘与后续正式组跟随更新合并进单次 SQLite 事务减少起跳延迟；前台 `tickRestTimer` 归零后主动取消残留系统通知，避免迟到补响。
+- **回归单测与 `v0.3.3-m3` 真机 APK 构建**：
+  - 新增 `src/__tests__/restDurationPicker.test.ts`、`src/__tests__/restTimer.service.test.ts`、`src/__tests__/restTimer.store-regression.test.ts`。
+  - 本地编出 `v0.3.3-m3` 真机 `arm64-v8a` Release APK（`30,278,798` 字节，仅含 `lib/arm64-v8a/` 22 个 `.so`）。
+
+### 证据指针
+
+- 前置 Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.2-m3`（附件 `snapset-v0.3.2-m3-arm64-v8a.apk`）
+- 改动与新增文件：`app.json`、`android/app/src/main/AndroidManifest.xml`、`app/plans/[id].tsx`、`app/plans/index.tsx`、`app/settings/data.tsx`、`app/workout/[id].tsx`、`src/db/repositories/setRepo.ts`、`src/services/restTimer.ts`、`src/store/workoutStore.ts`、`src/ui/ExerciseCard.tsx`、`src/ui/RestTimerModal.tsx`、`src/ui/SetRow.tsx`、`src/ui/components.tsx`、`src/ui/RestDurationPicker.tsx`、`src/ui/keyboardAvoidance.ts`、`src/__tests__/restDurationPicker.test.ts`、`src/__tests__/restTimer.service.test.ts`、`src/__tests__/restTimer.store-regression.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**20 套件 / 196 用例全通过**）
+- 术语与文案扫描：`GLOSSARY.md` `_Avoid_` 禁用词 `0` 命中；倒计时 UI 字面「跳过」`0` 命中
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a' --console=plain` → 退出码 `0`（`30,278,798` 字节，`lib/arm64-v8a` 22 个 `.so`，SHA256 `79A043DFB663C19CDF0CC6BDA54048108CBF853B78AF3B25793E9B0D1E0EE23C`；副本 `C:\Users\91423\AppData\Local\Temp\herdr-tmp\snapset-v0.3.3-m3-arm64-v8a.apk`）
+- 未实测项：Android 真机覆盖安装后的 `setAlarmClock` 后台倒计时准点率、`adjustResize` + 自动滚动避让、滚轮与折叠组交互需真机实测验收。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律未自行执行 `git commit` / `git push`；待外层确认提交推送流水 15 后，基于新提交发布 GitHub Release `v0.3.3-m3`。

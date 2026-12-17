@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,8 +10,12 @@ import {
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -37,6 +42,10 @@ import {
   TopBar,
 } from '../../src/ui/components';
 import { trackingTypeLabel } from '../../src/ui/format';
+import {
+  measureCurrentlyFocusedInput,
+  scrollFieldIntoView,
+} from '../../src/ui/keyboardAvoidance';
 import { getMuscleColor } from '../../src/ui/muscleColors';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
 
@@ -263,6 +272,7 @@ function RadioCard({
  */
 export default function PlansIndexScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const initialized = useWorkoutStore((state) => state.initialized);
   const activeSession = useWorkoutStore((state) => state.activeSession);
@@ -305,7 +315,12 @@ export default function PlansIndexScreen() {
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
   const [planDetails, setPlanDetails] = useState<Record<string, PlanDetail>>({});
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const focusLoadedRef = useRef(false);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollOffsetRef = useRef(0);
+  const keyboardHeightRef = useRef(0);
+  const lastFocusedWindowYRef = useRef<number | null>(null);
 
   const [importVisible, setImportVisible] = useState(false);
   const [importStage, setImportStage] = useState<'input' | 'preview'>('input');
@@ -321,6 +336,43 @@ export default function PlansIndexScreen() {
   useEffect(() => {
     void bootstrap().then(() => refreshPlans());
   }, [bootstrap, refreshPlans]);
+
+  // 监听键盘弹出 / 收起：为计划列表滚动区动态追加底部留白，并把输入框滚入可视区中上部
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      const height = event.endCoordinates.height;
+      keyboardHeightRef.current = height;
+      setKeyboardHeight(height);
+      measureCurrentlyFocusedInput((windowY) => {
+        if (windowY != null) {
+          lastFocusedWindowYRef.current = windowY;
+        }
+        scrollFieldIntoView({
+          scrollRef,
+          offsetY: scrollOffsetRef.current,
+          windowY: windowY ?? lastFocusedWindowYRef.current,
+          keyboardHeight: height,
+          topRatio: 0.3,
+        });
+      });
+    });
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardHeightRef.current = 0;
+      setKeyboardHeight(0);
+      lastFocusedWindowYRef.current = null;
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    },
+    []
+  );
 
   // 从详情页返回时重新读取各计划的动作名称与肌群摘要
   useFocusEffect(
@@ -844,10 +896,19 @@ export default function PlansIndexScreen() {
       />
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          keyboardHeight > 0 && {
+            paddingBottom:
+              spacing.xxl + keyboardHeight + insets.bottom + 96,
+          },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
       >
         <View style={styles.summaryCard}>
           <View style={styles.summaryText}>

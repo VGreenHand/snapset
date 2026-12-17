@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { stepDuration, stepWeight } from '../domain/workout';
 import type { Exercise, WorkoutSet } from '../types/domain';
-import { formatClock } from './format';
-import { NumberField, Stepper, Tag } from './components';
+import { formatClock, formatKg } from './format';
+import { NumberField, Tag } from './components';
 import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
@@ -15,22 +14,56 @@ export type WorkoutSetPatch = Partial<
   >
 >;
 
-const WEIGHT_STEPS = [
-  { label: '−5', delta: -5, accessibilityLabel: '减少 5 公斤' },
-  { label: '−2.5', delta: -2.5, accessibilityLabel: '减少 2.5 公斤' },
-  { label: '+2.5', delta: 2.5, accessibilityLabel: '增加 2.5 公斤' },
-  { label: '+5', delta: 5, accessibilityLabel: '增加 5 公斤' },
-] as const;
-
-const DURATION_STEPS = [
-  { label: '−30s', delta: -30, accessibilityLabel: '减少 30 秒' },
-  { label: '−15s', delta: -15, accessibilityLabel: '减少 15 秒' },
-  { label: '+15s', delta: 15, accessibilityLabel: '增加 15 秒' },
-  { label: '+30s', delta: 30, accessibilityLabel: '增加 30 秒' },
-] as const;
+function MetricField({
+  label,
+  value,
+  onValueChange,
+  suffix,
+  accessibilityLabel,
+  integerOnly = false,
+  testID,
+  onFocus,
+}: {
+  label: string;
+  value: number | null;
+  onValueChange: (value: number | null) => void;
+  suffix?: string;
+  accessibilityLabel: string;
+  integerOnly?: boolean;
+  testID?: string;
+  onFocus?: (windowY: number | null) => void;
+}) {
+  return (
+    <View style={styles.metricField}>
+      <Text
+        style={styles.metricFieldLabel}
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.2}
+      >
+        {label}
+      </Text>
+      <NumberField
+        value={value}
+        onValueChange={onValueChange}
+        placeholder="0"
+        suffix={suffix}
+        accessibilityLabel={accessibilityLabel}
+        integerOnly={integerOnly}
+        testID={testID}
+        onFocus={onFocus}
+        inputStyle={styles.metricFieldInput}
+        style={styles.metricFieldBox}
+      />
+    </View>
+  );
+}
 
 /**
- * 一个训练组：序号 / W 徽章切换热身组，按记录方式渲染步进与输入，右侧一键打勾。
+ * 一个训练组：
+ * - 未完成组默认展开：顶行左侧保留 × 删除 + 组序号 / 热身切换标签 + 组名，
+ *   中间为并排自填数字输入，正下方通栏大按钮「✓ 完成本组」；
+ * - 已完成组默认自动折叠为紧凑单行摘要（不显示 × 删除），点击展开可编辑 / 取消完成 / 收起；
+ * - 历史只读复盘（readOnly）仅展示简洁摘要，不提供删除与完成按钮。
  * 数字输入每次变更都交给父级落盘（persist-first）。
  */
 export function SetRow({
@@ -40,7 +73,10 @@ export function SetRow({
   onPatch,
   onToggleWarmup,
   onComplete,
+  onUncomplete,
   onDelete,
+  onFieldFocus,
+  readOnly = false,
 }: {
   set: WorkoutSet;
   exercise: Exercise;
@@ -49,12 +85,28 @@ export function SetRow({
   onPatch: (patch: WorkoutSetPatch) => void | Promise<void>;
   onToggleWarmup: () => void;
   onComplete: () => void;
+  /** 取消完成（仅已完成组展开编辑态可用） */
+  onUncomplete?: () => void;
   onDelete: () => void;
+  /** 输入框聚焦时上报屏幕 Y 坐标，供训练页滚动避让键盘 */
+  onFieldFocus?: (windowY: number | null) => void;
+  /** 只读复盘：仅展示简洁摘要，不展示删除 / 完成按钮 */
+  readOnly?: boolean;
 }) {
   const isWarmup = set.setType === 'warmup';
-  const { isCompact, rf } = useResponsive();
+  const { rf } = useResponsive();
   const [timerStartedAt, setTimerStartedAt] = useState<number | null>(null);
   const [timerNow, setTimerNow] = useState(() => Date.now());
+  // 未完成组默认展开；已完成组自动折叠，展开后可再次收起
+  const [expanded, setExpanded] = useState<boolean>(() =>
+    readOnly ? false : !set.isCompleted
+  );
+
+  useEffect(() => {
+    if (!readOnly) {
+      setExpanded(!set.isCompleted);
+    }
+  }, [readOnly, set.isCompleted]);
 
   const setDisplayName = isWarmup ? '热身组' : `第 ${displayIndex} 组`;
 
@@ -83,14 +135,11 @@ export function SetRow({
       : Math.max(0, Math.round((timerNow - timerStartedAt) / 1000));
   const durationSeconds = liveSeconds ?? set.durationSeconds ?? 0;
 
-  const weightKg = set.weightKg ?? 0;
-  const assistWeightKg = set.assistWeightKg ?? 0;
-  const targetUnit = exercise.trackingType === 'duration' ? '秒' : '次';
   // 自重 / 负重本地态：仅由用户切换或初始负重为 0 时决定，负重态临时清成 0 不跳走
   const [isBodyweight, setIsBodyweight] = useState(set.weightKg === 0);
 
   const handleCompletePress = () => {
-    if (set.isCompleted) {
+    if (readOnly || set.isCompleted) {
       return;
     }
     if (timerStartedAt == null) {
@@ -106,8 +155,194 @@ export function SetRow({
       .finally(() => onComplete());
   };
 
+  const handleUncompletePress = () => {
+    if (readOnly || !set.isCompleted) {
+      return;
+    }
+    onUncomplete?.();
+  };
+
+  const handleTimerPress = () => {
+    if (timerStartedAt == null) {
+      setTimerNow(Date.now());
+      setTimerStartedAt(Date.now());
+      return;
+    }
+    const elapsed = Math.max(1, Math.round((Date.now() - timerStartedAt) / 1000));
+    setTimerStartedAt(null);
+    setTimerNow(Date.now());
+    onPatch({ durationSeconds: elapsed });
+  };
+
+  const buildActualSummary = (): string => {
+    if (exercise.trackingType === 'duration') {
+      return set.durationSeconds == null
+        ? '时长待记录'
+        : formatClock(set.durationSeconds);
+    }
+    const repsText = exercise.isUnilateral
+      ? set.repsLeft != null || set.repsRight != null
+        ? `左 ${set.repsLeft ?? 0} / 右 ${set.repsRight ?? 0} 次`
+        : set.reps != null
+          ? `${set.reps} 次/侧`
+          : '次数待记录'
+      : set.reps != null
+        ? `${set.reps} 次`
+        : '次数待记录';
+    if (exercise.trackingType === 'assist_reps') {
+      const assist =
+        set.assistWeightKg == null
+          ? '助力待记录'
+          : `助力 ${formatKg(set.assistWeightKg)} kg`;
+      return `${assist} × ${repsText}`;
+    }
+    const weight =
+      set.weightKg == null
+        ? '重量待记录'
+        : set.weightKg === 0
+          ? '自重'
+          : `${formatKg(set.weightKg)} kg`;
+    return `${weight} × ${repsText}`;
+  };
+
+  const actualSummary = buildActualSummary();
+
+  const repsFields = exercise.isUnilateral ? (
+    <>
+      <MetricField
+        label="左（次）"
+        value={set.repsLeft}
+        onValueChange={(reps) => onPatch({ repsLeft: reps })}
+        suffix="次"
+        accessibilityLabel="左侧次数"
+        integerOnly
+        testID={`set-reps-left-${set.id}`}
+        onFocus={onFieldFocus}
+      />
+      <MetricField
+        label="右（次）"
+        value={set.repsRight}
+        onValueChange={(reps) => onPatch({ repsRight: reps })}
+        suffix="次"
+        accessibilityLabel="右侧次数"
+        integerOnly
+        testID={`set-reps-right-${set.id}`}
+        onFocus={onFieldFocus}
+      />
+    </>
+  ) : (
+    <MetricField
+      label="次数"
+      value={set.reps}
+      onValueChange={(reps) => onPatch({ reps })}
+      suffix="次"
+      accessibilityLabel="次数"
+      integerOnly
+      testID={`set-reps-${set.id}`}
+      onFocus={onFieldFocus}
+    />
+  );
+
+  if (readOnly) {
+    return (
+      <View
+        testID={`set-row-readonly-${set.id}`}
+        style={[
+          styles.card,
+          styles.cardCollapsed,
+          isWarmup && styles.cardWarmup,
+          set.isCompleted && styles.cardDone,
+        ]}
+      >
+        <View style={styles.collapsedRow}>
+          <View style={[styles.badge, isWarmup && styles.badgeWarmup]}>
+            <Text
+              style={[styles.badgeLabel, isWarmup && styles.badgeLabelWarmup]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {isWarmup ? 'W' : displayIndex}
+            </Text>
+          </View>
+          <View style={styles.collapsedText}>
+            <Text
+              style={styles.collapsedTitle}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {setDisplayName}
+            </Text>
+            <Text
+              style={styles.collapsedSummary}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {actualSummary}
+            </Text>
+          </View>
+          <Tag
+            label={set.isCompleted ? '已完成' : '未完成'}
+            tone={set.isCompleted ? 'done' : 'neutral'}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  if (set.isCompleted && !expanded) {
+    return (
+      <Pressable
+        onPress={() => setExpanded(true)}
+        accessibilityRole="button"
+        accessibilityLabel={`展开${setDisplayName}，${actualSummary}，已完成`}
+        accessibilityState={{ expanded: false }}
+        testID={`set-collapsed-${set.id}`}
+        style={({ pressed }) => [
+          styles.card,
+          styles.cardCollapsed,
+          isWarmup && styles.cardWarmup,
+          styles.cardDone,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={styles.collapsedRow}>
+          <View style={[styles.badge, isWarmup && styles.badgeWarmup]}>
+            <Text
+              style={[styles.badgeLabel, isWarmup && styles.badgeLabelWarmup]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {isWarmup ? 'W' : displayIndex}
+            </Text>
+          </View>
+          <View style={styles.collapsedText}>
+            <Text
+              style={styles.collapsedTitle}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {setDisplayName}
+            </Text>
+            <Text
+              style={styles.collapsedSummary}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {actualSummary}
+            </Text>
+          </View>
+          <Tag label="✓ 已完成" tone="done" />
+          <Text style={styles.expandGlyph} maxFontSizeMultiplier={1.2}>
+            ▾
+          </Text>
+        </View>
+      </Pressable>
+    );
+  }
+
   return (
     <View
+      testID={`set-row-${set.id}`}
       style={[
         styles.card,
         isWarmup && styles.cardWarmup,
@@ -121,6 +356,7 @@ export function SetRow({
             hitSlop={4}
             accessibilityRole="button"
             accessibilityLabel={`删除${setDisplayName}`}
+            testID={`set-delete-${set.id}`}
             style={({ pressed }) => [styles.deleteButton, pressed && styles.pressed]}
           >
             <Text style={styles.deleteGlyph}>×</Text>
@@ -146,7 +382,23 @@ export function SetRow({
             </Text>
           </Pressable>
         </View>
-        <View style={styles.headerText}>
+        <Pressable
+          onPress={() => {
+            if (set.isCompleted) {
+              setExpanded(false);
+            }
+          }}
+          disabled={!set.isCompleted}
+          accessibilityRole={set.isCompleted ? 'button' : undefined}
+          accessibilityLabel={
+            set.isCompleted ? `收起${setDisplayName}` : setDisplayName
+          }
+          accessibilityState={{
+            disabled: !set.isCompleted,
+            expanded: true,
+          }}
+          style={styles.headerText}
+        >
           <Text
             style={[styles.title, { fontSize: rf(15) }]}
             numberOfLines={1}
@@ -160,26 +412,11 @@ export function SetRow({
               numberOfLines={1}
               maxFontSizeMultiplier={1.2}
             >
-              目标 {set.targetReps} {targetUnit}
+              目标 {set.targetReps} {exercise.trackingType === 'duration' ? '秒' : '次'}
             </Text>
           ) : null}
-        </View>
-        {set.isCompleted ? <Tag label="已完成" tone="done" /> : null}
-        <Pressable
-          onPress={handleCompletePress}
-          disabled={set.isCompleted}
-          hitSlop={4}
-          accessibilityRole="button"
-          accessibilityLabel={set.isCompleted ? '这一组已完成' : '完成这一组'}
-          accessibilityState={{ disabled: set.isCompleted }}
-          style={({ pressed }) => [
-            styles.checkButton,
-            set.isCompleted && styles.checkButtonDone,
-            pressed && !set.isCompleted && styles.pressed,
-          ]}
-        >
-          <Text style={[styles.checkGlyph, set.isCompleted && styles.checkGlyphDone]}>✓</Text>
         </Pressable>
+        {set.isCompleted ? <Tag label="已完成" tone="done" /> : null}
       </View>
 
       {exercise.trackingType === 'weight_reps' ? (
@@ -234,78 +471,67 @@ export function SetRow({
                 </Text>
               </Pressable>
             </View>
-            {!isBodyweight ? (
-              <Text style={styles.metricHint}>
-                {exercise.isUnilateral ? 'kg · 每侧次数' : 'kg'}
-              </Text>
-            ) : null}
+            <Text style={styles.metricHint}>
+              {exercise.isUnilateral ? '每侧次数' : 'kg · 次'}
+            </Text>
           </View>
-          {isBodyweight ? (
-            <Text style={styles.bodyweightHint}>自重（无需负重）</Text>
-          ) : (
-            <View style={styles.weightControl}>
-              <View style={styles.metricHeader}>
-                <Text style={styles.metricLabel}>负重</Text>
+          <View style={styles.metricFieldsRow}>
+            {isBodyweight ? (
+              <View style={styles.metricField}>
+                <Text style={styles.metricFieldLabel}>负重</Text>
+                <Text style={styles.bodyweightHint}>自重（无需负重）</Text>
               </View>
-              <Stepper
-                value={weightKg}
-                onValueChange={(value) => onPatch({ weightKg: Math.max(0, value) })}
+            ) : (
+              <MetricField
+                label="负重"
+                value={set.weightKg}
+                onValueChange={(value) => onPatch({ weightKg: value })}
+                suffix="kg"
                 accessibilityLabel="负重（公斤）"
-                steps={WEIGHT_STEPS}
-                onStep={(delta) => onPatch({ weightKg: stepWeight(weightKg, delta) })}
+                testID={`set-weight-${set.id}`}
+                onFocus={onFieldFocus}
               />
-            </View>
-          )}
+            )}
+            {repsFields}
+          </View>
         </View>
       ) : null}
 
       {exercise.trackingType === 'assist_reps' ? (
         <View style={styles.controlGroup}>
-          <View style={styles.metricHeader}>
-            <Text style={styles.metricLabel}>助力</Text>
-            <Text style={styles.metricHint}>kg</Text>
+          <View style={styles.metricFieldsRow}>
+            <MetricField
+              label="助力"
+              value={set.assistWeightKg}
+              onValueChange={(value) => onPatch({ assistWeightKg: value })}
+              suffix="kg"
+              accessibilityLabel="助力（公斤）"
+              testID={`set-assist-${set.id}`}
+              onFocus={onFieldFocus}
+            />
+            {repsFields}
           </View>
-          <Stepper
-            value={assistWeightKg}
-            onValueChange={(value) => onPatch({ assistWeightKg: Math.max(0, value) })}
-            accessibilityLabel="助力（公斤）"
-            steps={WEIGHT_STEPS}
-            onStep={(delta) =>
-              onPatch({ assistWeightKg: stepWeight(assistWeightKg, delta) })
-            }
-          />
         </View>
       ) : null}
 
       {exercise.trackingType === 'duration' ? (
         <View style={styles.controlGroup}>
-          <View style={styles.metricHeader}>
-            <Text style={styles.metricLabel}>时长</Text>
-            <Text style={styles.metricHint}>{formatClock(durationSeconds)}</Text>
+          <View style={styles.metricFieldsRow}>
+            <MetricField
+              label="时长（秒）"
+              value={liveSeconds ?? set.durationSeconds}
+              onValueChange={(value) => onPatch({ durationSeconds: value })}
+              suffix="秒"
+              accessibilityLabel="时长（秒）"
+              integerOnly
+              testID={`set-duration-${set.id}`}
+              onFocus={onFieldFocus}
+            />
           </View>
-          <Stepper
-            valueLabel={formatClock(durationSeconds)}
-            steps={DURATION_STEPS}
-            onStep={(delta) =>
-              onPatch({ durationSeconds: stepDuration(durationSeconds, delta) })
-            }
-          />
           <Pressable
-            onPress={() => {
-              if (timerStartedAt == null) {
-                setTimerNow(Date.now());
-                setTimerStartedAt(Date.now());
-                return;
-              }
-              const elapsed = Math.max(
-                1,
-                Math.round((Date.now() - timerStartedAt) / 1000)
-              );
-              setTimerStartedAt(null);
-              onPatch({ durationSeconds: elapsed });
-            }}
+            onPress={handleTimerPress}
             accessibilityRole="button"
-            accessibilityLabel={timerStartedAt == null ? '开始计时' : '结束计时'}
+            accessibilityLabel={timerStartedAt == null ? '开始计时' : '暂停计时'}
             style={({ pressed }) => [
               styles.timerButton,
               timerStartedAt != null && styles.timerButtonRunning,
@@ -317,71 +543,44 @@ export function SetRow({
                 styles.timerButtonLabel,
                 timerStartedAt != null && styles.timerButtonLabelRunning,
               ]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
             >
-              {timerStartedAt == null ? '开始计时' : '结束计时'}
+              {timerStartedAt == null
+                ? '开始计时'
+                : `暂停计时 · ${formatClock(durationSeconds)}`}
             </Text>
           </Pressable>
         </View>
       ) : null}
 
-      {exercise.trackingType !== 'duration' ? (
-        <View style={[styles.repsRow, isCompact && styles.repsRowCompact]}>
-          <Text
-            style={styles.metricLabel}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.2}
-          >
-            {exercise.isUnilateral ? '次数（每侧）' : '次数'}
-          </Text>
-          {exercise.isUnilateral ? (
-            <View style={styles.sideFields}>
-              <View style={styles.sideField}>
-                <Text
-                  style={styles.sideLabel}
-                  numberOfLines={1}
-                  maxFontSizeMultiplier={1.2}
-                >
-                  左
-                </Text>
-                <NumberField
-                  value={set.repsLeft}
-                  onValueChange={(reps) => onPatch({ repsLeft: reps })}
-                  accessibilityLabel="左侧次数"
-                  placeholder="0"
-                  suffix="次"
-                  style={styles.repsField}
-                />
-              </View>
-              <View style={styles.sideField}>
-                <Text
-                  style={styles.sideLabel}
-                  numberOfLines={1}
-                  maxFontSizeMultiplier={1.2}
-                >
-                  右
-                </Text>
-                <NumberField
-                  value={set.repsRight}
-                  onValueChange={(reps) => onPatch({ repsRight: reps })}
-                  accessibilityLabel="右侧次数"
-                  placeholder="0"
-                  suffix="次"
-                  style={styles.repsField}
-                />
-              </View>
-            </View>
-          ) : (
-            <NumberField
-              value={set.reps}
-              onValueChange={(reps) => onPatch({ reps })}
-              accessibilityLabel="次数"
-              placeholder="0"
-              suffix="次"
-              style={styles.repsField}
-            />
-          )}
-        </View>
-      ) : null}
+      <Pressable
+        onPress={set.isCompleted ? handleUncompletePress : handleCompletePress}
+        disabled={set.isCompleted && !onUncomplete}
+        accessibilityRole="button"
+        accessibilityLabel={set.isCompleted ? '取消完成这一组' : '完成这一组'}
+        accessibilityState={{
+          disabled: set.isCompleted && !onUncomplete,
+        }}
+        testID={`set-complete-${set.id}`}
+        style={({ pressed }) => [
+          styles.completeButton,
+          set.isCompleted && styles.completeButtonUndo,
+          pressed && !(set.isCompleted && !onUncomplete) && styles.pressed,
+          set.isCompleted && !onUncomplete && styles.disabled,
+        ]}
+      >
+        <Text
+          style={[
+            styles.completeButtonLabel,
+            set.isCompleted && styles.completeButtonLabelUndo,
+          ]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.2}
+        >
+          {set.isCompleted ? '取消完成' : '✓ 完成本组'}
+        </Text>
+      </Pressable>
     </View>
   );
 }
@@ -394,6 +593,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     padding: spacing.md,
     gap: spacing.md,
+  },
+  cardCollapsed: {
+    paddingVertical: spacing.sm,
+    minHeight: MIN_TOUCH_SIZE,
+    justifyContent: 'center',
   },
   cardWarmup: {
     borderColor: colors.warmupBorder,
@@ -468,29 +672,32 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textMuted,
   },
-  checkButton: {
-    width: 48,
-    height: 48,
-    borderRadius: radius.md,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surface,
+  collapsedRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
+    gap: spacing.sm,
+    minWidth: 0,
   },
-  checkButtonDone: {
-    borderColor: colors.done,
-    backgroundColor: colors.done,
+  collapsedText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
-  checkGlyph: {
-    fontSize: 26,
-    lineHeight: 30,
+  collapsedTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  collapsedSummary: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  expandGlyph: {
+    fontSize: 16,
     fontWeight: '800',
-    color: colors.textFaint,
-  },
-  checkGlyphDone: {
-    color: colors.surface,
+    color: colors.textMuted,
   },
   controlGroup: {
     gap: spacing.sm,
@@ -533,19 +740,32 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.textMuted,
+    minHeight: MIN_TOUCH_SIZE,
+    textAlignVertical: 'center',
   },
-  weightControl: {
+  metricFieldsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
     gap: spacing.sm,
   },
-  metricHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  metricField: {
+    flex: 1,
+    minWidth: 0,
+    gap: spacing.xs,
   },
-  metricLabel: {
-    fontSize: 13,
+  metricFieldLabel: {
+    fontSize: 12,
     fontWeight: '700',
     color: colors.textMuted,
+  },
+  metricFieldBox: {
+    minWidth: 0,
+    width: '100%',
+    minHeight: 48,
+  },
+  metricFieldInput: {
+    fontSize: 20,
+    fontWeight: '800',
   },
   metricHint: {
     fontSize: 12,
@@ -573,40 +793,31 @@ const styles = StyleSheet.create({
   timerButtonLabelRunning: {
     color: colors.surface,
   },
-  repsRow: {
-    flexDirection: 'row',
+  completeButton: {
+    minHeight: 56,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accent,
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
   },
-  repsRowCompact: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
+  completeButtonUndo: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
   },
-  sideFields: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+  completeButtonLabel: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.surface,
   },
-  sideField: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  repsField: {
-    flex: 1,
-    minWidth: 0,
-  },
-  sideLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.textMuted,
+  completeButtonLabelUndo: {
+    color: colors.text,
   },
   pressed: {
     opacity: 0.6,
+  },
+  disabled: {
+    opacity: 0.5,
   },
 });
