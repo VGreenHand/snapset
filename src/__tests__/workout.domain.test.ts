@@ -11,6 +11,7 @@ import {
   calculateSetVolume,
   computeRemainingRestSeconds,
   extendRestTimestamp,
+  findNextUncompletedSetForExercise,
   getRestDurationSeconds,
   getSetTotalReps,
   retargetRestTimestamp,
@@ -353,5 +354,120 @@ describe('大屏倒计时预设按本轮已休息时间连续计算（retargetRe
   it('未在倒计时（restStartTimestamp 为 null）时按 now + 新时长起算', () => {
     expect(retargetRestTimestamp(null, 120, now)).toBe(now + 120_000);
     expect(retargetRestTimestamp(null, 300, now)).toBe(now + 300_000);
+  });
+});
+
+describe('大屏下一组严格限定在当前刚练动作（findNextUncompletedSetForExercise）', () => {
+  const pullup = {
+    id: 'se-pullup',
+    sets: [
+      makeSet({
+        id: 'pullup-1',
+        sessionExerciseId: 'se-pullup',
+        exerciseId: 'ex-pullup',
+        setIndex: 1,
+        isCompleted: false,
+      }),
+      makeSet({
+        id: 'pullup-2',
+        sessionExerciseId: 'se-pullup',
+        exerciseId: 'ex-pullup',
+        setIndex: 2,
+        isCompleted: false,
+      }),
+    ],
+  };
+  const rowSet1Completed = makeSet({
+    id: 'row-1',
+    sessionExerciseId: 'se-row',
+    exerciseId: 'ex-row',
+    setIndex: 1,
+    isCompleted: true,
+  });
+  const rowSet2Uncompleted = makeSet({
+    id: 'row-2',
+    sessionExerciseId: 'se-row',
+    exerciseId: 'ex-row',
+    setIndex: 2,
+    isCompleted: false,
+  });
+  const rowSet3Uncompleted = makeSet({
+    id: 'row-3',
+    sessionExerciseId: 'se-row',
+    exerciseId: 'ex-row',
+    setIndex: 3,
+    isCompleted: false,
+  });
+
+  it('动作 1「引体向上」未做、刚完成动作 2「潘德雷划船」第 1 组 → 返回潘德雷划船第 2 组', () => {
+    const row = {
+      id: 'se-row',
+      sets: [rowSet1Completed, rowSet2Uncompleted, rowSet3Uncompleted],
+    };
+    const next = findNextUncompletedSetForExercise(
+      [pullup, row],
+      'se-row'
+    );
+    expect(next?.id).toBe('row-2');
+    expect(next?.sessionExerciseId).toBe('se-row');
+  });
+
+  it('「潘德雷划船」全部组完成后返回 null，绝不返回「引体向上」', () => {
+    const row = {
+      id: 'se-row',
+      sets: [
+        rowSet1Completed,
+        { ...rowSet2Uncompleted, isCompleted: true },
+        { ...rowSet3Uncompleted, isCompleted: true },
+      ],
+    };
+    const next = findNextUncompletedSetForExercise(
+      [pullup, row],
+      'se-row'
+    );
+    expect(next).toBeNull();
+  });
+
+  it('restSessionExerciseId 为空、对应动作不存在或已被略过时返回 null', () => {
+    const row = {
+      id: 'se-row',
+      sets: [rowSet1Completed, rowSet2Uncompleted],
+    };
+    expect(findNextUncompletedSetForExercise([pullup, row], null)).toBeNull();
+    expect(findNextUncompletedSetForExercise([pullup, row], undefined)).toBeNull();
+    expect(findNextUncompletedSetForExercise([pullup, row], '')).toBeNull();
+    expect(
+      findNextUncompletedSetForExercise([pullup, row], 'se-missing')
+    ).toBeNull();
+    expect(
+      findNextUncompletedSetForExercise([pullup, row], 'se-row', ['se-row'])
+    ).toBeNull();
+    expect(
+      findNextUncompletedSetForExercise(
+        [pullup, row],
+        'se-row',
+        new Set(['se-row'])
+      )
+    ).toBeNull();
+  });
+
+  it('忽略已软删除组并按 setIndex 排序取第一条未完成组', () => {
+    const row = {
+      id: 'se-row',
+      sets: [
+        { ...rowSet3Uncompleted, setIndex: 3 },
+        {
+          ...rowSet2Uncompleted,
+          id: 'row-deleted',
+          setIndex: 2,
+          deletedAt: TIMESTAMP,
+        },
+        { ...rowSet1Completed, setIndex: 1 },
+        { ...rowSet2Uncompleted, setIndex: 2 },
+      ],
+    };
+    const next = findNextUncompletedSetForExercise([pullup, row], 'se-row');
+    expect(next?.id).toBe('row-2');
+    expect(next?.setIndex).toBe(2);
   });
 });

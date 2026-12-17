@@ -18,11 +18,16 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { SetUpdate } from '../db/repositories/setRepo';
+import { findNextUncompletedSetForExercise } from '../domain/workout';
 import { useWorkoutStore } from '../store/workoutStore';
 import type { Exercise, SessionExercise, WorkoutSet } from '../types/domain';
 import { NumberField } from './components';
 import { formatClock } from './format';
-import { formatRestDurationLabel } from './RestDurationPicker';
+import {
+  REST_DURATION_OPTIONS,
+  RestDurationPicker,
+  formatRestDurationLabel,
+} from './RestDurationPicker';
 import {
   measureCurrentlyFocusedInput,
   scrollFieldIntoView,
@@ -30,10 +35,8 @@ import {
 import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
-/** 快捷休息时长档位（秒）：1:00 ~ 5:00，每 30 秒一档，共 9 档 */
-export const REST_TIMER_PRESET_SECONDS = [
-  60, 90, 120, 150, 180, 210, 240, 270, 300,
-] as const;
+/** 快捷休息时长档位（秒）：与 RestDurationPicker 共用 1:00 ~ 5:00，每 30 秒一档 */
+export const REST_TIMER_PRESET_SECONDS = REST_DURATION_OPTIONS;
 
 const EMPTY_SKIPPED_IDS: readonly string[] = [];
 const BODY_KEYBOARD_EXTRA_PADDING = 160;
@@ -41,8 +44,12 @@ const BODY_KEYBOARD_EXTRA_PADDING = 160;
 export interface RestTimerModalProps {
   visible: boolean;
   onClose: () => void;
-  /** 本次进行中会话里「本次不做」而折叠的动作快照 id，计算下一组时排除 */
+  /** 本次进行中会话里「本次不做」而折叠的动作快照 id，仅作兼容保留 */
   skippedSessionExerciseIds?: readonly string[];
+  /** 训练页按当前刚练动作严格计算出的下一组；null 表示当前动作已完成 */
+  nextSet?: WorkoutSet | null;
+  /** 快捷时长滚轮确认后的回调 */
+  onSelectDuration?: (seconds: number) => void;
 }
 
 interface NextSetInfo {
@@ -53,51 +60,48 @@ interface NextSetInfo {
   totalSets: number;
 }
 
-/** 查找当前训练中下一个未完成组（排除本次不做的动作与已软删除 / 已完成组） */
-function findNextSet(input: {
+/** 用训练页传入的下一组补齐动作名、组序号与总组数，供大屏展示与打勾 */
+function buildNextSetInfo(input: {
+  nextSet: WorkoutSet | null;
   sessionExercises: readonly SessionExercise[];
   setsBySessionExercise: Record<string, WorkoutSet[]>;
   exercises: readonly Exercise[];
-  skippedSessionExerciseIds: readonly string[];
 }): NextSetInfo | null {
-  const exerciseById = new Map(input.exercises.map((exercise) => [exercise.id, exercise]));
-  const skippedIds = new Set(input.skippedSessionExerciseIds);
-  for (const sessionExercise of input.sessionExercises) {
-    if (skippedIds.has(sessionExercise.id)) {
-      continue;
-    }
-    const exercise = exerciseById.get(sessionExercise.exerciseId);
-    if (!exercise) {
-      continue;
-    }
-    const visibleSets = (input.setsBySessionExercise[sessionExercise.id] ?? [])
-      .filter((set) => !set.deletedAt)
-      .sort(
-        (left, right) =>
-          left.setIndex - right.setIndex ||
-          left.createdAt.localeCompare(right.createdAt)
-      );
-    if (visibleSets.length === 0) {
-      continue;
-    }
-    const nextSet = visibleSets.find((set) => !set.isCompleted);
-    if (!nextSet) {
-      continue;
-    }
-    const normalSets = visibleSets.filter((set) => set.setType === 'normal');
-    const normalIndex = normalSets.findIndex((set) => set.id === nextSet.id);
-    const totalSets = Math.max(sessionExercise.targetSets ?? 0, normalSets.length);
-    return {
-      sessionExercise,
-      exercise,
-      set: nextSet,
-      displayIndex:
-        normalIndex >= 0 ? normalIndex + 1 : Math.max(1, normalSets.length + 1),
-      totalSets:
-        normalIndex >= 0 ? Math.max(totalSets, normalIndex + 1) : totalSets,
-    };
+  const { nextSet } = input;
+  if (!nextSet || !nextSet.sessionExerciseId) {
+    return null;
   }
-  return null;
+  const sessionExercise = input.sessionExercises.find(
+    (item) => item.id === nextSet.sessionExerciseId
+  );
+  if (!sessionExercise) {
+    return null;
+  }
+  const exercise = input.exercises.find(
+    (item) => item.id === nextSet.exerciseId
+  );
+  if (!exercise) {
+    return null;
+  }
+  const visibleSets = (input.setsBySessionExercise[sessionExercise.id] ?? [])
+    .filter((set) => !set.deletedAt)
+    .sort(
+      (left, right) =>
+        left.setIndex - right.setIndex ||
+        left.createdAt.localeCompare(right.createdAt)
+    );
+  const normalSets = visibleSets.filter((set) => set.setType === 'normal');
+  const normalIndex = normalSets.findIndex((set) => set.id === nextSet.id);
+  const totalSets = Math.max(sessionExercise.targetSets ?? 0, normalSets.length);
+  return {
+    sessionExercise,
+    exercise,
+    set: nextSet,
+    displayIndex:
+      normalIndex >= 0 ? normalIndex + 1 : Math.max(1, normalSets.length + 1),
+    totalSets:
+      normalIndex >= 0 ? Math.max(totalSets, normalIndex + 1) : totalSets,
+  };
 }
 
 function formatNextSetLabel(info: NextSetInfo): string {
@@ -116,12 +120,15 @@ function formatNextSetLabel(info: NextSetInfo): string {
  *   直接修改负重 / 助力 kg、次数 / 单侧左右次数、时长秒，点「完成下一组」落盘打勾；
  * - 自填区由 KeyboardAvoidingView + ScrollView 承载，聚焦时滚动到可视区中上部；
  * - [-30s] [+30s] [结束休息] 在现有结束时间戳上加减 / 立即清空，不重置已流逝时间；
- * - 横向可滚动快捷时长胶囊条 1:00 ~ 5:00（半分钟间隔）并高亮当前档位。
+ * - 紧凑入口「快捷时长」弹出底部竖向滚轮选择器（内嵌覆盖层，避免 Android 嵌套 Modal）；
+ * - 下一组严格限定当前刚练动作：动作已完成时不展示其他动作卡片，只提示返回训练页。
  */
 export function RestTimerModal({
   visible,
   onClose,
   skippedSessionExerciseIds = EMPTY_SKIPPED_IDS,
+  nextSet: nextSetProp = null,
+  onSelectDuration,
 }: RestTimerModalProps) {
   const insets = useSafeAreaInsets();
   const { rf } = useResponsive();
@@ -144,6 +151,7 @@ export function RestTimerModal({
     (state) => state.setAutoOpenRestModal
   );
   const [completing, setCompleting] = useState(false);
+  const [durationPickerVisible, setDurationPickerVisible] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const bodyScrollRef = useRef<ScrollViewInstance>(null);
   const bodyScrollOffsetRef = useRef(0);
@@ -152,13 +160,13 @@ export function RestTimerModal({
 
   const nextSet = useMemo(
     () =>
-      findNextSet({
+      buildNextSetInfo({
+        nextSet: nextSetProp,
         sessionExercises,
         setsBySessionExercise,
         exercises,
-        skippedSessionExerciseIds,
       }),
-    [exercises, sessionExercises, setsBySessionExercise, skippedSessionExerciseIds]
+    [exercises, nextSetProp, sessionExercises, setsBySessionExercise]
   );
 
   useEffect(() => {
@@ -166,6 +174,12 @@ export function RestTimerModal({
       onClose();
     }
   }, [visible, remainingRestSeconds, onClose]);
+
+  useEffect(() => {
+    if (!visible) {
+      setDurationPickerVisible(false);
+    }
+  }, [visible]);
 
   // 监听键盘弹出 / 收起：追加底部留白，并把聚焦输入框滚入可视区中上部
   useEffect(() => {
@@ -261,13 +275,40 @@ export function RestTimerModal({
       return;
     }
     setCompleting(true);
+    const completedSessionExerciseId = nextSet.set.sessionExerciseId;
     void completeSet(nextSet.set.id)
+      .then(() => {
+        // 大屏内完成下一组刚好完成当前动作最后一组时，自动关闭大屏回到训练页
+        const latest = useWorkoutStore.getState();
+        const latestExercisesWithSets = latest.sessionExercises.map(
+          (sessionExercise) => ({
+            id: sessionExercise.id,
+            sets: latest.setsBySessionExercise[sessionExercise.id] ?? [],
+          })
+        );
+        const remainingSet = findNextUncompletedSetForExercise(
+          latestExercisesWithSets,
+          completedSessionExerciseId,
+          skippedSessionExerciseIds
+        );
+        if (remainingSet == null) {
+          onClose();
+        }
+      })
       .catch(() => undefined)
       .finally(() => setCompleting(false));
   };
 
   const handleToggleAutoOpen = (value: boolean) => {
     void setAutoOpenRestModal(value).catch(() => undefined);
+  };
+
+  const handleSelectDuration = (seconds: number) => {
+    if (onSelectDuration) {
+      onSelectDuration(seconds);
+      return;
+    }
+    void setRestDuration(seconds).catch(() => undefined);
   };
 
   const currentPresetSeconds = useMemo(() => {
@@ -289,7 +330,13 @@ export function RestTimerModal({
       transparent
       animationType="fade"
       statusBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={() => {
+        if (durationPickerVisible) {
+          setDurationPickerVisible(false);
+          return;
+        }
+        onClose();
+      }}
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -568,12 +615,12 @@ export function RestTimerModal({
                     numberOfLines={2}
                     maxFontSizeMultiplier={1.2}
                   >
-                    本场预设组已全部完成
+                    当前动作已完成
                   </Text>
                   <Pressable
                     onPress={onClose}
                     accessibilityRole="button"
-                    accessibilityLabel="关闭"
+                    accessibilityLabel="返回选择下一个动作"
                     style={({ pressed }) => [
                       styles.nextCloseButton,
                       pressed && styles.pressed,
@@ -585,7 +632,7 @@ export function RestTimerModal({
                       adjustsFontSizeToFit
                       maxFontSizeMultiplier={1.2}
                     >
-                      关闭
+                      返回选择下一个动作
                     </Text>
                   </Pressable>
                 </View>
@@ -644,52 +691,49 @@ export function RestTimerModal({
               </Pressable>
             </View>
 
-            <Text
-              style={styles.presetsLabel}
-              maxFontSizeMultiplier={1.2}
+            <Pressable
+              onPress={() => setDurationPickerVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel={`快捷时长，当前 ${formatRestDurationLabel(
+                currentPresetSeconds
+              )}`}
+              accessibilityState={{ expanded: durationPickerVisible }}
+              testID="rest-duration-trigger"
+              style={({ pressed }) => [
+                styles.durationTrigger,
+                pressed && styles.pressed,
+              ]}
             >
-              快捷时长
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.presetRow}
-              keyboardShouldPersistTaps="handled"
-            >
-              {REST_TIMER_PRESET_SECONDS.map((seconds) => {
-                const label = formatRestDurationLabel(seconds);
-                const selected = currentPresetSeconds === seconds;
-                return (
-                  <Pressable
-                    key={seconds}
-                    onPress={() => void setRestDuration(seconds)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`设为 ${label}`}
-                    accessibilityState={{ selected }}
-                    testID={`rest-preset-${seconds}`}
-                    style={({ pressed }) => [
-                      styles.presetButton,
-                      selected && styles.presetButtonSelected,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.presetButtonLabel,
-                        selected && styles.presetButtonLabelSelected,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      maxFontSizeMultiplier={1.2}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+              <Text
+                style={styles.durationTriggerLabel}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                快捷时长
+              </Text>
+              <Text
+                style={styles.durationTriggerValue}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                {formatRestDurationLabel(currentPresetSeconds)}
+              </Text>
+              <Text style={styles.durationTriggerGlyph} maxFontSizeMultiplier={1.2}>
+                ▾
+              </Text>
+            </Pressable>
           </ScrollView>
         </View>
+        <RestDurationPicker
+          inline
+          hideTrigger
+          visible={durationPickerVisible}
+          onVisibleChange={setDurationPickerVisible}
+          value={currentPresetSeconds}
+          accessibilityLabel="快捷时长"
+          onValueChange={handleSelectDuration}
+          testID="rest-duration-picker"
+        />
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -899,41 +943,33 @@ const styles = StyleSheet.create({
   endRestButtonLabel: {
     color: colors.surface,
   },
-  presetsLabel: {
-    marginBottom: -spacing.sm,
+  durationTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+    gap: spacing.sm,
+  },
+  durationTriggerLabel: {
     fontSize: 13,
     fontWeight: '700',
     color: colors.textMuted,
   },
-  presetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.xs,
-  },
-  presetButton: {
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 64,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  presetButtonSelected: {
-    backgroundColor: colors.text,
-    borderColor: colors.text,
-  },
-  presetButtonLabel: {
+  durationTriggerValue: {
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '800',
     color: colors.text,
     fontVariant: ['tabular-nums'],
   },
-  presetButtonLabelSelected: {
-    color: colors.surface,
+  durationTriggerGlyph: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.textMuted,
   },
   pressed: {
     opacity: 0.6,

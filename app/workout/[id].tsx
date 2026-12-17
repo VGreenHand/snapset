@@ -23,6 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   calculateSessionStats,
+  findNextUncompletedSetForExercise,
   shouldAutoDiscardWorkoutOnBack,
   type SessionStatsItem,
 } from '../../src/domain/workout';
@@ -200,6 +201,9 @@ export default function WorkoutScreen() {
   const remainingRestSeconds = useWorkoutStore(
     (state) => state.remainingRestSeconds
   );
+  const restSessionExerciseId = useWorkoutStore(
+    (state) => state.restSessionExerciseId
+  );
   const weekTypes = useWorkoutStore((state) => state.weekTypes);
   const cycleSettings = useWorkoutStore((state) => state.cycleSettings);
   const activePhase = useWorkoutStore((state) => state.activePhase);
@@ -224,6 +228,7 @@ export default function WorkoutScreen() {
   const extendRest = useWorkoutStore((state) => state.extendRest);
   const adjustRest = useWorkoutStore((state) => state.adjustRest);
   const skipRest = useWorkoutStore((state) => state.skipRest);
+  const setRestDuration = useWorkoutStore((state) => state.setRestDuration);
   const tickRestTimer = useWorkoutStore((state) => state.tickRestTimer);
   const updateTodayExerciseTargets = useWorkoutStore(
     (state) => state.updateTodayExerciseTargets
@@ -626,6 +631,23 @@ export default function WorkoutScreen() {
     () => sessionExercises.filter((item) => !skippedIdSet.has(item.id)),
     [sessionExercises, skippedIdSet]
   );
+  // 大屏「下一组」严格限定在当前刚练动作内，绝不跨动作回退到其他动作
+  const nextSet = useMemo(() => {
+    const exercisesWithSets = sessionExercises.map((sessionExercise) => ({
+      id: sessionExercise.id,
+      sets: setsBySessionExercise[sessionExercise.id] ?? [],
+    }));
+    return findNextUncompletedSetForExercise(
+      exercisesWithSets,
+      restSessionExerciseId,
+      skippedExerciseIds
+    );
+  }, [
+    sessionExercises,
+    setsBySessionExercise,
+    restSessionExerciseId,
+    skippedExerciseIds,
+  ]);
   const skippedSessionExercises = useMemo(
     () => sessionExercises.filter((item) => skippedIdSet.has(item.id)),
     [sessionExercises, skippedIdSet]
@@ -758,13 +780,29 @@ export default function WorkoutScreen() {
             return;
           }
           const latest = useWorkoutStore.getState();
-          if (latest.autoOpenRestModal && latest.restEndTimestampMs != null) {
+          const latestExercisesWithSets = latest.sessionExercises.map(
+            (sessionExercise) => ({
+              id: sessionExercise.id,
+              sets: latest.setsBySessionExercise[sessionExercise.id] ?? [],
+            })
+          );
+          const latestNextSet = findNextUncompletedSetForExercise(
+            latestExercisesWithSets,
+            latest.restSessionExerciseId,
+            skippedExerciseIds
+          );
+          // 当前动作已无剩余未完成组时留在训练页挑选下一个动作，不自动弹出大屏
+          if (
+            latest.autoOpenRestModal &&
+            latest.restEndTimestampMs != null &&
+            latestNextSet != null
+          ) {
             setRestModalVisible(true);
           }
         })
         .catch(() => undefined);
     },
-    [completeSet]
+    [completeSet, skippedExerciseIds]
   );
 
   const handleCreateSession = async () => {
@@ -1720,6 +1758,10 @@ export default function WorkoutScreen() {
         visible={restModalVisible}
         onClose={() => setRestModalVisible(false)}
         skippedSessionExerciseIds={skippedExerciseIds}
+        nextSet={nextSet}
+        onSelectDuration={(seconds) => {
+          void setRestDuration(seconds).catch(() => undefined);
+        }}
       />
     </Screen>
   );

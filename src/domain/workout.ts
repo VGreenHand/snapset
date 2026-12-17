@@ -495,3 +495,73 @@ export function retargetRestTimestamp(
   }
   return now + newDurationSeconds * 1000;
 }
+
+/** 大屏「下一组」判定所需的最小训练组形状（WorkoutSet 直接满足） */
+export interface RestNextSetCandidate {
+  setIndex?: number;
+  createdAt?: string;
+  isCompleted?: boolean;
+  /** 兼容别名：与 isCompleted 任一为 true 即视为已完成 */
+  completed?: boolean;
+  deletedAt?: string | null;
+}
+
+/** 大屏「下一组」判定输入：当日快照动作 id + 其训练组列表 */
+export interface RestExerciseWithSets<
+  T extends RestNextSetCandidate = RestNextSetCandidate,
+> {
+  /** session_exercises.id（当日快照动作 id） */
+  id: string;
+  sets: readonly T[];
+}
+
+function isSkippedExerciseId(
+  skippedIds: readonly string[] | ReadonlySet<string> | undefined,
+  restSessionExerciseId: string
+): boolean {
+  if (!skippedIds) {
+    return false;
+  }
+  if (typeof (skippedIds as ReadonlySet<string>).has === 'function') {
+    return (skippedIds as ReadonlySet<string>).has(restSessionExerciseId);
+  }
+  return (skippedIds as readonly string[]).includes(restSessionExerciseId);
+}
+
+/**
+ * 大屏「下一组」严格只看当前刚练动作：
+ * - restSessionExerciseId 为空、对应动作不存在或已被略过时返回 null；
+ * - 仅在 restSessionExerciseId 对应动作内按 setIndex / createdAt 排序后
+ *   查找第一条未完成组；
+ * - 该动作所有组都已完成时返回 null，绝不跨动作回退到其他动作。
+ */
+export function findNextUncompletedSetForExercise<T extends RestNextSetCandidate>(
+  exercises: readonly RestExerciseWithSets<T>[],
+  restSessionExerciseId: string | null | undefined,
+  skippedIds?: readonly string[] | ReadonlySet<string>
+): T | null {
+  if (!restSessionExerciseId) {
+    return null;
+  }
+  if (isSkippedExerciseId(skippedIds, restSessionExerciseId)) {
+    return null;
+  }
+  const target = exercises.find(
+    (exercise) => exercise.id === restSessionExerciseId
+  );
+  if (!target) {
+    return null;
+  }
+  const visibleSets = target.sets
+    .filter((set) => set.deletedAt == null)
+    .sort(
+      (left, right) =>
+        (left.setIndex ?? 0) - (right.setIndex ?? 0) ||
+        (left.createdAt ?? '').localeCompare(right.createdAt ?? '')
+    );
+  return (
+    visibleSets.find(
+      (set) => set.isCompleted !== true && set.completed !== true
+    ) ?? null
+  );
+}

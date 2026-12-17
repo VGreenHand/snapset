@@ -38,4 +38,12 @@ describe('RestDurationPicker 预设休息时长档位与格式化', () => {
     expect(findNearestRestDurationOption(299)).toBe(300);
     expect(findNearestRestDurationOption(null)).toBe(120);
   });
+
+  it('1:00 ~ 5:00 每一档吸附到自身，越界值落到端点档位', () => {
+    for (const option of REST_DURATION_OPTIONS) {
+      expect(findNearestRestDurationOption(option)).toBe(option);
+    }
+    expect(findNearestRestDurationOption(-10)).toBe(60);
+    expect(findNearestRestDurationOption(999)).toBe(300);
+  });
 });
