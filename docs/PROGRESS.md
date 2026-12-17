@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，待启动 M4（轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署）（来源：流水 11）
-- 当前状态：✅ 已验收（M3）；M4 ⬜ 未开始（来源：流水 11）
-- 最近刷新：流水 11（来源：流水 11）
-- 最新基线：M3 全部 DoD、适老化大字 UI 重构（首页 2×2 大瓷贴 + 周期第 N 周快捷切换 + 自由开练）、专业人体肌肉解剖图、统一日历二级复盘页与零记录返回自动放弃均已完成并通过真人验收；`npm run typecheck` 退出码 `0`，Jest **15 套件 / 168 用例**全通过，最终 `x86_64` Release APK（`35,478,535` 字节）在 MuMu（Android 15）冷启动 `611ms`、`dbOpenMs=39ms`、零报错（来源：流水 11）
-- 下一步：由外层统一提交本轮 M3 封版代码与账本后，按 `docs/PLAN.md` §4.5 与 ADR 0003 启动 M4（Go + SQLite WAL 轻量同步服务端、客户端可选后台增量同步与 HTTPS 部署）（来源：流水 11）
-- 阻塞项 / 去向：无（来源：流水 11）
+- 当前阶段 / 任务：M3 已验收，M4 架构已按 ADR 0004 收敛（多用户整包快照云备份 + 在线模板短码分享 + DuckDNS DNS-01 高位端口 HTTPS），待启动 M4（来源：流水 12）
+- 当前状态：✅ 已验收（M3）；M4 ⬜ 未开始（来源：流水 12）
+- 最近刷新：流水 12（来源：流水 12）
+- 最新基线：M3 全部 DoD、适老化大字 UI 重构、专业人体肌肉解剖图、统一日历二级复盘页与零记录返回自动放弃均已通过真人验收（`npm run typecheck` 退出码 `0`，Jest **15 套件 / 168 用例**全通过，`x86_64` Release APK 在 MuMu 冷启动 `611ms`、`dbOpenMs=39ms`）；M3 Android 真机 `arm64-v8a` Release APK（`34,754,944` 字节）已构建并发布至 GitHub Release `v0.3.0-m3`；M4 架构已通过 `docs/adr/0004-snapshot-cloud-backup-and-template-share-codes.md` 冻结并同步 `docs/PLAN.md` §4.5（来源：流水 12）
+- 下一步：用户按操作清单完成 DuckDNS 子域名与服务器高位端口（如 `8443`）放行后，按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（来源：流水 12）
+- 阻塞项 / 去向：无（来源：流水 12）
 
 ## 2. 里程碑任务清单
 
@@ -19,7 +19,7 @@
 | M1 | Expo 骨架 + 本地 SQLite + 核心记录闭环（秒开、三种记录方式、单侧、热身组、倒计时） | ✅ 已验收 | `docs/PLAN.md` §4.2 |
 | M2 | 训练计划 × 训练周类型正交矩阵 + 同次数重量继承 + 渐进提示 + 训练阶段 | ✅ 已验收 | `docs/PLAN.md` §4.3 |
 | M3 | 统计视图（训练日历 / 单动作曲线 / PR）+ JSON 备份 + 模板分享 | ✅ 已验收 | `docs/PLAN.md` §4.4 |
-| M4 | 轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署 | ⬜ 未开始 | `docs/PLAN.md` §4.5 |
+| M4 | 多用户整包快照云备份（`revision` 乐观锁 + 5 份留底）+ 在线模板短码分享 + 高位端口 HTTPS 部署 | ⬜ 未开始 | `docs/PLAN.md` §4.5 |
 
 ## 流水 1 — 2026-12-11 项目初始化、接入 session-handover 与开发计划定稿
 
@@ -385,3 +385,35 @@
 
 - 按 `AGENTS.md` 纪律未自行执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 11 — M3 适老化 UI 升级、人体解剖图与 M3 验收通过`）。
 - 下一会话按 `session-handover` 读取 `## 1. 当前入口` + `docs/PLAN.md` §4.5 + `docs/adr/0003-local-first-async-sync-and-lightweight-server.md`，正式启动 **M4（Go + SQLite WAL 轻量同步服务端 + 客户端可选后台增量同步 + HTTPS 部署）**。
+
+## 流水 12 — 2026-12-17 M4 架构收敛为整包快照云备份与在线模板短码分享（新增 ADR 0004）
+
+**类型**：文档与架构决策（不改变任务完成状态：M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **通过多轮 `/grill-with-docs` 对齐并冻结 M4 架构（新增 ADR 0004）**：
+  - 结合无付费域名/无 ICP 备案及目标服务器（国内公网 IPv4，实测 `80` / `443` 端口不可达）约束，同时保留向健身搭子提供公网直连与模板推送的需求，正式将 M4 从原版「实体级增量同步 + `server_seq` 游标」收敛为：
+    1. **多用户整包 JSON 快照云备份**：直接复用 M3 已验证的 JSON 备份格式（gzip 压缩），服务端维护单调 `revision` 乐观锁；遇 `409` 时客户端先拉取云端快照并调用 M3 既有同 `id` LWW 合并事务后再重推；每账号保留最近 **5 份**历史快照。
+    2. **在线「训练计划」模板短码分享**：登录用户可上传不含重量字段的训练计划生成 6~8 位短码（7 天自动过期），搭子免登录即可凭短码拉取导入。
+    3. **无付费域名 HTTPS 与客户端配置**：采用 DuckDNS 免费子域名 + DNS-01 自动签发 Let's Encrypt 证书 + 高位端口（如 `:8443`）；客户端内置默认服务端地址且支持在设置页手动修改。
+- **同步文档与外部知识库**：
+  - 新建 `docs/adr/0004-snapshot-cloud-backup-and-template-share-codes.md`（正式取代 ADR 0003 中的增量同步条款，保留 Local-First、邀请码鉴权与 HTTPS 硬约束）。
+  - 同步更新 `docs/PLAN.md` §4.5（范围、关键技术点与 DoD）与 §5.1 / §5.2 的 HTTPS 部署说明。
+  - 同步更新 Obsidian 项目总览卡片 `D:\Study\Project\my-doc\knowledge\10-Projects\SnapSet.md`。
+- **构建并发布 M3 Android 真机 `arm64-v8a` Release APK**：
+  - 此前本地封版 `app-release.apk` 仅含 `x86_64`（供 MuMu 模拟器使用）；本轮按用户要求执行 `.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a'` 重打真机包（`34,754,944` 字节，仅含 `arm64-v8a` 27 个 `.so`，SHA256 `e66ec88c9a6503f0cd4c212424c04bb0195feed49b9b4c16f1433a96975959dd`），并已上传至 GitHub Release `v0.3.0-m3` 供直接下载安装。
+
+### 证据指针
+
+- 新 ADR：`docs/adr/0004-snapshot-cloud-backup-and-template-share-codes.md`
+- 计划更新：`docs/PLAN.md` §4.5（M4 范围、关键技术点与 DoD）及 §5.1 / §5.2
+- Obsidian 项目卡：`D:\Study\Project\my-doc\knowledge\10-Projects\SnapSet.md`
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a'` → 退出码 `0`（`34,754,944` 字节，`lib/arm64-v8a`，SHA256 `e66ec88c9a6503f0cd4c212424c04bb0195feed49b9b4c16f1433a96975959dd`）
+- GitHub Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.0-m3`（附件 `snapset-v0.3.0-m3-arm64-v8a.apk`）
+- 服务器端口探测：`47.109.196.250` TCP `80` / `443` → `TcpTestSucceeded = False`
+
+### 交接说明
+
+- 按用户明确指令完成本轮文档提交并推送 `origin/main`；下一会话可直接按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4。
