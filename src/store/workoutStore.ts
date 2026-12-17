@@ -72,12 +72,14 @@ import {
 } from '../db/repositories/setRepo';
 import {
   clearRestTimerState,
+  getAutoOpenRestModal,
   getCycleSettings,
   getCustomCyclePresets,
   getRestTimerState,
   saveCycleSettings,
   saveCustomCyclePreset as saveCustomCyclePresetRecord,
   deleteCustomCyclePreset as deleteCustomCyclePresetRecord,
+  setAutoOpenRestModal as setAutoOpenRestModalSetting,
   setActiveSessionId,
   setRestTimerState,
 } from '../db/repositories/settingsRepo';
@@ -371,6 +373,8 @@ export interface WorkoutStoreState {
   activePhase: TrainingPhase | null;
   /** session_exercise_id -> 该动作开练时的重量继承上下文 */
   inheritanceBySessionExercise: Record<string, ExerciseInheritanceContext>;
+  /** 正式组完成后是否自动打开大屏倒计时（持久化到 app_settings，默认关闭） */
+  autoOpenRestModal: boolean;
 }
 
 export interface WorkoutStoreActions {
@@ -405,7 +409,7 @@ export interface WorkoutStoreActions {
   adjustRest: (deltaSeconds: number) => Promise<void>;
   /** 按本轮已休息时间重设倒计时时长，持久化并重调度本地通知 */
   setRestDuration: (seconds: number) => Promise<void>;
-  /** 跳过休息：清空持久化倒计时并取消通知 */
+  /** 结束休息：清空持久化倒计时并取消通知 */
   skipRest: () => Promise<void>;
   /** 前台 ticker：只按时间戳重算剩余秒数，不写库 */
   tickRestTimer: () => void;
@@ -484,6 +488,8 @@ export interface WorkoutStoreActions {
   ) => Promise<void>;
   /** 训练中直接切换当前训练日志的训练周类型，并同步当前训练周类型与当日快照 */
   switchActiveSessionWeekType: (newWeekTypeId: string) => Promise<void>;
+  /** 持久化「正式组完成后自动打开大屏倒计时」开关 */
+  setAutoOpenRestModal: (enabled: boolean) => Promise<void>;
 }
 
 export type WorkoutStore = WorkoutStoreState & WorkoutStoreActions;
@@ -509,6 +515,7 @@ const initialState: WorkoutStoreState = {
   needsWeeklyConfirm: false,
   activePhase: null,
   inheritanceBySessionExercise: {},
+  autoOpenRestModal: false,
 };
 
 export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
@@ -543,6 +550,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             cycleSettings,
             activePhase,
             customCyclePresets,
+            autoOpenRestModal,
           ] = await Promise.all([
             activeSession
               ? listSessionExercises(activeSession.id)
@@ -556,6 +564,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             getCycleSettings(),
             getActiveTrainingPhase(),
             getCustomCyclePresets(),
+            getAutoOpenRestModal(),
           ]);
 
           const inheritanceBySessionExercise = activeSession
@@ -586,6 +595,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             ...deriveEffectiveWeekState(cycleSettings),
             activePhase,
             inheritanceBySessionExercise,
+            autoOpenRestModal,
           });
         } catch (error) {
           // 打不开库不应让首屏白屏：保留空状态，由 UI 走重试入口
@@ -1363,5 +1373,10 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       setsBySessionExercise: groupSetsBySessionExercise(sets),
       inheritanceBySessionExercise,
     });
+  },
+
+  setAutoOpenRestModal: async (enabled) => {
+    await setAutoOpenRestModalSetting(enabled);
+    set({ autoOpenRestModal: enabled });
   },
 }));

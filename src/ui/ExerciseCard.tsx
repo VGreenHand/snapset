@@ -12,6 +12,7 @@ import type {
 import { SetRow, type WorkoutSetPatch } from './SetRow';
 import { NumberField, Tag } from './components';
 import { trackingTypeLabel } from './format';
+import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
 const EMPTY_SETS: readonly WorkoutSet[] = [];
@@ -65,6 +66,7 @@ export function ExerciseCard({
   inheritanceContext,
   activePhaseKind = null,
   onUpdateTargets,
+  onSkip,
 }: {
   sessionExercise: SessionExercise;
   exercise: Exercise;
@@ -78,8 +80,15 @@ export function ExerciseCard({
   inheritanceContext?: ExerciseInheritanceContext;
   activePhaseKind?: TrainingPhaseKind | null;
   onUpdateTargets?: (patch: ExerciseTargetPatch) => void;
+  /** 本次不做：仅在本次进行中会话内折叠到底部，绝不修改原训练计划 */
+  onSkip?: () => void;
 }) {
   const visibleSets = sets ?? EMPTY_SETS;
+  const { rf } = useResponsive();
+  const hasCompletedSet = visibleSets.some(
+    (set) => !set.deletedAt && set.isCompleted
+  );
+  const canSkip = typeof onSkip === 'function' && !hasCompletedSet;
   // 正式组进度：热身组不计入；动态展示序号按当前卡片内剩余未删正式组从 1 编排
   const normalSets = visibleSets.filter(
     (set) => !set.deletedAt && set.setType === 'normal'
@@ -153,14 +162,46 @@ export function ExerciseCard({
     <View style={styles.card}>
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={styles.name}>{exercise.name}</Text>
-          <Text style={styles.meta}>
+          <Text
+            style={[styles.name, { fontSize: rf(19) }]}
+            numberOfLines={2}
+            maxFontSizeMultiplier={1.2}
+          >
+            {exercise.name}
+          </Text>
+          <Text
+            style={[styles.meta, { fontSize: rf(13) }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
             {exercise.muscleGroup} · {trackingTypeLabel(exercise.trackingType)}
           </Text>
         </View>
-        <View style={styles.tags}>
-          {exercise.isUnilateral ? <Tag label="单侧" tone="accent" /> : null}
-          <Tag label={progressLabel} />
+        <View style={styles.headerActions}>
+          <View style={styles.tags}>
+            {exercise.isUnilateral ? <Tag label="单侧" tone="accent" /> : null}
+            <Tag label={progressLabel} />
+          </View>
+          {canSkip ? (
+            <Pressable
+              onPress={onSkip}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`本次不做：${exercise.name}`}
+              style={({ pressed }) => [
+                styles.skipButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text
+                style={styles.skipButtonLabel}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                本次不做
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
@@ -326,6 +367,28 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     flexWrap: 'wrap',
     justifyContent: 'flex-end',
+  },
+  headerActions: {
+    alignItems: 'flex-end',
+    gap: spacing.xs,
+    flexShrink: 0,
+    maxWidth: '52%',
+  },
+  skipButton: {
+    minHeight: 32,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipButtonLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textMuted,
   },
   contextRow: {
     flexDirection: 'row',

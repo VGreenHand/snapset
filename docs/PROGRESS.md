@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，M4 架构已按 ADR 0004 收敛（多用户整包快照云备份 + 在线模板短码分享 + DuckDNS DNS-01 高位端口 HTTPS），待启动 M4（来源：流水 12）
-- 当前状态：✅ 已验收（M3）；M4 ⬜ 未开始（来源：流水 12）
-- 最近刷新：流水 12（来源：流水 12）
-- 最新基线：M3 全部 DoD、适老化大字 UI 重构、专业人体肌肉解剖图、统一日历二级复盘页与零记录返回自动放弃均已通过真人验收（`npm run typecheck` 退出码 `0`，Jest **15 套件 / 168 用例**全通过，`x86_64` Release APK 在 MuMu 冷启动 `611ms`、`dbOpenMs=39ms`）；M3 Android 真机 `arm64-v8a` Release APK（`34,754,944` 字节）已构建并发布至 GitHub Release `v0.3.0-m3`；M4 架构已通过 `docs/adr/0004-snapshot-cloud-backup-and-template-share-codes.md` 冻结并同步 `docs/PLAN.md` §4.5（来源：流水 12）
-- 下一步：用户按操作清单完成 DuckDNS 子域名与服务器高位端口（如 `8443`）放行后，按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（来源：流水 12）
-- 阻塞项 / 去向：无（来源：流水 12）
+- 当前阶段 / 任务：M3 已验收并落地真机首测 5 项体验优化（发布 `v0.3.1-m3` 真机 APK）；M4 架构已按 ADR 0004 收敛，待启动 M4（来源：流水 13）
+- 当前状态：✅ 已验收（M3，含 `v0.3.1-m3` 真机体验补丁待真机复测）；M4 ⬜ 未开始（来源：流水 13）
+- 最近刷新：流水 13（来源：流水 13）
+- 最新基线：完成真机首测反馈的 5 项体验优化（屏幕宽度自适应缩放与防系统大字溢出、大屏倒计时「下一组」快捷卡片、移除「跳过」彻底免疫 GKD 误杀、预设动作「本次不做」+ 完成自动清理 0 组动作与修复渐进提示污染 Bug、正式组完成自动弹大屏开关）；`npm run typecheck` 退出码 `0`，Jest **16 套件 / 174 用例**全通过，新版 `arm64-v8a` Release APK（`34,775,464` 字节）已发布至 GitHub Release `v0.3.1-m3`；M4 架构已按 ADR 0004 冻结（来源：流水 13）
+- 下一步：在 Android 真机安装 `v0.3.1-m3` 复测上述 5 项体验改进；同时按操作清单完成 DuckDNS 子域名与服务器高位端口（如 `8443`）放行后，按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（来源：流水 13）
+- 阻塞项 / 去向：无（来源：流水 13）
 
 ## 2. 里程碑任务清单
 
@@ -417,3 +417,37 @@
 ### 交接说明
 
 - 按用户明确指令完成本轮文档提交并推送 `origin/main`；下一会话可直接按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4。
+
+## 流水 13 — 2026-12-17 落地真机首测 5 项体验优化与隐藏缺陷修复并发布 v0.3.1-m3 真机 APK
+
+**类型**：真机体验补丁与缺陷修复（M3 保持 `✅ 已验收`，本次 5 项优化待真机复测；M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **1. 适老化 UI 屏幕自适应与防大字溢出**：
+  - 新增 `src/ui/responsive.ts`（基于 `useWindowDimensions().width` 以 `390` 为基准做 `clamp(width / 390, 0.85, 1.15)` 缩放并提供 `rs/rf/isCompact/useResponsive`）。
+  - 将 `src/ui/components.tsx`（Stepper）、`src/ui/SetRow.tsx`（头部控件与单侧左右次数输入框）、`app/workout/[id].tsx`（小屏倒计时条）、`src/ui/RestTimerModal.tsx`（大屏时钟）、`app/stats/index.tsx`（月份栏/日历格/肌群色块）与 `app/index.tsx`（顶部标题/状态胶囊）改为弹性自适应布局并补充 `maxFontSizeMultiplier` / `adjustsFontSizeToFit` 限制。
+- **2. 大屏倒计时「下一组」快捷卡片**：
+  - 改造 `src/ui/RestTimerModal.tsx` 与 `app/workout/[id].tsx`：将快捷时长收拢为一行常用档（`1:00 / 1:30 / 2:00 / 3:00`），下半屏展示下一个未完成组的动作名、组序号与预设数值，支持单手微调并一键「完成下一组」直接落库打勾开启下一轮倒计时。
+- **3. 彻底解决倒计时与 GKD 跳广告规则冲突**：
+  - 移除 `app/workout/[id].tsx` 与 `src/ui/RestTimerModal.tsx` 中所有字面「跳过」文案与无障碍标签，改为「结束」（小屏条）与「结束休息」（大屏弹窗）。
+- **4. 训练计划预设动作「本次不做」+ 完成自动清理 + 修复渐进提示污染 Bug**：
+  - 在 `src/ui/ExerciseCard.tsx` 与 `app/workout/[id].tsx` 中为无已完成组的动作卡片增加「本次不做」入口，折叠至底部「已略过动作（N）」区支持一键恢复，不触碰原训练计划模板（遵守 ADR 0001）。
+  - 在 `src/db/repositories/sessionRepo.ts` 的 `finishSession` 单事务内自动软删除未完成预填组与 0 组完成的动作快照；修复 `src/db/repositories/inheritanceRepo.ts` 的 `loadRecentSessionExercises`，仅统计至少存在 1 条未软删已完成组的动作快照，彻底杜绝未做动作污染渐进提示与上次重量。
+- **5. 正式组完成自动进入大屏倒计时开关**：
+  - 在 `src/db/repositories/settingsRepo.ts`、`src/store/workoutStore.ts` 与 `src/domain/backup.ts` 白名单中新增持久化配置 `auto_open_rest_modal`（默认 `'0'` 关闭），在 `RestTimerModal` 顶部提供「正式组自动大屏」开关。
+
+### 证据指针
+
+- 改动文件：`src/ui/responsive.ts`、`src/ui/components.tsx`、`src/ui/SetRow.tsx`、`src/ui/ExerciseCard.tsx`、`src/ui/RestTimerModal.tsx`、`app/workout/[id].tsx`、`app/stats/index.tsx`、`app/index.tsx`、`src/db/repositories/sessionRepo.ts`、`src/db/repositories/inheritanceRepo.ts`、`src/db/repositories/settingsRepo.ts`、`src/store/workoutStore.ts`、`src/domain/backup.ts`
+- 回归单测：`src/__tests__/experience-fixes.test.ts`、`src/__tests__/m2.final-polish.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**16 套件 / 174 用例全通过**）
+- 文案与术语扫描：倒计时 UI 字面「跳过」命中 `0`；15 个改动文件 `GLOSSARY.md` `_Avoid_` 禁用词命中 `0`
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a' --console=plain` → 退出码 `0`（`34,775,464` 字节，`lib/arm64-v8a`，SHA256 `E77B5606B852AF1DF43DD4792F5DD342760CB38280EC414ACEE14B0197EB275C`）
+- GitHub Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.1-m3`（附件 `snapset-v0.3.1-m3-arm64-v8a.apk`）
+
+### 交接说明
+
+- 本轮 5 项体验优化已完成全量自动化单测与 `arm64-v8a` 真机包构建，尚待用户在 Android 真机安装 `v0.3.1-m3` 实测体验；M4 保持待启动状态。

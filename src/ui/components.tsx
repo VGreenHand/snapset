@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
 /** 页面外壳：只处理顶部安全区，底部由各页固定条自行处理 */
@@ -210,6 +211,8 @@ export function Tag({
           tone === 'warmup' && styles.tagLabelWarmup,
           tone === 'done' && styles.tagLabelDone,
         ]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.2}
       >
         {label}
       </Text>
@@ -386,9 +389,18 @@ export function NumberField({
         placeholder={placeholder}
         placeholderTextColor={colors.textFaint}
         accessibilityLabel={accessibilityLabel}
+        maxFontSizeMultiplier={1.2}
         style={styles.numberInput}
       />
-      {suffix ? <Text style={styles.numberSuffix}>{suffix}</Text> : null}
+      {suffix ? (
+        <Text
+          style={styles.numberSuffix}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.2}
+        >
+          {suffix}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -438,6 +450,7 @@ export function Stepper({
   const focusedRef = useRef(false);
   const inputRef = useRef<TextInputInstance>(null);
   const [draft, setDraft] = useState(value == null ? '0' : String(value));
+  const { rf } = useResponsive();
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -478,7 +491,15 @@ export function Stepper({
           accessibilityLabel={step.accessibilityLabel}
           style={({ pressed }) => [styles.stepButton, pressed && styles.stepButtonPressed]}
         >
-          <Text style={styles.stepButtonLabel}>{step.label}</Text>
+          <Text
+            style={[styles.stepButtonLabel, { fontSize: rf(14) }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.7}
+            maxFontSizeMultiplier={1.2}
+          >
+            {step.label}
+          </Text>
         </Pressable>
       ))}
       <View style={styles.stepValue}>
@@ -514,13 +535,21 @@ export function Stepper({
             inputMode="decimal"
             selectTextOnFocus
             accessibilityLabel={accessibilityLabel}
+            maxFontSizeMultiplier={1.2}
             style={[
               styles.stepValueInput,
+              { fontSize: rf(16) },
               focused && styles.stepValueInputFocused,
             ]}
           />
         ) : (
-          <Text style={styles.stepValueLabel} numberOfLines={1}>
+          <Text
+            style={[styles.stepValueLabel, { fontSize: rf(16) }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.7}
+            maxFontSizeMultiplier={1.2}
+          >
             {valueLabel}
           </Text>
         )}
@@ -533,7 +562,15 @@ export function Stepper({
           accessibilityLabel={step.accessibilityLabel}
           style={({ pressed }) => [styles.stepButton, pressed && styles.stepButtonPressed]}
         >
-          <Text style={styles.stepButtonLabel}>{step.label}</Text>
+          <Text
+            style={[styles.stepButtonLabel, { fontSize: rf(14) }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.7}
+            maxFontSizeMultiplier={1.2}
+          >
+            {step.label}
+          </Text>
         </Pressable>
       ))}
     </View>
@@ -821,7 +858,8 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
   },
   stepButton: {
-    minWidth: MIN_TOUCH_SIZE,
+    flex: 1,
+    minWidth: 0,
     minHeight: MIN_TOUCH_SIZE,
     paddingHorizontal: spacing.xs,
     borderRadius: radius.md,
@@ -842,7 +880,7 @@ const styles = StyleSheet.create({
   },
   stepValue: {
     flex: 1,
-    minWidth: 64,
+    minWidth: 0,
     height: MIN_TOUCH_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
@@ -856,7 +894,7 @@ const styles = StyleSheet.create({
   },
   stepValueInput: {
     width: '100%',
-    minWidth: 64,
+    minWidth: 0,
     minHeight: MIN_TOUCH_SIZE - 2,
     paddingVertical: 0,
     paddingHorizontal: spacing.xs,

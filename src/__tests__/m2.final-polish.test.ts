@@ -65,6 +65,13 @@ describe('M2 收口：删除训练计划保留历史训练日志', () => {
     const sessionId = started.session.id;
     const setsBefore = await listSetsBySession(sessionId, seeded);
     expect(setsBefore.length).toBeGreaterThan(0);
+    // 完成全部训练组后再结束：未完成预填组会按新规则在 finishSession 内自动软删除
+    await seeded.runAsync(
+      `UPDATE workout_sets
+       SET is_completed = 1, completed_at = ?, updated_at = ?
+       WHERE session_id = ? AND deleted_at IS NULL`,
+      ['2026-06-17T10:20:00.000Z', '2026-06-17T10:20:00.000Z', sessionId]
+    );
     const finished = await finishSession(sessionId, '2026-06-17T10:30:00.000Z', seeded);
     expect(finished?.status).toBe('done');
 

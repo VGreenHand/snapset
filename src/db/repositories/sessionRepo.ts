@@ -277,14 +277,44 @@ export async function finishSession(
   endedAt: string = nowIso(),
   db?: SQLiteDatabase
 ): Promise<WorkoutSession | null> {
-  const database = db ?? (await getDatabase());
-  await database.runAsync(
-    `UPDATE workout_sessions
-     SET status = 'done', ended_at = ?, updated_at = ?
-     WHERE id = ? AND deleted_at IS NULL`,
-    [endedAt, nowIso(), id]
-  );
-  return getSessionById(id, database);
+  const run = async (database: SQLiteDatabase): Promise<WorkoutSession | null> => {
+    const timestamp = nowIso();
+    await database.runAsync(
+      `UPDATE workout_sessions
+       SET status = 'done', ended_at = ?, updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+      [endedAt, timestamp, id]
+    );
+
+    // 完成训练自动清理（单事务内）：
+    // 1) 软删除该会话全部未完成预填组（is_completed = 0），保留已完成组；
+    await database.runAsync(
+      `UPDATE workout_sets
+       SET deleted_at = ?, updated_at = ?
+       WHERE session_id = ? AND is_completed = 0 AND deleted_at IS NULL`,
+      [timestamp, timestamp, id]
+    );
+    // 2) 软删除该会话中 0 组已完成的预设动作快照，避免未练动作进入历史复盘、日历与渐进提示。
+    await database.runAsync(
+      `UPDATE session_exercises
+       SET deleted_at = ?, updated_at = ?
+       WHERE session_id = ? AND deleted_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM workout_sets ws
+           WHERE ws.session_exercise_id = session_exercises.id
+             AND ws.session_id = session_exercises.session_id
+             AND ws.is_completed = 1
+             AND ws.deleted_at IS NULL
+         )`,
+      [timestamp, timestamp, id]
+    );
+    return getSessionById(id, database);
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
 }
 
 /**

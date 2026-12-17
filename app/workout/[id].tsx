@@ -51,6 +51,7 @@ import {
   type MuscleFilter,
 } from '../../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
+import { useResponsive } from '../../src/ui/responsive';
 
 interface HistoryExerciseGroup {
   exerciseId: string;
@@ -157,6 +158,7 @@ export default function WorkoutScreen() {
   const routeId = typeof rawId === 'string' ? rawId : rawId?.[0];
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { rf } = useResponsive();
 
   const initialized = useWorkoutStore((state) => state.initialized);
   const activeSession = useWorkoutStore((state) => state.activeSession);
@@ -214,6 +216,7 @@ export default function WorkoutScreen() {
   const [switchingWeekType, setSwitchingWeekType] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
   const [restModalVisible, setRestModalVisible] = useState(false);
+  const [skippedExerciseIds, setSkippedExerciseIds] = useState<string[]>([]);
   const [history, setHistory] = useState<SessionReview | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyLoadedId, setHistoryLoadedId] = useState<string | null>(null);
@@ -227,6 +230,11 @@ export default function WorkoutScreen() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 「本次不做」只属于当前进行中的训练日志；切换训练日志时清空折叠状态
+  useEffect(() => {
+    setSkippedExerciseIds([]);
+  }, [activeSession?.id]);
 
   // 路由 id 不是进行中的训练日志时，按 id 读取历史 / 已完成日志的只读复盘，
   // 绝不清空或覆盖 activeSession。
@@ -351,7 +359,7 @@ export default function WorkoutScreen() {
 
   const restActive = remainingRestSeconds > 0;
 
-  // 倒计时结束 / 跳过 / 结束后关闭大屏弹窗，避免停留在 00:00
+  // 倒计时结束 / 结束休息后关闭大屏弹窗，避免停留在 00:00
   useEffect(() => {
     if (!restActive && restModalVisible) {
       setRestModalVisible(false);
@@ -484,6 +492,59 @@ export default function WorkoutScreen() {
   const addedExerciseIds = useMemo(
     () => new Set(sessionExercises.map((item) => item.exerciseId)),
     [sessionExercises]
+  );
+
+  const skippedIdSet = useMemo(
+    () => new Set(skippedExerciseIds),
+    [skippedExerciseIds]
+  );
+  const visibleSessionExercises = useMemo(
+    () => sessionExercises.filter((item) => !skippedIdSet.has(item.id)),
+    [sessionExercises, skippedIdSet]
+  );
+  const skippedSessionExercises = useMemo(
+    () => sessionExercises.filter((item) => skippedIdSet.has(item.id)),
+    [sessionExercises, skippedIdSet]
+  );
+
+  const handleSkipExercise = useCallback((sessionExerciseId: string) => {
+    setSkippedExerciseIds((previous) =>
+      previous.includes(sessionExerciseId)
+        ? previous
+        : [...previous, sessionExerciseId]
+    );
+  }, []);
+
+  const handleRestoreExercise = useCallback((sessionExerciseId: string) => {
+    setSkippedExerciseIds((previous) =>
+      previous.filter((id) => id !== sessionExerciseId)
+    );
+  }, []);
+
+  const handleCompleteSet = useCallback(
+    (setId: string) => {
+      const storeState = useWorkoutStore.getState();
+      const targetSet = Object.values(storeState.setsBySessionExercise)
+        .flat()
+        .find((set) => set.id === setId);
+      const wasUncompletedNormal =
+        targetSet != null &&
+        !targetSet.isCompleted &&
+        targetSet.deletedAt == null &&
+        targetSet.setType === 'normal';
+      void completeSet(setId)
+        .then((completed) => {
+          if (!completed || !wasUncompletedNormal) {
+            return;
+          }
+          const latest = useWorkoutStore.getState();
+          if (latest.autoOpenRestModal && latest.restEndTimestampMs != null) {
+            setRestModalVisible(true);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [completeSet]
   );
 
   const handleCreateSession = async () => {
@@ -1029,46 +1090,99 @@ export default function WorkoutScreen() {
             body="点下方「+ 添加动作」，选一个动作开始记第一组。"
           />
         ) : (
-          sessionExercises.map((sessionExercise) => {
-            const exercise = exerciseById.get(sessionExercise.exerciseId);
-            if (!exercise) {
-              return null;
-            }
-            return (
-              <ExerciseCard
-                key={sessionExercise.id}
-                sessionExercise={sessionExercise}
-                exercise={exercise}
-                sets={setsBySessionExercise[sessionExercise.id]}
-                addingSet={addingSetId === sessionExercise.id}
-                onAddSet={() => {
-                  setAddingSetId(sessionExercise.id);
-                  void addSet(sessionExercise.id, exercise.id)
-                    .catch(() => undefined)
-                    .finally(() => setAddingSetId(null));
-                }}
-                onPatchSet={async (setId, patch) => {
-                  await updateSetFields(setId, patch).catch(() => undefined);
-                }}
-                onToggleWarmup={(setId) => {
-                  void toggleSetWarmup(setId).catch(() => undefined);
-                }}
-                onCompleteSet={(setId) => {
-                  void completeSet(setId).catch(() => undefined);
-                }}
-                onDeleteSet={(setId) => {
-                  void deleteSet(setId).catch(() => undefined);
-                }}
-                inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
-                activePhaseKind={activePhase?.kind ?? null}
-                onUpdateTargets={(patch) => {
-                  void updateTodayExerciseTargets(sessionExercise.id, patch).catch(
-                    () => undefined
+          <>
+            {visibleSessionExercises.map((sessionExercise) => {
+              const exercise = exerciseById.get(sessionExercise.exerciseId);
+              if (!exercise) {
+                return null;
+              }
+              return (
+                <ExerciseCard
+                  key={sessionExercise.id}
+                  sessionExercise={sessionExercise}
+                  exercise={exercise}
+                  sets={setsBySessionExercise[sessionExercise.id]}
+                  addingSet={addingSetId === sessionExercise.id}
+                  onAddSet={() => {
+                    setAddingSetId(sessionExercise.id);
+                    void addSet(sessionExercise.id, exercise.id)
+                      .catch(() => undefined)
+                      .finally(() => setAddingSetId(null));
+                  }}
+                  onPatchSet={async (setId, patch) => {
+                    await updateSetFields(setId, patch).catch(() => undefined);
+                  }}
+                  onToggleWarmup={(setId) => {
+                    void toggleSetWarmup(setId).catch(() => undefined);
+                  }}
+                  onCompleteSet={handleCompleteSet}
+                  onDeleteSet={(setId) => {
+                    void deleteSet(setId).catch(() => undefined);
+                  }}
+                  inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
+                  activePhaseKind={activePhase?.kind ?? null}
+                  onUpdateTargets={(patch) => {
+                    void updateTodayExerciseTargets(sessionExercise.id, patch).catch(
+                      () => undefined
+                    );
+                  }}
+                  onSkip={() => handleSkipExercise(sessionExercise.id)}
+                />
+              );
+            })}
+
+            {skippedSessionExercises.length > 0 ? (
+              <View style={styles.skippedSection}>
+                <Text
+                  style={styles.skippedTitle}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  已略过动作（{skippedSessionExercises.length}）
+                </Text>
+                {skippedSessionExercises.map((sessionExercise) => {
+                  const exercise = exerciseById.get(sessionExercise.exerciseId);
+                  return (
+                    <View key={sessionExercise.id} style={styles.skippedRow}>
+                      <View style={styles.skippedRowText}>
+                        <Text
+                          style={styles.skippedName}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
+                        >
+                          {exercise?.name ?? '动作'}
+                        </Text>
+                        <Text
+                          style={styles.skippedMeta}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
+                        >
+                          本次不做 · 不影响原训练计划
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => handleRestoreExercise(sessionExercise.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`恢复${exercise?.name ?? '动作'}`}
+                        style={({ pressed }) => [
+                          styles.skippedRestoreButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text
+                          style={styles.skippedRestoreLabel}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
+                        >
+                          恢复
+                        </Text>
+                      </Pressable>
+                    </View>
                   );
-                }}
-              />
-            );
-          })
+                })}
+              </View>
+            ) : null}
+          </>
         )}
       </ScrollView>
 
@@ -1086,8 +1200,20 @@ export default function WorkoutScreen() {
               accessibilityLabel="组间休息剩余时间，点击打开大屏倒计时"
               style={({ pressed }) => [styles.restText, pressed && styles.restActionPressed]}
             >
-              <Text style={styles.restLabel}>组间休息</Text>
-              <Text style={styles.restClock}>
+              <Text
+                style={styles.restLabel}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                组间休息
+              </Text>
+              <Text
+                style={[styles.restClock, { fontSize: rf(24) }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.65}
+                maxFontSizeMultiplier={1.2}
+              >
                 {formatClock(remainingRestSeconds)}
               </Text>
             </Pressable>
@@ -1100,7 +1226,14 @@ export default function WorkoutScreen() {
                 pressed && styles.restActionPressed,
               ]}
             >
-              <Text style={styles.restActionLabel}>-30s</Text>
+              <Text
+                style={styles.restActionLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.2}
+              >
+                -30s
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => void extendRest()}
@@ -1111,20 +1244,32 @@ export default function WorkoutScreen() {
                 pressed && styles.restActionPressed,
               ]}
             >
-              <Text style={styles.restActionLabel}>+30s</Text>
+              <Text
+                style={styles.restActionLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.2}
+              >
+                +30s
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => void skipRest()}
               accessibilityRole="button"
-              accessibilityLabel="跳过休息"
+              accessibilityLabel="结束休息"
               style={({ pressed }) => [
                 styles.restAction,
                 styles.restActionMuted,
                 pressed && styles.restActionPressed,
               ]}
             >
-              <Text style={[styles.restActionLabel, styles.restActionLabelMuted]}>
-                跳过
+              <Text
+                style={[styles.restActionLabel, styles.restActionLabelMuted]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.2}
+              >
+                结束
               </Text>
             </Pressable>
             <Pressable
@@ -1137,7 +1282,14 @@ export default function WorkoutScreen() {
                 pressed && styles.restActionPressed,
               ]}
             >
-              <Text style={[styles.restActionLabel, styles.restScreenLabel]}>大屏</Text>
+              <Text
+                style={[styles.restActionLabel, styles.restScreenLabel]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.2}
+              >
+                大屏
+              </Text>
             </Pressable>
           </View>
         ) : null}
@@ -1216,6 +1368,7 @@ export default function WorkoutScreen() {
       <RestTimerModal
         visible={restModalVisible}
         onClose={() => setRestModalVisible(false)}
+        skippedSessionExerciseIds={skippedExerciseIds}
       />
     </Screen>
   );
@@ -1499,9 +1652,10 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   restAction: {
+    flex: 1,
     minHeight: MIN_TOUCH_SIZE,
-    minWidth: 48,
-    paddingHorizontal: spacing.sm,
+    minWidth: 0,
+    paddingHorizontal: spacing.xs,
     borderRadius: radius.md,
     backgroundColor: colors.surface,
     alignItems: 'center',
@@ -1530,6 +1684,56 @@ const styles = StyleSheet.create({
   restActionLabelMuted: {
     color: colors.surface,
     fontWeight: '600',
+  },
+  skippedSection: {
+    padding: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: spacing.sm,
+  },
+  skippedTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.textMuted,
+  },
+  skippedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  skippedRowText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  skippedName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  skippedMeta: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textFaint,
+  },
+  skippedRestoreButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  skippedRestoreLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.accent,
   },
   pickerList: {
     maxHeight: 420,

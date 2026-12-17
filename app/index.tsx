@@ -34,6 +34,7 @@ import {
   type MuscleFilter,
 } from '../src/ui/format';
 import { getMuscleColor } from '../src/ui/muscleColors';
+import { useResponsive } from '../src/ui/responsive';
 import { colors, radius, spacing } from '../src/ui/theme';
 
 /** 训练阶段分类 → 默认名称（GLOSSARY.md:43-45）；无 kind 时回落到记录名称 */
@@ -89,6 +90,7 @@ function resolveWeekTypeShortName(weekTypes: readonly WeekType[], weekTypeId: st
  */
 export default function IndexScreen() {
   const router = useRouter();
+  const { rf, rs, isCompact } = useResponsive();
 
   const initialized = useWorkoutStore((state) => state.initialized);
   const dbOpenMs = useWorkoutStore((state) => state.dbOpenMs);
@@ -421,8 +423,19 @@ export default function IndexScreen() {
 
   return (
     <Screen>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>训练</Text>
+      <View style={[styles.header, isCompact && styles.headerCompact]}>
+        <Text
+          style={[
+            styles.headerTitle,
+            { fontSize: rf(28), lineHeight: rf(34) },
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+          maxFontSizeMultiplier={1.2}
+        >
+          训练
+        </Text>
         {showStatusPill ? (
           <Pressable
             onPress={() => router.push('/plans')}
@@ -430,9 +443,19 @@ export default function IndexScreen() {
             accessibilityLabel={`当前训练周类型：${effectiveWeekTypeName}${
               phaseLabel ? `，训练阶段：${phaseLabel}` : ''
             }，点击调整`}
-            style={({ pressed }) => [styles.statusPill, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.statusPill,
+              { paddingHorizontal: rs(16) },
+              pressed && styles.pressed,
+            ]}
           >
-            <Text style={styles.statusPillLabel} numberOfLines={1}>
+            <Text
+              style={[styles.statusPillLabel, { fontSize: rf(16) }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.65}
+              maxFontSizeMultiplier={1.2}
+            >
               {statusPillLabel}
             </Text>
           </Pressable>
@@ -906,7 +929,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
   },
+  headerCompact: {
+    gap: spacing.sm,
+  },
   headerTitle: {
+    flexShrink: 1,
+    minWidth: 0,
     fontSize: 28,
     lineHeight: 34,
     fontWeight: '800',
@@ -915,7 +943,7 @@ const styles = StyleSheet.create({
   statusPill: {
     minHeight: 48,
     maxWidth: '70%',
-    paddingHorizontal: spacing.lg,
+    flexShrink: 1,
     borderRadius: radius.pill,
     backgroundColor: colors.accent,
     alignItems: 'center',

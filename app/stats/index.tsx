@@ -42,7 +42,8 @@ import {
   isMuscleGroup,
   MUSCLE_COLOR_GROUPS,
 } from '../../src/ui/muscleColors';
-import { colors, radius, spacing } from '../../src/ui/theme';
+import { useResponsive } from '../../src/ui/responsive';
+import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const;
 
@@ -159,6 +160,11 @@ function SummaryStat({
 export default function StatsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { rf, rs, isCompact } = useResponsive();
+  const monthNavSize = Math.max(MIN_TOUCH_SIZE, rs(48));
+  const todayButtonMinWidth = Math.max(MIN_TOUCH_SIZE, rs(64));
+  const dayCellMinHeight = Math.max(64, rs(74));
+  const swatchSize = Math.max(15, rs(17));
 
   const [activeTab, setActiveTab] = useState<StatsTab>('calendar');
   const todayDate = useMemo(() => toLocalDateString(new Date()), []);
@@ -381,31 +387,76 @@ export default function StatsScreen() {
           ]}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={styles.monthBar}>
+          <View style={[styles.monthBar, isCompact && styles.monthBarCompact]}>
             <Pressable
               onPress={() => changeMonth(-1)}
               accessibilityRole="button"
               accessibilityLabel="上一个月"
-              style={({ pressed }) => [styles.monthNavButton, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.monthNavButton,
+                { width: monthNavSize, height: monthNavSize },
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={styles.monthNavGlyph}>‹</Text>
+              <Text
+                style={styles.monthNavGlyph}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                ‹
+              </Text>
             </Pressable>
-            <Text style={styles.monthTitle}>{monthTitle}</Text>
+            <Text
+              style={[
+                styles.monthTitle,
+                { fontSize: rf(22), lineHeight: rf(28) },
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.65}
+              maxFontSizeMultiplier={1.2}
+            >
+              {monthTitle}
+            </Text>
             <Pressable
               onPress={() => changeMonth(1)}
               accessibilityRole="button"
               accessibilityLabel="下一个月"
-              style={({ pressed }) => [styles.monthNavButton, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.monthNavButton,
+                { width: monthNavSize, height: monthNavSize },
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={styles.monthNavGlyph}>›</Text>
+              <Text
+                style={styles.monthNavGlyph}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                ›
+              </Text>
             </Pressable>
             <Pressable
               onPress={goToday}
               accessibilityRole="button"
               accessibilityLabel="回到今天"
-              style={({ pressed }) => [styles.todayButton, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.todayButton,
+                {
+                  minHeight: monthNavSize,
+                  minWidth: todayButtonMinWidth,
+                },
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={styles.todayLabel}>今天</Text>
+              <Text
+                style={styles.todayLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.2}
+              >
+                今天
+              </Text>
             </Pressable>
           </View>
 
@@ -430,7 +481,12 @@ export default function StatsScreen() {
           <View style={styles.calendarCard}>
             <View style={styles.weekdayRow}>
               {WEEKDAY_LABELS.map((label) => (
-                <Text key={label} style={styles.weekdayLabel}>
+                <Text
+                  key={label}
+                  style={[styles.weekdayLabel, { fontSize: rf(13) }]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
                   {label}
                 </Text>
               ))}
@@ -490,6 +546,7 @@ export default function StatsScreen() {
                         }
                         style={({ pressed }) => [
                           styles.dayCell,
+                          { minHeight: dayCellMinHeight },
                           hasTraining && styles.dayCellTraining,
                           isToday && styles.dayCellToday,
                           pressed && hasTraining && styles.pressed,
@@ -498,8 +555,13 @@ export default function StatsScreen() {
                         <Text
                           style={[
                             styles.dayLabel,
+                            { fontSize: rf(16), lineHeight: rf(19) },
                             hasTraining && styles.dayLabelTraining,
                           ]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.7}
+                          maxFontSizeMultiplier={1.2}
                         >
                           {dayNumber}
                         </Text>
@@ -512,6 +574,7 @@ export default function StatsScreen() {
                                   key={group}
                                   style={[
                                     styles.daySwatch,
+                                    { minWidth: swatchSize, height: swatchSize },
                                     {
                                       backgroundColor: token.bg,
                                       borderColor: token.border,
@@ -521,8 +584,16 @@ export default function StatsScreen() {
                                   <Text
                                     style={[
                                       styles.daySwatchLabel,
+                                      {
+                                        fontSize: rf(11),
+                                        lineHeight: rf(13),
+                                      },
                                       { color: token.text },
                                     ]}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.7}
+                                    maxFontSizeMultiplier={1.2}
                                   >
                                     {token.shortLabel}
                                   </Text>
@@ -533,14 +604,23 @@ export default function StatsScreen() {
                               <View
                                 style={[
                                   styles.daySwatch,
+                                  { minWidth: swatchSize, height: swatchSize },
                                   styles.daySwatchMore,
                                 ]}
                               >
                                 <Text
                                   style={[
                                     styles.daySwatchLabel,
+                                    {
+                                      fontSize: rf(11),
+                                      lineHeight: rf(13),
+                                    },
                                     styles.daySwatchMoreLabel,
                                   ]}
+                                  numberOfLines={1}
+                                  adjustsFontSizeToFit
+                                  minimumFontScale={0.7}
+                                  maxFontSizeMultiplier={1.2}
                                 >
                                   +
                                 </Text>
@@ -698,6 +778,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+  },
+  monthBarCompact: {
+    gap: spacing.xs,
   },
   monthNavButton: {
     width: 48,

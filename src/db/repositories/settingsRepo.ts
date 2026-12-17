@@ -29,6 +29,7 @@ export const SETTING_KEYS = {
   restEndTimestamp: 'rest_end_timestamp',
   restStartTimestamp: 'rest_start_timestamp',
   restSessionId: 'rest_session_id',
+  autoOpenRestModal: 'auto_open_rest_modal',
 } as const;
 
 export type SettingKey = (typeof SETTING_KEYS)[keyof typeof SETTING_KEYS];
@@ -157,7 +158,7 @@ export async function setRestTimerState(
   await withTransactionAsync(apply);
 }
 
-/** 跳过 / 到点 / 离开训练时清空倒计时运行态 */
+/** 结束休息 / 到点 / 离开训练时清空倒计时运行态 */
 export async function clearRestTimerState(db?: SQLiteDatabase): Promise<void> {
   const apply = async (tx: SQLiteDatabase): Promise<void> => {
     await removeSetting(tx, SETTING_KEYS.restEndTimestamp);
@@ -355,7 +356,7 @@ export async function saveCycleSettings(
   await withTransactionAsync(apply);
 }
 
-/** 解析 app_settings.custom_cycle_presets：非法 JSON 或字段不完整时静默跳过 */
+/** 解析 app_settings.custom_cycle_presets：非法 JSON 或字段不完整时静默忽略 */
 function parseCustomCyclePresets(raw: string | null | undefined): CustomCyclePreset[] {
   if (raw == null || raw.trim() === '') {
     return [];
@@ -470,4 +471,25 @@ export async function setActivePhaseId(
     return;
   }
   await setSetting(SETTING_KEYS.activePhaseId, phaseId, db);
+}
+
+/**
+ * 正式组完成后是否自动打开大屏倒计时；默认关闭（'0'）。
+ * 首次读取时若键不存在会补写 '0'，保证持久化配置有明确默认值。
+ */
+export async function getAutoOpenRestModal(db?: SQLiteDatabase): Promise<boolean> {
+  const raw = await getSetting(SETTING_KEYS.autoOpenRestModal, db);
+  if (raw == null) {
+    await setSetting(SETTING_KEYS.autoOpenRestModal, '0', db);
+    return false;
+  }
+  return parseBooleanFlag(raw);
+}
+
+/** 持久化正式组完成后自动打开大屏倒计时的开关（'1' 开启 / '0' 关闭） */
+export async function setAutoOpenRestModal(
+  enabled: boolean,
+  db?: SQLiteDatabase
+): Promise<void> {
+  await setSetting(SETTING_KEYS.autoOpenRestModal, enabled ? '1' : '0', db);
 }

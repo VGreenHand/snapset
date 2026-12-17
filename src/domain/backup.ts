@@ -58,6 +58,7 @@ export const APP_SETTINGS_EXPORT_WHITELIST = [
   'rest_end_timestamp',
   'rest_start_timestamp',
   'rest_session_id',
+  'auto_open_rest_modal',
 ] as const;
 
 const APP_SETTINGS_EXPORT_WHITELIST_SET: ReadonlySet<string> = new Set<string>(
@@ -651,7 +652,7 @@ export function compareIsoTimestamps(left: string, right: string): number {
 /**
  * 单表实体导入冲突策略：
  * - 本地不存在 → 新增（含软删除墓碑，保证导出→清库→导入→再导出对拍一致）；
- * - 本地 deleted_at 非空且导入记录未删除 → 跳过，绝不复活软删除记录；
+ * - 本地 deleted_at 非空且导入记录未删除 → 忽略，绝不复活软删除记录；
  * - 其余同 id 冲突按 updated_at LWW：导入更新（严格大于）才覆盖；
  *   - 本地未删除 + 导入已删除：导入更新时覆盖为墓碑，否则保持本地；
  *   - 双方均已删除：按 LWW 决定是否覆盖墓碑字段。
@@ -672,7 +673,7 @@ export function decideBackupEntityAction(
   return 'skip';
 }
 
-/** app_settings 无 updated_at / deleted_at：按主键 key 覆盖，值相同则跳过 */
+/** app_settings 无 updated_at / deleted_at：按主键 key 覆盖，值相同则忽略 */
 export function decideBackupSettingAction(
   localValue: string | null | undefined,
   incomingValue: string | null

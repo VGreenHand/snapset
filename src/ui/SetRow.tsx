@@ -5,6 +5,7 @@ import { stepDuration, stepWeight } from '../domain/workout';
 import type { Exercise, WorkoutSet } from '../types/domain';
 import { formatClock } from './format';
 import { NumberField, Stepper, Tag } from './components';
+import { useResponsive } from './responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
 export type WorkoutSetPatch = Partial<
@@ -51,6 +52,7 @@ export function SetRow({
   onDelete: () => void;
 }) {
   const isWarmup = set.setType === 'warmup';
+  const { isCompact, rf } = useResponsive();
   const [timerStartedAt, setTimerStartedAt] = useState<number | null>(null);
   const [timerNow, setTimerNow] = useState(() => Date.now());
 
@@ -135,15 +137,29 @@ export function SetRow({
               pressed && styles.pressed,
             ]}
           >
-            <Text style={[styles.badgeLabel, isWarmup && styles.badgeLabelWarmup]}>
+            <Text
+              style={[styles.badgeLabel, isWarmup && styles.badgeLabelWarmup]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
               {isWarmup ? 'W' : displayIndex}
             </Text>
           </Pressable>
         </View>
         <View style={styles.headerText}>
-          <Text style={styles.title}>{setDisplayName}</Text>
+          <Text
+            style={[styles.title, { fontSize: rf(15) }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            {setDisplayName}
+          </Text>
           {set.targetReps != null ? (
-            <Text style={styles.targetHint}>
+            <Text
+              style={[styles.targetHint, { fontSize: rf(12) }]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
               目标 {set.targetReps} {targetUnit}
             </Text>
           ) : null}
@@ -189,6 +205,8 @@ export function SetRow({
                     styles.weightModeLabel,
                     isBodyweight && styles.weightModeLabelSelected,
                   ]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
                 >
                   自重
                 </Text>
@@ -209,6 +227,8 @@ export function SetRow({
                     styles.weightModeLabel,
                     !isBodyweight && styles.weightModeLabelSelected,
                   ]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
                 >
                   负重
                 </Text>
@@ -305,30 +325,48 @@ export function SetRow({
       ) : null}
 
       {exercise.trackingType !== 'duration' ? (
-        <View style={styles.repsRow}>
-          <Text style={styles.metricLabel}>
+        <View style={[styles.repsRow, isCompact && styles.repsRowCompact]}>
+          <Text
+            style={styles.metricLabel}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
             {exercise.isUnilateral ? '次数（每侧）' : '次数'}
           </Text>
           {exercise.isUnilateral ? (
             <View style={styles.sideFields}>
               <View style={styles.sideField}>
-                <Text style={styles.sideLabel}>左</Text>
+                <Text
+                  style={styles.sideLabel}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  左
+                </Text>
                 <NumberField
                   value={set.repsLeft}
                   onValueChange={(reps) => onPatch({ repsLeft: reps })}
                   accessibilityLabel="左侧次数"
                   placeholder="0"
                   suffix="次"
+                  style={styles.repsField}
                 />
               </View>
               <View style={styles.sideField}>
-                <Text style={styles.sideLabel}>右</Text>
+                <Text
+                  style={styles.sideLabel}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  右
+                </Text>
                 <NumberField
                   value={set.repsRight}
                   onValueChange={(reps) => onPatch({ repsRight: reps })}
                   accessibilityLabel="右侧次数"
                   placeholder="0"
                   suffix="次"
+                  style={styles.repsField}
                 />
               </View>
             </View>
@@ -339,6 +377,7 @@ export function SetRow({
               accessibilityLabel="次数"
               placeholder="0"
               suffix="次"
+              style={styles.repsField}
             />
           )}
         </View>
@@ -384,11 +423,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+    minWidth: 0,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
+    flexShrink: 0,
   },
   badge: {
     width: MIN_TOUCH_SIZE,
@@ -428,14 +469,15 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   checkButton: {
-    width: 52,
-    height: 52,
+    width: 48,
+    height: 48,
     borderRadius: radius.md,
     borderWidth: 2,
     borderColor: colors.borderStrong,
     backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   checkButtonDone: {
     borderColor: colors.done,
@@ -537,15 +579,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
+  repsRowCompact: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
   sideFields: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: spacing.sm,
   },
   sideField: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
+  },
+  repsField: {
+    flex: 1,
+    minWidth: 0,
   },
   sideLabel: {
     fontSize: 13,

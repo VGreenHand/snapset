@@ -260,6 +260,13 @@ async function loadRecentSessionExercises(
        AND se.deleted_at IS NULL
        AND s.status = 'done'
        AND s.deleted_at IS NULL
+       AND EXISTS (
+         SELECT 1 FROM workout_sets ws
+         WHERE ws.session_exercise_id = se.id
+           AND ws.session_id = se.session_id
+           AND ws.deleted_at IS NULL
+           AND ws.is_completed = 1
+       )
        AND COALESCE(s.week_type_id, ?) = ?${excludeClause}
      ORDER BY s.started_at DESC, s.ended_at DESC
      LIMIT 2`,
