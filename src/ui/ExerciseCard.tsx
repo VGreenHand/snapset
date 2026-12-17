@@ -21,6 +21,7 @@ const EMPTY_SETS: readonly WorkoutSet[] = [];
 export type ExerciseTargetPatch = {
   targetSets?: number | null;
   targetReps?: number | null;
+  restSeconds?: number | null;
 };
 
 /** 当前组里已填的最大负重（含未完成组，使减脂期调低重量时能实时提示） */
@@ -67,6 +68,8 @@ export function ExerciseCard({
   activePhaseKind = null,
   onUpdateTargets,
   onSkip,
+  collapsed = false,
+  onToggleCollapsed,
 }: {
   sessionExercise: SessionExercise;
   exercise: Exercise;
@@ -82,6 +85,10 @@ export function ExerciseCard({
   onUpdateTargets?: (patch: ExerciseTargetPatch) => void;
   /** 本次不做：仅在本次进行中会话内折叠到底部，绝不修改原训练计划 */
   onSkip?: () => void;
+  /** 手风琴折叠态：收起为紧凑大摘要卡；默认展开 */
+  collapsed?: boolean;
+  /** 点击卡片头部展开 / 收起（支持同时展开多张做超级组） */
+  onToggleCollapsed?: () => void;
 }) {
   const visibleSets = sets ?? EMPTY_SETS;
   const { rf } = useResponsive();
@@ -94,9 +101,20 @@ export function ExerciseCard({
     (set) => !set.deletedAt && set.setType === 'normal'
   );
   const completedNormalCount = normalSets.filter((set) => set.isCompleted).length;
-  const progressTotal =
-    sessionExercise.targetSets != null ? sessionExercise.targetSets : normalSets.length;
-  const progressLabel = `${completedNormalCount}/${progressTotal} 组`;
+  const progressTotal = Math.max(
+    sessionExercise.targetSets ?? 0,
+    normalSets.length
+  );
+  const allNormalCompleted =
+    normalSets.length > 0 &&
+    normalSets.every((set) => set.isCompleted) &&
+    (sessionExercise.targetSets == null ||
+      completedNormalCount >= sessionExercise.targetSets);
+  const progressLabel = allNormalCompleted
+    ? `已完成 ${completedNormalCount}/${progressTotal} ✓`
+    : completedNormalCount > 0
+      ? `进行中 ${completedNormalCount}/${progressTotal}`
+      : `未开始 ${completedNormalCount}/${progressTotal}`;
   const displayIndexBySetId = new Map<string, number>();
   normalSets.forEach((set, index) => {
     displayIndexBySetId.set(set.id, index + 1);
@@ -106,13 +124,22 @@ export function ExerciseCard({
   const [editingTargets, setEditingTargets] = useState(false);
   const [draftSets, setDraftSets] = useState<number | null>(sessionExercise.targetSets);
   const [draftReps, setDraftReps] = useState<number | null>(sessionExercise.targetReps);
+  const [draftRestSeconds, setDraftRestSeconds] = useState<number | null>(
+    sessionExercise.restSeconds
+  );
 
   useEffect(() => {
     if (!editingTargets) {
       setDraftSets(sessionExercise.targetSets);
       setDraftReps(sessionExercise.targetReps);
+      setDraftRestSeconds(sessionExercise.restSeconds);
     }
-  }, [editingTargets, sessionExercise.targetSets, sessionExercise.targetReps]);
+  }, [
+    editingTargets,
+    sessionExercise.targetSets,
+    sessionExercise.targetReps,
+    sessionExercise.restSeconds,
+  ]);
 
   const currentWorkingWeightKg = pickCurrentWorkingWeightKg(visibleSets, exercise);
   const progressionHint = evaluateProgressionHint({
@@ -143,17 +170,26 @@ export function ExerciseCard({
         : sessionExercise.targetReps != null
           ? `目标 ${sessionExercise.targetReps}${exercise.trackingType === 'duration' ? '秒' : '次'}`
           : '设当天目标';
+  const targetSummaryWithRest =
+    sessionExercise.restSeconds != null
+      ? `${targetSummary} · 休息 ${sessionExercise.restSeconds}秒`
+      : targetSummary;
 
   const closeTargets = () => {
     setEditingTargets(false);
     setDraftSets(sessionExercise.targetSets);
     setDraftReps(sessionExercise.targetReps);
+    setDraftRestSeconds(sessionExercise.restSeconds);
   };
 
   const applyTargets = () => {
     onUpdateTargets?.({
       targetSets: draftSets == null ? null : Math.round(draftSets),
       targetReps: draftReps == null ? null : Math.round(draftReps),
+      restSeconds:
+        draftRestSeconds == null || draftRestSeconds <= 0
+          ? null
+          : Math.round(draftRestSeconds),
     });
     setEditingTargets(false);
   };
@@ -161,50 +197,95 @@ export function ExerciseCard({
   return (
     <View style={styles.card}>
       <View style={styles.header}>
-        <View style={styles.headerText}>
+        <Pressable
+          onPress={onToggleCollapsed}
+          disabled={!onToggleCollapsed}
+          accessibilityRole="button"
+          accessibilityLabel={`${collapsed ? '展开' : '收起'}${exercise.name}，${progressLabel}`}
+          accessibilityState={{ expanded: !collapsed }}
+          style={({ pressed }) => [
+            styles.headerToggle,
+            pressed && onToggleCollapsed != null && styles.pressed,
+          ]}
+        >
+          <View style={styles.headerText}>
+            <Text
+              style={[styles.name, { fontSize: rf(19) }]}
+              numberOfLines={2}
+              maxFontSizeMultiplier={1.2}
+            >
+              {exercise.name}
+            </Text>
+            <Text
+              style={[styles.meta, { fontSize: rf(13) }]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {exercise.muscleGroup} · {trackingTypeLabel(exercise.trackingType)}
+            </Text>
+          </View>
+          <View style={styles.tags}>
+            {exercise.isUnilateral ? <Tag label="单侧" tone="accent" /> : null}
+            <Tag
+              label={progressLabel}
+              tone={
+                allNormalCompleted
+                  ? 'done'
+                  : completedNormalCount > 0
+                    ? 'accent'
+                    : 'neutral'
+              }
+            />
+            {onToggleCollapsed ? (
+              <Text style={styles.collapseGlyph} maxFontSizeMultiplier={1.2}>
+                {collapsed ? '▸' : '▾'}
+              </Text>
+            ) : null}
+          </View>
+        </Pressable>
+        {canSkip ? (
+          <Pressable
+            onPress={onSkip}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={`本次不做：${exercise.name}`}
+            style={({ pressed }) => [
+              styles.skipButton,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text
+              style={styles.skipButtonLabel}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              本次不做
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {collapsed ? (
+        <Pressable
+          onPress={onToggleCollapsed}
+          disabled={!onToggleCollapsed}
+          accessibilityRole="button"
+          accessibilityLabel={`展开${exercise.name}详细训练组`}
+          style={({ pressed }) => [
+            styles.collapsedSummary,
+            pressed && onToggleCollapsed != null && styles.pressed,
+          ]}
+        >
           <Text
-            style={[styles.name, { fontSize: rf(19) }]}
+            style={styles.lastPerformance}
             numberOfLines={2}
             maxFontSizeMultiplier={1.2}
           >
-            {exercise.name}
+            {lastPerformanceText ?? '暂无上次记录'}
           </Text>
-          <Text
-            style={[styles.meta, { fontSize: rf(13) }]}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.2}
-          >
-            {exercise.muscleGroup} · {trackingTypeLabel(exercise.trackingType)}
-          </Text>
-        </View>
-        <View style={styles.headerActions}>
-          <View style={styles.tags}>
-            {exercise.isUnilateral ? <Tag label="单侧" tone="accent" /> : null}
-            <Tag label={progressLabel} />
-          </View>
-          {canSkip ? (
-            <Pressable
-              onPress={onSkip}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={`本次不做：${exercise.name}`}
-              style={({ pressed }) => [
-                styles.skipButton,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text
-                style={styles.skipButtonLabel}
-                numberOfLines={1}
-                maxFontSizeMultiplier={1.2}
-              >
-                本次不做
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
-
+        </Pressable>
+      ) : (
+        <>
       {lastPerformanceText || progressionHint || otherWeekTypeHint ? (
         <View style={styles.contextRow}>
           {lastPerformanceText ? (
@@ -238,7 +319,7 @@ export function ExerciseCard({
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={styles.targetButtonLabel}>{targetSummary}</Text>
+              <Text style={styles.targetButtonLabel}>{targetSummaryWithRest}</Text>
             </Pressable>
           </View>
           {editingTargets ? (
@@ -261,6 +342,16 @@ export function ExerciseCard({
                   accessibilityLabel={`${exercise.name} ${targetRepsLabel}`}
                   integerOnly
                   onValueChange={setDraftReps}
+                />
+              </View>
+              <View style={styles.targetField}>
+                <Text style={styles.targetFieldLabel}>组间休息（秒）</Text>
+                <NumberField
+                  value={draftRestSeconds}
+                  placeholder="—"
+                  accessibilityLabel={`${exercise.name} 组间休息秒数`}
+                  integerOnly
+                  onValueChange={setDraftRestSeconds}
                 />
               </View>
               <View style={styles.targetActions}>
@@ -329,6 +420,8 @@ export function ExerciseCard({
       {visibleSets.length === 0 ? (
         <Text style={styles.hint}>本动作还没有训练组，点上方按钮开始记录。</Text>
       ) : null}
+        </>
+      )}
     </View>
   );
 }
@@ -343,6 +436,13 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   header: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+  },
+  headerToggle: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: spacing.sm,
@@ -373,6 +473,16 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     flexShrink: 0,
     maxWidth: '52%',
+  },
+  collapseGlyph: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.textMuted,
+  },
+  collapsedSummary: {
+    paddingVertical: spacing.xs,
+    minHeight: MIN_TOUCH_SIZE,
+    justifyContent: 'center',
   },
   skipButton: {
     minHeight: 32,

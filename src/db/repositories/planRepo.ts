@@ -136,6 +136,29 @@ const BUILTIN_WEEK_TYPE_SEQUENCE: readonly string[] = [
   ...BUILTIN_WEEK_TYPES.map((weekType) => weekType.id),
 ];
 
+/** 计划内容（动作清单 / 目标）变化时刷新 plans.updated_at，供进行中训练检测计划是否被修改 */
+async function touchPlanUpdatedAt(
+  database: SQLiteDatabase,
+  planId: string,
+  timestamp: string
+): Promise<void> {
+  await database.runAsync(
+    'UPDATE plans SET updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+    [timestamp, planId]
+  );
+}
+
+async function findPlanIdByPlanExercise(
+  database: SQLiteDatabase,
+  planExerciseId: string
+): Promise<string | null> {
+  const row = await database.getFirstAsync<{ plan_id: string }>(
+    `SELECT plan_id FROM plan_exercises WHERE id = ?`,
+    [planExerciseId]
+  );
+  return row?.plan_id ?? null;
+}
+
 /** 未软删除的训练计划；默认不含归档，按 is_archived / sort_order / created_at 升序 */
 export async function listPlans(
   options: ListPlansOptions = {},
@@ -406,6 +429,7 @@ export async function addPlanExercise(
       targetsByWeekType[weekTypeId] = target;
     }
 
+    await touchPlanUpdatedAt(database, input.planId, timestamp);
     return { planExercise, exercise, targetsByWeekType };
   };
 
@@ -455,6 +479,7 @@ export async function removePlanExercise(
         [index + 1, timestamp, remaining[index].id]
       );
     }
+    await touchPlanUpdatedAt(database, row.plan_id, timestamp);
   };
 
   if (db) {
@@ -479,6 +504,7 @@ export async function reorderPlanExercises(
         [index + 1, timestamp, orderedPlanExerciseIds[index], planId]
       );
     }
+    await touchPlanUpdatedAt(database, planId, timestamp);
   };
 
   if (db) {
@@ -517,6 +543,13 @@ export async function upsertPlanExerciseTarget(
         [existing.id]
       );
       if (updated) {
+        const planId = await findPlanIdByPlanExercise(
+          database,
+          input.planExerciseId
+        );
+        if (planId) {
+          await touchPlanUpdatedAt(database, planId, timestamp);
+        }
         return mapPlanExerciseTargetRow(updated);
       }
     }
@@ -547,6 +580,13 @@ export async function upsertPlanExerciseTarget(
       target.createdAt,
       target.updatedAt
     );
+    const planId = await findPlanIdByPlanExercise(
+      database,
+      input.planExerciseId
+    );
+    if (planId) {
+      await touchPlanUpdatedAt(database, planId, timestamp);
+    }
     return target;
   };
 

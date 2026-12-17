@@ -24,11 +24,13 @@ import {
 } from '../../src/domain/workout';
 import {
   getSessionReview,
+  type PlanSyncCheckResult,
   type SessionReview,
 } from '../../src/db/repositories/sessionRepo';
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
-import type { Exercise, WorkoutSet } from '../../src/types/domain';
+import { logRestForegroundResync } from '../../src/services/restTimer';
+import type { Exercise, SessionExercise, WorkoutSet } from '../../src/types/domain';
 import { ExerciseCard } from '../../src/ui/ExerciseCard';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
 import { RestTimerModal } from '../../src/ui/RestTimerModal';
@@ -148,6 +150,26 @@ function buildHistoryGroups(review: SessionReview): HistoryExerciseGroup[] {
     );
 }
 
+/** 动作的全部正式组是否都已完成（目标组数未达到时不算全部完成） */
+function isAllNormalSetsCompleted(
+  sessionExercise: SessionExercise,
+  sets: readonly WorkoutSet[] | undefined
+): boolean {
+  const normalSets = (sets ?? []).filter(
+    (set) => !set.deletedAt && set.setType === 'normal'
+  );
+  if (normalSets.length === 0) {
+    return false;
+  }
+  if (!normalSets.every((set) => set.isCompleted)) {
+    return false;
+  }
+  if (sessionExercise.targetSets == null) {
+    return true;
+  }
+  return normalSets.length >= sessionExercise.targetSets;
+}
+
 /**
  * 训练日志页：路由 id 与进行中的训练日志一致时展示可记录视图；
  * 其他 id 展示历史 / 已完成训练日志的只读复盘，不读写进行中的会话状态。
@@ -198,6 +220,15 @@ export default function WorkoutScreen() {
   const updateTodayExerciseTargets = useWorkoutStore(
     (state) => state.updateTodayExerciseTargets
   );
+  const updateTodayExerciseRestSeconds = useWorkoutStore(
+    (state) => state.updateTodayExerciseRestSeconds
+  );
+  const checkPlanUpdatedForActiveSession = useWorkoutStore(
+    (state) => state.checkPlanUpdatedForActiveSession
+  );
+  const syncActiveSessionFromPlan = useWorkoutStore(
+    (state) => state.syncActiveSessionFromPlan
+  );
   const switchActiveSessionWeekType = useWorkoutStore(
     (state) => state.switchActiveSessionWeekType
   );
@@ -217,6 +248,10 @@ export default function WorkoutScreen() {
   const [creatingSession, setCreatingSession] = useState(false);
   const [restModalVisible, setRestModalVisible] = useState(false);
   const [skippedExerciseIds, setSkippedExerciseIds] = useState<string[]>([]);
+  const [expandedExerciseIds, setExpandedExerciseIds] = useState<string[]>([]);
+  const [planSyncCheck, setPlanSyncCheck] = useState<PlanSyncCheckResult | null>(null);
+  const [planSyncDismissedKey, setPlanSyncDismissedKey] = useState<string | null>(null);
+  const [syncingPlan, setSyncingPlan] = useState(false);
   const [history, setHistory] = useState<SessionReview | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyLoadedId, setHistoryLoadedId] = useState<string | null>(null);
@@ -226,6 +261,8 @@ export default function WorkoutScreen() {
   const createAttemptedRef = useRef(false);
   const bypassAutoDiscardRef = useRef(false);
   const autoDiscardingRef = useRef(false);
+  const accordionSessionIdRef = useRef<string | null>(null);
+  const prevAllCompletedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     void bootstrap();
@@ -378,14 +415,36 @@ export default function WorkoutScreen() {
   // 回到前台 / 重新聚焦时按时间戳对齐，避免后台期间显示冻结
   useFocusEffect(
     useCallback(() => {
+      const before = useWorkoutStore.getState();
+      const endTimestamp = before.restEndTimestampMs;
+      const remainingBefore = before.remainingRestSeconds;
       tickRestTimer();
+      if (endTimestamp != null) {
+        const after = useWorkoutStore.getState();
+        void logRestForegroundResync({
+          restEndTimestampMs: endTimestamp,
+          remainingBefore,
+          remainingAfter: after.remainingRestSeconds,
+        });
+      }
     }, [tickRestTimer])
   );
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        const before = useWorkoutStore.getState();
+        const endTimestamp = before.restEndTimestampMs;
+        const remainingBefore = before.remainingRestSeconds;
         tickRestTimer();
+        if (endTimestamp != null) {
+          const after = useWorkoutStore.getState();
+          void logRestForegroundResync({
+            restEndTimestampMs: endTimestamp,
+            remainingBefore,
+            remainingAfter: after.remainingRestSeconds,
+          });
+        }
       }
     });
     return () => subscription.remove();
@@ -498,6 +557,10 @@ export default function WorkoutScreen() {
     () => new Set(skippedExerciseIds),
     [skippedExerciseIds]
   );
+  const expandedIdSet = useMemo(
+    () => new Set(expandedExerciseIds),
+    [expandedExerciseIds]
+  );
   const visibleSessionExercises = useMemo(
     () => sessionExercises.filter((item) => !skippedIdSet.has(item.id)),
     [sessionExercises, skippedIdSet]
@@ -507,11 +570,107 @@ export default function WorkoutScreen() {
     [sessionExercises, skippedIdSet]
   );
 
+  // 手风琴：默认只展开当前动作（首个未全部完成正式组的动作）；
+  // 某动作全部正式组刚完成时自动收起并展开下一个未完成动作；支持手动多张同时展开做超级组。
+  useEffect(() => {
+    const sessionId = activeSession?.id ?? null;
+    if (!sessionId) {
+      accordionSessionIdRef.current = null;
+      prevAllCompletedRef.current = new Set();
+      setExpandedExerciseIds([]);
+      return;
+    }
+    const allCompleted = new Set<string>();
+    for (const sessionExercise of sessionExercises) {
+      if (
+        isAllNormalSetsCompleted(
+          sessionExercise,
+          setsBySessionExercise[sessionExercise.id]
+        )
+      ) {
+        allCompleted.add(sessionExercise.id);
+      }
+    }
+    if (accordionSessionIdRef.current !== sessionId) {
+      accordionSessionIdRef.current = sessionId;
+      prevAllCompletedRef.current = allCompleted;
+      const firstIncomplete = sessionExercises.find(
+        (sessionExercise) => !allCompleted.has(sessionExercise.id)
+      );
+      setExpandedExerciseIds(firstIncomplete ? [firstIncomplete.id] : []);
+      return;
+    }
+    const newlyCompleted = [...allCompleted].filter(
+      (id) => !prevAllCompletedRef.current.has(id)
+    );
+    prevAllCompletedRef.current = allCompleted;
+    if (newlyCompleted.length === 0) {
+      return;
+    }
+    const visibleOrderedIds = sessionExercises
+      .filter((item) => !skippedIdSet.has(item.id))
+      .map((item) => item.id);
+    const nextIncompleteId =
+      visibleOrderedIds.find((id) => !allCompleted.has(id)) ?? null;
+    setExpandedExerciseIds((previous) => {
+      const next = new Set(previous);
+      for (const id of newlyCompleted) {
+        next.delete(id);
+      }
+      if (nextIncompleteId) {
+        next.add(nextIncompleteId);
+      }
+      return [...next];
+    });
+  }, [activeSession?.id, sessionExercises, setsBySessionExercise, skippedIdSet]);
+
+  // 进行中训练关联了训练计划时，聚焦页面检查原计划是否在开练 / 上次同步后被修改
+  useFocusEffect(
+    useCallback(() => {
+      const sessionId = activeSession?.id;
+      if (!initialized || !sessionId || activeSession?.planId == null) {
+        setPlanSyncCheck(null);
+        return;
+      }
+      let cancelled = false;
+      void checkPlanUpdatedForActiveSession()
+        .then((status) => {
+          if (!cancelled) {
+            setPlanSyncCheck(status);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setPlanSyncCheck(null);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [
+      activeSession?.id,
+      activeSession?.planId,
+      checkPlanUpdatedForActiveSession,
+      initialized,
+    ])
+  );
+
+  const handleToggleExercise = useCallback((sessionExerciseId: string) => {
+    setExpandedExerciseIds((previous) =>
+      previous.includes(sessionExerciseId)
+        ? previous.filter((id) => id !== sessionExerciseId)
+        : [...previous, sessionExerciseId]
+    );
+  }, []);
+
   const handleSkipExercise = useCallback((sessionExerciseId: string) => {
     setSkippedExerciseIds((previous) =>
       previous.includes(sessionExerciseId)
         ? previous
         : [...previous, sessionExerciseId]
+    );
+    setExpandedExerciseIds((previous) =>
+      previous.filter((id) => id !== sessionExerciseId)
     );
   }, []);
 
@@ -718,6 +877,54 @@ export default function WorkoutScreen() {
         { text: '切换', onPress: () => void performSwitchWeekType(weekTypeId) },
       ]
     );
+  };
+
+  const planSyncBannerKey =
+    planSyncCheck?.needsSync === true
+      ? `${planSyncCheck.sessionId}:${planSyncCheck.planUpdatedAt}`
+      : null;
+  const showPlanSyncBanner =
+    planSyncBannerKey != null && planSyncDismissedKey !== planSyncBannerKey;
+
+  const handleSyncPlan = async () => {
+    if (syncingPlan) {
+      return;
+    }
+    setSyncingPlan(true);
+    try {
+      const result = await syncActiveSessionFromPlan();
+      if (!result) {
+        return;
+      }
+      setPlanSyncCheck((previous) =>
+        previous
+          ? {
+              ...previous,
+              needsSync: false,
+              planUpdatedAt: result.planUpdatedAt,
+            }
+          : null
+      );
+      setPlanSyncDismissedKey(null);
+      const latest = useWorkoutStore.getState();
+      setExpandedExerciseIds((previous) => {
+        if (previous.length > 0) {
+          return previous;
+        }
+        const firstIncomplete = latest.sessionExercises.find(
+          (sessionExercise) =>
+            !isAllNormalSetsCompleted(
+              sessionExercise,
+              latest.setsBySessionExercise[sessionExercise.id]
+            )
+        );
+        return firstIncomplete ? [firstIncomplete.id] : previous;
+      });
+    } catch {
+      Alert.alert('同步失败', '无法把训练计划同步到本次训练，请稍后重试。');
+    } finally {
+      setSyncingPlan(false);
+    }
   };
 
   if (!initialized) {
@@ -1032,6 +1239,52 @@ export default function WorkoutScreen() {
         }
       />
 
+      {showPlanSyncBanner ? (
+        <View style={styles.planSyncBanner}>
+          <Text
+            style={styles.planSyncText}
+            numberOfLines={2}
+            maxFontSizeMultiplier={1.2}
+          >
+            训练计划已修改 ·
+          </Text>
+          <Pressable
+            onPress={() => void handleSyncPlan()}
+            disabled={syncingPlan}
+            accessibilityRole="button"
+            accessibilityLabel="同步到本次训练"
+            accessibilityState={{ disabled: syncingPlan, busy: syncingPlan }}
+            style={({ pressed }) => [
+              styles.planSyncAction,
+              pressed && !syncingPlan && styles.pressed,
+              syncingPlan && styles.disabled,
+            ]}
+          >
+            <Text
+              style={styles.planSyncActionLabel}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+            >
+              {syncingPlan ? '同步中…' : '同步到本次训练'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setPlanSyncDismissedKey(planSyncBannerKey)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="关闭训练计划修改提示"
+            style={({ pressed }) => [
+              styles.planSyncCloseButton,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.planSyncCloseGlyph} maxFontSizeMultiplier={1.2}>
+              ×
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <View style={styles.statsRow}>
         <StatBlock label="正式组" value={`${stats.normalSetCount}`} unit="组" />
         <View style={styles.statDivider} />
@@ -1122,11 +1375,33 @@ export default function WorkoutScreen() {
                   inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
                   activePhaseKind={activePhase?.kind ?? null}
                   onUpdateTargets={(patch) => {
-                    void updateTodayExerciseTargets(sessionExercise.id, patch).catch(
-                      () => undefined
-                    );
+                    void (async () => {
+                      try {
+                        if (patch.restSeconds !== undefined) {
+                          await updateTodayExerciseRestSeconds(
+                            sessionExercise.id,
+                            patch.restSeconds
+                          );
+                        }
+                        if (
+                          patch.targetSets !== undefined ||
+                          patch.targetReps !== undefined
+                        ) {
+                          await updateTodayExerciseTargets(sessionExercise.id, {
+                            targetSets: patch.targetSets,
+                            targetReps: patch.targetReps,
+                          });
+                        }
+                      } catch {
+                        // 当次目标更新失败保持静默，不阻塞记组
+                      }
+                    })();
                   }}
                   onSkip={() => handleSkipExercise(sessionExercise.id)}
+                  collapsed={!expandedIdSet.has(sessionExercise.id)}
+                  onToggleCollapsed={() =>
+                    handleToggleExercise(sessionExercise.id)
+                  }
                 />
               );
             })}
@@ -1569,6 +1844,54 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  planSyncBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.md,
+    backgroundColor: colors.warmupSoft,
+    borderWidth: 1,
+    borderColor: colors.warmupBorder,
+  },
+  planSyncText: {
+    flexShrink: 0,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.warmup,
+  },
+  planSyncAction: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 36,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  planSyncActionLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.surface,
+  },
+  planSyncCloseButton: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  planSyncCloseGlyph: {
+    fontSize: 20,
+    lineHeight: 22,
+    fontWeight: '700',
+    color: colors.warmup,
   },
   weekSwitchRow: {
     flexDirection: 'row',

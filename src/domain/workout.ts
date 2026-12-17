@@ -153,6 +153,12 @@ export interface WeightFollowForwardSet {
   deletedAt: string | null;
   weightKg: number | null;
   assistWeightKg: number | null;
+  /** 实际次数；单侧动作每侧次数 */
+  reps?: number | null;
+  repsLeft?: number | null;
+  repsRight?: number | null;
+  /** 计时动作实际时长（秒） */
+  durationSeconds?: number | null;
 }
 
 /** 一条待落盘的重量 / 助力同步补丁 */
@@ -172,6 +178,50 @@ export interface WeightFollowForwardInput {
   manuallyEditedSetIds?: ReadonlySet<string>;
 }
 
+/** 向后跟随的字段粒度手改标记：weight 同时覆盖 weightKg / assistWeightKg */
+export type FollowForwardField = 'weight' | 'reps' | 'duration';
+
+/** 字段级向后跟随补丁（绝不包含 targetReps，严格保持目标次数不变，ADR 0001） */
+export interface FollowForwardPatch {
+  weightKg?: number;
+  assistWeightKg?: number;
+  reps?: number;
+  repsLeft?: number;
+  repsRight?: number;
+  durationSeconds?: number;
+}
+
+export interface FollowForwardUpdate {
+  setId: string;
+  patch: FollowForwardPatch;
+}
+
+export interface FollowForwardInput {
+  /** 刚完成打勾的训练组 */
+  completedSet: WeightFollowForwardSet;
+  /** 该动作的记录方式 */
+  trackingType: TrackingType;
+  /** 同一训练日志下的全部训练组（可含其他动作） */
+  sets: readonly WeightFollowForwardSet[];
+  /** 是否单侧动作：单侧时同步 repsLeft / repsRight */
+  isUnilateral?: boolean;
+  /** 按字段粒度记录的手改标记（setId -> 手改过的字段集合） */
+  manuallyEditedFields?: ReadonlyMap<string, ReadonlySet<FollowForwardField>>;
+  /** 兼容旧调用：整组字段都视为被用户手改 */
+  manuallyEditedSetIds?: ReadonlySet<string>;
+}
+
+function isFieldManuallyEdited(
+  input: FollowForwardInput,
+  setId: string,
+  field: FollowForwardField
+): boolean {
+  if (input.manuallyEditedFields?.get(setId)?.has(field)) {
+    return true;
+  }
+  return input.manuallyEditedSetIds?.has(setId) ?? false;
+}
+
 /**
  * 「正式组完成后重量向后跟进」纯判定（方案 A）：
  * - 仅正式组打勾完成时触发；热身组、计时动作、未完成 / 已软删除组不触发；
@@ -183,6 +233,49 @@ export interface WeightFollowForwardInput {
 export function computeWeightFollowForwardUpdates(
   input: WeightFollowForwardInput
 ): WeightFollowForwardUpdate[] {
+  const updates: WeightFollowForwardUpdate[] = [];
+  for (const update of computeFollowForwardUpdates({
+    completedSet: input.completedSet,
+    trackingType: input.trackingType,
+    sets: input.sets,
+    manuallyEditedSetIds: input.manuallyEditedSetIds,
+  })) {
+    if (input.trackingType === 'assist_reps') {
+      if (update.patch.assistWeightKg !== undefined) {
+        updates.push({
+          setId: update.setId,
+          patch: { assistWeightKg: update.patch.assistWeightKg },
+        });
+      }
+    } else if (input.trackingType === 'weight_reps') {
+      if (update.patch.weightKg !== undefined) {
+        updates.push({
+          setId: update.setId,
+          patch: { weightKg: update.patch.weightKg },
+        });
+      }
+    }
+  }
+  return updates;
+}
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * 「正式组完成后向后跟随」字段级纯判定：
+ * - 仅正式组打勾完成时触发；热身组、未完成 / 已软删除组不触发；
+ * - 仅同步同训练日志、同动作、setIndex 更大的未完成正式组；
+ * - 负重 × 次数同步 weightKg，助力 × 次数同步 assistWeightKg；
+ * - 负重 / 助力动作同步实际填写的 reps；单侧动作同步 repsLeft / repsRight；
+ * - 计时动作同步 durationSeconds；
+ * - 目标次数 targetReps 永不写入（ADR 0001）；
+ * - 手改标记按字段粒度生效：非空且该字段被用户手改过则保留，空值仍补齐。
+ */
+export function computeFollowForwardUpdates(
+  input: FollowForwardInput
+): FollowForwardUpdate[] {
   const { completedSet, trackingType, sets } = input;
   if (
     completedSet.setType !== 'normal' ||
@@ -191,20 +284,43 @@ export function computeWeightFollowForwardUpdates(
   ) {
     return [];
   }
-  if (trackingType === 'duration') {
-    return [];
-  }
 
   const isAssist = trackingType === 'assist_reps';
-  const sourceWeight = isAssist
-    ? completedSet.assistWeightKg
-    : completedSet.weightKg;
-  if (sourceWeight == null || !Number.isFinite(sourceWeight)) {
+  const isDuration = trackingType === 'duration';
+  const sourceWeight = isDuration
+    ? null
+    : isAssist
+      ? completedSet.assistWeightKg
+      : completedSet.weightKg;
+  const sourceDuration = isDuration ? completedSet.durationSeconds : null;
+  const sourceReps = isDuration ? null : completedSet.reps;
+  const sourceRepsLeft = isDuration
+    ? null
+    : completedSet.repsLeft ?? completedSet.reps ?? null;
+  const sourceRepsRight = isDuration
+    ? null
+    : completedSet.repsRight ?? completedSet.reps ?? null;
+  const isUnilateral = input.isUnilateral === true;
+
+  const hasWeightSource = isFiniteNumber(sourceWeight);
+  const hasDurationSource = isFiniteNumber(sourceDuration);
+  const hasRepsSource = !isDuration && isFiniteNumber(sourceReps);
+  const hasLeftSource =
+    !isDuration && isUnilateral && isFiniteNumber(sourceRepsLeft);
+  const hasRightSource =
+    !isDuration && isUnilateral && isFiniteNumber(sourceRepsRight);
+
+  if (
+    !hasWeightSource &&
+    !hasDurationSource &&
+    !hasRepsSource &&
+    !hasLeftSource &&
+    !hasRightSource
+  ) {
     return [];
   }
 
-  const manuallyEdited = input.manuallyEditedSetIds ?? new Set<string>();
-  const updates: WeightFollowForwardUpdate[] = [];
+  const updates: FollowForwardUpdate[] = [];
   const ordered = [...sets].sort(
     (left, right) => left.setIndex - right.setIndex
   );
@@ -223,21 +339,69 @@ export function computeWeightFollowForwardUpdates(
       continue;
     }
 
-    const currentWeight = isAssist ? set.assistWeightKg : set.weightKg;
-    // 非空且本次会话被用户手动改过：尊重用户填写的值；空值仍按需求补齐。
-    if (currentWeight != null && manuallyEdited.has(set.id)) {
-      continue;
-    }
-    if (currentWeight === sourceWeight) {
-      continue;
+    const patch: FollowForwardPatch = {};
+
+    if (hasWeightSource) {
+      const currentWeight = isAssist ? set.assistWeightKg : set.weightKg;
+      const weightManual = isFieldManuallyEdited(input, set.id, 'weight');
+      if (
+        (currentWeight == null || !weightManual) &&
+        currentWeight !== sourceWeight
+      ) {
+        if (isAssist) {
+          patch.assistWeightKg = sourceWeight;
+        } else {
+          patch.weightKg = sourceWeight;
+        }
+      }
     }
 
-    updates.push({
-      setId: set.id,
-      patch: isAssist
-        ? { assistWeightKg: sourceWeight }
-        : { weightKg: sourceWeight },
-    });
+    if (hasDurationSource) {
+      const currentDuration = set.durationSeconds;
+      const durationManual = isFieldManuallyEdited(input, set.id, 'duration');
+      if (
+        (currentDuration == null || !durationManual) &&
+        currentDuration !== sourceDuration
+      ) {
+        patch.durationSeconds = sourceDuration;
+      }
+    }
+
+    if (!isDuration) {
+      const repsManual = isFieldManuallyEdited(input, set.id, 'reps');
+      if (isUnilateral) {
+        if (hasLeftSource) {
+          const currentLeft = set.repsLeft;
+          if (
+            (currentLeft == null || !repsManual) &&
+            currentLeft !== sourceRepsLeft
+          ) {
+            patch.repsLeft = sourceRepsLeft;
+          }
+        }
+        if (hasRightSource) {
+          const currentRight = set.repsRight;
+          if (
+            (currentRight == null || !repsManual) &&
+            currentRight !== sourceRepsRight
+          ) {
+            patch.repsRight = sourceRepsRight;
+          }
+        }
+      } else if (hasRepsSource) {
+        const currentReps = set.reps;
+        if (
+          (currentReps == null || !repsManual) &&
+          currentReps !== sourceReps
+        ) {
+          patch.reps = sourceReps;
+        }
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      updates.push({ setId: set.id, patch });
+    }
   }
 
   return updates;

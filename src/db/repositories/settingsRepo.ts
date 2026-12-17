@@ -29,7 +29,10 @@ export const SETTING_KEYS = {
   restEndTimestamp: 'rest_end_timestamp',
   restStartTimestamp: 'rest_start_timestamp',
   restSessionId: 'rest_session_id',
+  restSessionExerciseId: 'rest_session_exercise_id',
   autoOpenRestModal: 'auto_open_rest_modal',
+  /** 进行中训练日志上次从训练计划同步的标记（仅本地运行态，不参与导出） */
+  planSyncState: 'plan_sync_state',
 } as const;
 
 export type SettingKey = (typeof SETTING_KEYS)[keyof typeof SETTING_KEYS];
@@ -41,6 +44,8 @@ export interface RestTimerState {
   restStartTimestamp?: number | null;
   /** 倒计时归属的训练日志 */
   restSessionId: string | null;
+  /** 当前触发休息的动作快照 id，用于大屏快捷时长写回动作级组间休息 */
+  restSessionExerciseId?: string | null;
 }
 
 async function writeSetting(
@@ -107,11 +112,12 @@ export async function getRestTimerState(
 ): Promise<RestTimerState> {
   const database = db ?? (await getDatabase());
   const rows = await database.getAllAsync<{ key: string; value: string | null }>(
-    'SELECT key, value FROM app_settings WHERE key IN (?, ?, ?)',
+    'SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?)',
     [
       SETTING_KEYS.restEndTimestamp,
       SETTING_KEYS.restStartTimestamp,
       SETTING_KEYS.restSessionId,
+      SETTING_KEYS.restSessionExerciseId,
     ]
   );
   const values = new Map(rows.map((row) => [row.key, row.value]));
@@ -119,6 +125,8 @@ export async function getRestTimerState(
     restEndTimestamp: parseTimestamp(values.get(SETTING_KEYS.restEndTimestamp)),
     restStartTimestamp: parseTimestamp(values.get(SETTING_KEYS.restStartTimestamp)),
     restSessionId: values.get(SETTING_KEYS.restSessionId) ?? null,
+    restSessionExerciseId:
+      values.get(SETTING_KEYS.restSessionExerciseId) ?? null,
   };
 }
 
@@ -149,6 +157,16 @@ export async function setRestTimerState(
     } else {
       await writeSetting(tx, SETTING_KEYS.restSessionId, state.restSessionId);
     }
+
+    if (state.restSessionExerciseId == null) {
+      await removeSetting(tx, SETTING_KEYS.restSessionExerciseId);
+    } else {
+      await writeSetting(
+        tx,
+        SETTING_KEYS.restSessionExerciseId,
+        state.restSessionExerciseId
+      );
+    }
   };
 
   if (db) {
@@ -164,6 +182,7 @@ export async function clearRestTimerState(db?: SQLiteDatabase): Promise<void> {
     await removeSetting(tx, SETTING_KEYS.restEndTimestamp);
     await removeSetting(tx, SETTING_KEYS.restStartTimestamp);
     await removeSetting(tx, SETTING_KEYS.restSessionId);
+    await removeSetting(tx, SETTING_KEYS.restSessionExerciseId);
   };
 
   if (db) {

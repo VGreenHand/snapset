@@ -280,6 +280,24 @@ CREATE INDEX IF NOT EXISTS ix_sets_exercise_history
   ON workout_sets(exercise_id, is_completed, deleted_at, session_id);
 `;
 
+/**
+ * v4 迁移：本地诊断日志表（轻量滚动保留最新 800 条）。
+ * 仅本地诊断使用，不属于业务备份白名单（backup.ts 不导出本表）。
+ * 严禁写入口令 / 邀请码等敏感内容。
+ */
+export const V4_MIGRATION_SQL = `
+CREATE TABLE IF NOT EXISTS diagnostic_logs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  level      TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info','warn','error')),
+  event      TEXT NOT NULL,
+  message    TEXT,
+  detail     TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_diagnostic_logs_created
+  ON diagnostic_logs(id DESC);
+`;
+
 /** 模板相关表：不得出现任何重量列 */
 export const TEMPLATE_TABLE_NAMES = ['plans', 'plan_exercises', 'plan_exercise_targets'] as const;
 
@@ -297,3 +315,6 @@ export const V1_TABLE_NAMES = [
   'sync_state',
   'app_settings',
 ] as const;
+
+/** 仅本地诊断使用的表，不属于业务备份白名单 */
+export const LOCAL_DIAGNOSTIC_TABLE_NAMES = ['diagnostic_logs'] as const;

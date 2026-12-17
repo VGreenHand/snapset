@@ -2,6 +2,8 @@ import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { logDiagnostic } from './logger';
+
 /**
  * 组间休息本地通知 / 震动封装。
  *
@@ -10,8 +12,12 @@ import { Platform } from 'react-native';
  * - 权限被拒、渠道创建失败、调度失败一律静默降级，不阻塞记组、不抛错。
  */
 
-/** Android 通知渠道 id */
-export const REST_TIMER_CHANNEL_ID = 'rest-timer';
+/**
+ * Android 通知渠道 id。
+ * 从旧渠道 rest-timer 升级到 rest-timer-v2：Android 渠道重要性 / 锁屏可见性创建后不可修改，
+ * 升级渠道 id 才能让已安装用户获得 MAX 重要性 + 锁屏 PUBLIC 可见 + 声音震动全开。
+ */
+export const REST_TIMER_CHANNEL_ID = 'rest-timer-v2';
 
 /** 通知内容里的业务标记，便于重启后清理遗留的旧通知 */
 const REST_TIMER_PAYLOAD_KEY = 'snapset_rest_timer';
@@ -64,16 +70,39 @@ async function ensurePermission(): Promise<boolean> {
   if (!permissionPromise) {
     permissionPromise = (async () => {
       const current = await Notifications.getPermissionsAsync();
+      void logDiagnostic('rest_permission_check', {
+        granted: isPermissionGranted(current),
+        canAskAgain: current.canAskAgain,
+        status: current.status,
+      });
       if (isPermissionGranted(current)) {
         return true;
       }
       if (!current.canAskAgain) {
+        void logDiagnostic(
+          'rest_permission_denied',
+          { reason: 'cannot_ask_again', status: current.status },
+          'warn'
+        );
         return false;
       }
       const requested = await Notifications.requestPermissionsAsync();
-      return isPermissionGranted(requested);
+      const granted = isPermissionGranted(requested);
+      void logDiagnostic('rest_permission_request', {
+        granted,
+        canAskAgain: requested.canAskAgain,
+        status: requested.status,
+      });
+      return granted;
     })()
-      .catch(() => false)
+      .catch((error: unknown) => {
+        void logDiagnostic(
+          'rest_permission_error',
+          { error: error instanceof Error ? error.message : String(error) },
+          'warn'
+        );
+        return false;
+      })
       .then((granted) => {
         if (!granted) {
           permissionPromise = null;
@@ -93,15 +122,32 @@ async function ensureAndroidChannel(): Promise<void> {
       REST_TIMER_CHANNEL_ID,
       {
         name: '组间休息',
-        importance: Notifications.AndroidImportance.HIGH,
+        description: '组间休息到点提醒（高优先级、锁屏可见）',
+        importance: Notifications.AndroidImportance.MAX,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
         sound: 'default',
         vibrationPattern: [0, 250, 250, 250],
         enableVibrate: true,
+        enableLights: true,
         showBadge: false,
       }
     )
-      .then(() => undefined)
-      .catch(() => {
+      .then(() => {
+        void logDiagnostic('rest_channel_ready', {
+          channelId: REST_TIMER_CHANNEL_ID,
+          importance: 'MAX',
+          lockscreenVisibility: 'PUBLIC',
+        });
+      })
+      .catch((error: unknown) => {
+        void logDiagnostic(
+          'rest_channel_failed',
+          {
+            channelId: REST_TIMER_CHANNEL_ID,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'warn'
+        );
         androidChannelPromise = null;
       });
   }
@@ -122,10 +168,12 @@ function isRestTimerRequest(
  */
 async function cancelRestNotifications(): Promise<void> {
   const pending: Promise<void>[] = [];
+  let cancelledCount = 0;
 
   if (scheduledNotificationId) {
     const id = scheduledNotificationId;
     scheduledNotificationId = null;
+    cancelledCount += 1;
     pending.push(
       Notifications.cancelScheduledNotificationAsync(id).catch(() => undefined)
     );
@@ -135,6 +183,7 @@ async function cancelRestNotifications(): Promise<void> {
     const scheduled = await Notifications.getAllScheduledNotificationsAsync();
     for (const request of scheduled) {
       if (isRestTimerRequest(request)) {
+        cancelledCount += 1;
         pending.push(
           Notifications.cancelScheduledNotificationAsync(
             request.identifier
@@ -147,6 +196,7 @@ async function cancelRestNotifications(): Promise<void> {
   }
 
   await Promise.all(pending);
+  void logDiagnostic('rest_cancel', { cancelledCount });
 }
 
 /**
@@ -163,19 +213,46 @@ export async function scheduleRestNotification(
   return enqueue(async () => {
     try {
       await cancelRestNotifications();
-    } catch {
+    } catch (error: unknown) {
       // 取消失败不阻断后续调度
+      void logDiagnostic(
+        'rest_cancel_failed',
+        { error: error instanceof Error ? error.message : String(error) },
+        'warn'
+      );
     }
 
     // 取消 / 请求权限期间可能已经到点，不再补发过期提醒
     if (restEndTimestampMs <= Date.now()) {
+      void logDiagnostic('rest_schedule_skipped', {
+        reason: 'already_expired',
+        restEndTimestampMs,
+      });
       return;
     }
+
+    const secondsUntil = Math.max(
+      0,
+      Math.round((restEndTimestampMs - Date.now()) / 1000)
+    );
+    void logDiagnostic('rest_schedule', {
+      restEndTimestampMs,
+      secondsUntil,
+      channelId: Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
+    });
 
     try {
       await ensureAndroidChannel();
       const granted = await ensurePermission();
       if (!granted || restEndTimestampMs <= Date.now()) {
+        void logDiagnostic(
+          'rest_schedule_skipped',
+          {
+            reason: granted ? 'expired_during_permission' : 'permission_not_granted',
+            restEndTimestampMs,
+          },
+          'warn'
+        );
         return;
       }
 
@@ -193,8 +270,21 @@ export async function scheduleRestNotification(
             Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
         },
       });
-    } catch {
+      void logDiagnostic('rest_scheduled', {
+        notificationId: scheduledNotificationId,
+        restEndTimestampMs,
+        channelId: Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
+      });
+    } catch (error: unknown) {
       scheduledNotificationId = null;
+      void logDiagnostic(
+        'rest_schedule_failed',
+        {
+          restEndTimestampMs,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'warn'
+      );
     }
   });
 }
@@ -204,13 +294,42 @@ export async function cancelRestNotification(): Promise<void> {
   return enqueue(async () => {
     try {
       await cancelRestNotifications();
-    } catch {
+    } catch (error: unknown) {
       // 静默降级
+      void logDiagnostic(
+        'rest_cancel_failed',
+        { error: error instanceof Error ? error.message : String(error) },
+        'warn'
+      );
     }
   });
 }
 
-/** 轻触反馈；用于 +30s / 跳过等即时操作 */
+/**
+ * 回到前台 / 重新聚焦时按时间戳对齐后的偏差诊断：
+ * 记录对齐前后剩余秒数与按时间戳计算的期望值之差。
+ */
+export async function logRestForegroundResync(input: {
+  restEndTimestampMs: number | null;
+  remainingBefore: number;
+  remainingAfter: number;
+  nowMs?: number;
+}): Promise<void> {
+  const nowMs = input.nowMs ?? Date.now();
+  const expectedRemainingSeconds =
+    input.restEndTimestampMs == null
+      ? 0
+      : Math.max(0, Math.ceil((input.restEndTimestampMs - nowMs) / 1000));
+  await logDiagnostic('rest_foreground_resync', {
+    restEndTimestampMs: input.restEndTimestampMs,
+    remainingBefore: input.remainingBefore,
+    remainingAfter: input.remainingAfter,
+    expectedRemainingSeconds,
+    deviationSeconds: input.remainingAfter - expectedRemainingSeconds,
+  });
+}
+
+/** 轻触反馈；用于 +30s / 结束休息等即时操作 */
 export async function triggerLightHaptic(): Promise<void> {
   try {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收并落地真机首测 5 项体验优化（发布 `v0.3.1-m3` 真机 APK）；M4 架构已按 ADR 0004 收敛，待启动 M4（来源：流水 13）
-- 当前状态：✅ 已验收（M3，含 `v0.3.1-m3` 真机体验补丁待真机复测）；M4 ⬜ 未开始（来源：流水 13）
-- 最近刷新：流水 13（来源：流水 13）
-- 最新基线：完成真机首测反馈的 5 项体验优化（屏幕宽度自适应缩放与防系统大字溢出、大屏倒计时「下一组」快捷卡片、移除「跳过」彻底免疫 GKD 误杀、预设动作「本次不做」+ 完成自动清理 0 组动作与修复渐进提示污染 Bug、正式组完成自动弹大屏开关）；`npm run typecheck` 退出码 `0`，Jest **16 套件 / 174 用例**全通过，新版 `arm64-v8a` Release APK（`34,775,464` 字节）已发布至 GitHub Release `v0.3.1-m3`；M4 架构已按 ADR 0004 冻结（来源：流水 13）
-- 下一步：在 Android 真机安装 `v0.3.1-m3` 复测上述 5 项体验改进；同时按操作清单完成 DuckDNS 子域名与服务器高位端口（如 `8443`）放行后，按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（来源：流水 13）
-- 阻塞项 / 去向：无（来源：流水 13）
+- 当前阶段 / 任务：M3 后续 5 项已确认体验优化与回归加固已实现，待用户 / 真机验收（来源：流水 14）；M4 架构已按 ADR 0004 收敛，保持待启动（来源：流水 13）
+- 当前状态：🔶 待验收（流水 14：次数 / 时长向后跟随与动作级休息覆盖、训练计划一键同步条、后台倒计时可靠性加固与诊断引导、本地诊断日志收集 / 导出、训练页动作手风琴折叠卡片）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 14）
+- 最近刷新：流水 14（来源：流水 14）
+- 最新基线：完成 5 项已确认优化与回归单测；`npm run typecheck` 退出码 `0`，Jest **17 套件 / 187 用例**全通过；倒计时 UI 字面禁用词命中 `0`，修改文件 `GLOSSARY.md` `_Avoid_` 命中 `0`；未运行 `expo prebuild --clean`，未执行 `git commit` / `git push`（来源：流水 14）
+- 下一步：在 Android 真机验收流水 14 的 5 项优化（重点复测后台倒计时通知渠道 `rest-timer-v2`、锁屏提醒、精确闹钟 / 电池无限制引导与诊断日志导出）；M4 待启动（来源：流水 14）
+- 阻塞项 / 去向：无（来源：流水 14）
 
 ## 2. 里程碑任务清单
 
@@ -451,3 +451,45 @@
 ### 交接说明
 
 - 本轮 5 项体验优化已完成全量自动化单测与 `arm64-v8a` 真机包构建，尚待用户在 Android 真机安装 `v0.3.1-m3` 实测体验；M4 保持待启动状态。
+
+## 流水 14 — 2026-12-17 落地 5 项已确认优化（次数 / 时长跟随与休息覆盖、计划同步条、倒计时加固、诊断日志、动作手风琴）与回归单测
+
+**类型**：实现方收尾（5 项体验优化与回归加固 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **1. 次数 / 时长向后跟随 + 休息时间动作级覆盖**：
+  - `src/domain/workout.ts`：新增字段级 `computeFollowForwardUpdates`，正式组完成后除 `weightKg` / `assistWeightKg` 外，同步实际填写的 `reps`（单侧同步 `repsLeft` / `repsRight`）与 `durationSeconds` 到同动作后续未完成且未被手改的正式组；补丁永不包含 `targetReps`（遵守 ADR 0001）。
+  - `src/store/workoutStore.ts`：内存手改标记升级为按字段粒度（weight / reps / duration）；`completeSet` 应用字段级跟随并落盘 SQLite；新增 `updateTodayExerciseRestSeconds` 仅更新本次 `session_exercises.rest_seconds`；`setRestDuration` 同步写回当前触发休息动作的 `rest_seconds`，`extendRest` / `adjustRest` 仅微调当次不改动作级覆盖；`settingsRepo` 持久化 `rest_session_exercise_id` 运行态。
+  - `src/ui/ExerciseCard.tsx` 与 `app/workout/[id].tsx`：「当天目标」编辑区新增「组间休息（秒）」编辑项，仅改本次训练日志快照。
+- **2. 修改训练计划后进行中训练显式一键同步条**：
+  - `src/db/repositories/sessionRepo.ts`：新增 `checkPlanUpdatedForActiveSession` 与单事务 `syncActiveSessionFromPlan`：已完成组 100% 保留；计划新增动作追加并生成当前周类型预设组与同次数重量继承；已有动作更新目标并仅增补 / 软删未完成正式组；计划已删动作 0 组完成则移除、已有完成组则保留；`src/db/repositories/planRepo.ts` 在计划内容变更时刷新 `plans.updated_at`。
+  - `app/workout/[id].tsx`：顶部轻量提示条「训练计划已修改 · [同步到本次训练]」，支持关闭忽略；同步后刷新快照与继承上下文。
+- **3. 后台倒计时提醒可靠性加固**：
+  - `app.json` 与 `android/app/src/main/AndroidManifest.xml` 直接补充 `android.permission.SCHEDULE_EXACT_ALARM`、`android.permission.WAKE_LOCK`（未运行 `expo prebuild`）。
+  - `src/services/restTimer.ts`：Android 通知渠道升级为 `rest-timer-v2`（`AndroidImportance.MAX`、锁屏 `PUBLIC` 可见、声音与震动开启），并在调度 / 取消 / 权限检查 / 回前台偏差接入本地诊断日志。
+  - `app/settings/data.tsx`：新增「后台提醒诊断」卡片，展示通知权限状态与精确闹钟 / 电池无限制引导，支持 `Linking.openSettings()` 一键跳转系统应用设置。
+- **4. 本地诊断日志收集与一键导出**：
+  - 新增 `src/services/logger.ts`；`src/db/schema.ts` + `src/db/migrations.ts` 升级到 v4，新增轻量表 `diagnostic_logs`，写入后自动滚动保留最新 800 条；严格脱敏口令 / 邀请码等敏感内容；不纳入 `src/domain/backup.ts` 业务备份白名单。
+  - 关键节点埋点：`app/_layout.tsx` 全局未捕获 JS 错误；`workoutStore` 冷启动环境头（平台 / 版本 / 屏幕宽高 dp / fontScale / App 版本）与开练 / 完成组 / 完成训练 / 丢弃、休息调整、计划同步；`restTimer` 调度 / 取消 / 权限 / 偏差。
+  - `app/settings/data.tsx`：新增「诊断日志」卡片，展示最近条数与摘要预览，提供「一键复制诊断日志」与「导出日志文件」。
+- **5. 训练页动作手风琴折叠卡片**：
+  - `src/ui/ExerciseCard.tsx` 与 `app/workout/[id].tsx`：进行中训练默认仅展开首个未全部完成正式组的动作，其余收起为紧凑摘要卡（动作名 + `已完成 4/4 ✓ / 进行中 1/4 / 未开始 0/4` 进度徽章 + 上次记录摘要），点击卡片头部可展开 / 收起并支持多张同时展开；某动作全部正式组刚完成时自动收起并展开下一个未完成动作；历史只读复盘页保持全部展开。
+- **6. 回归单测**：
+  - 新增 `src/__tests__/m4.optimizations.test.ts`（12 用例）：次数 / 时长跟随且不动 `targetReps`、快捷时长写回 `rest_seconds` 而 ±30s 不写回、`syncActiveSessionFromPlan` 合并边界、`diagnostic_logs` 800 条滚动裁剪 / 脱敏 / 不进业务备份。
+  - 更新 `src/__tests__/migrations.test.ts` 覆盖 schema v4 迁移与幂等。
+
+### 证据指针
+
+- 改动文件：`src/domain/workout.ts`、`src/store/workoutStore.ts`、`src/db/repositories/sessionRepo.ts`、`src/db/repositories/planRepo.ts`、`src/db/repositories/settingsRepo.ts`、`src/db/schema.ts`、`src/db/migrations.ts`、`src/services/restTimer.ts`、`src/services/logger.ts`、`src/ui/ExerciseCard.tsx`、`app/workout/[id].tsx`、`app/_layout.tsx`、`app/settings/data.tsx`、`app.json`、`android/app/src/main/AndroidManifest.xml`、`src/__tests__/m4.optimizations.test.ts`、`src/__tests__/migrations.test.ts`
+- 类型检查：`npm run typecheck`（`tsc --noEmit`）→ 退出码 `0`
+- 单元测试：`npx jest --runInBand --no-cache --silent` → 退出码 `0`（**17 套件 / 187 用例全通过**）
+- 文案与术语扫描：倒计时 UI 禁用字面命中 `0`（统一为「结束休息」）；修改文件 `GLOSSARY.md` `_Avoid_` 禁用词命中 `0`
+- 约束确认：未运行 `expo prebuild --clean`；`v0.3.2-m3` 真机 APK 构建按用户指令中途暂停，待后续需要时再构建发布
+- 未实测项：Android 真机后台锁屏通知（渠道 `rest-timer-v2`）、精确闹钟授权与厂商电池无限制引导、手风琴交互与计划同步提示条真机视觉需在重打真机 APK 后补测
+
+### 交接说明
+
+- 按用户明确指令暂停 APK 构建并将流水 14 全部代码、单测与账本提交推送至 `origin/main`。
+- 下一会话可直接重打 `arm64-v8a` Release APK 供真机验收流水 14，或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4。

@@ -11,7 +11,9 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "VIBRATE",
-        "POST_NOTIFICATIONS"
+        "POST_NOTIFICATIONS",
+        "SCHEDULE_EXACT_ALARM",
+        "WAKE_LOCK"
       ]
     },
     "plugins": [

@@ -2,7 +2,49 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { logUncaughtError } from '../src/services/logger';
 import { colors } from '../src/ui/theme';
+
+type GlobalErrorHandler = (error: Error, isFatal?: boolean) => void;
+
+interface ErrorUtilsLike {
+  getGlobalHandler?: () => GlobalErrorHandler;
+  setGlobalHandler?: (handler: GlobalErrorHandler) => void;
+}
+
+type GlobalWithErrorUtils = typeof globalThis & {
+  ErrorUtils?: ErrorUtilsLike;
+  __snapsetGlobalErrorLoggerInstalled?: boolean;
+};
+
+/**
+ * 全局未捕获 JS 错误接入本地诊断日志（严格脱敏、静默失败），
+ * 并继续转交给原有全局处理函数，不吞掉原行为。
+ */
+function installGlobalErrorLogger(): void {
+  try {
+    const globalObject = globalThis as GlobalWithErrorUtils;
+    if (globalObject.__snapsetGlobalErrorLoggerInstalled) {
+      return;
+    }
+    const errorUtils = globalObject.ErrorUtils;
+    if (!errorUtils?.setGlobalHandler) {
+      return;
+    }
+    const previousHandler = errorUtils.getGlobalHandler?.();
+    errorUtils.setGlobalHandler((error, isFatal) => {
+      void logUncaughtError(error, isFatal ? 'global_fatal' : 'global');
+      if (previousHandler) {
+        previousHandler(error, isFatal);
+      }
+    });
+    globalObject.__snapsetGlobalErrorLoggerInstalled = true;
+  } catch {
+    // 全局错误日志接入失败时静默降级，不影响启动
+  }
+}
+
+installGlobalErrorLogger();
 
 /**
  * M1 路由：首页 / 当前训练日志 / 动作库。

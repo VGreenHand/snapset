@@ -17,10 +17,11 @@ import type {
 import {
   adjustRestTimestamp,
   computeRemainingRestSeconds,
-  computeWeightFollowForwardUpdates,
+  computeFollowForwardUpdates,
   getRestDurationSeconds,
   retargetRestTimestamp,
   REST_EXTEND_SECONDS,
+  type FollowForwardField,
 } from '../domain/workout';
 import { getIsoWeekKey, resolveEffectiveWeekState } from '../domain/plan';
 import { getDatabase } from '../db/database';
@@ -50,6 +51,7 @@ import {
 } from '../db/repositories/cycleRepo';
 import { getExerciseSessionContext } from '../db/repositories/inheritanceRepo';
 import {
+  checkPlanUpdatedForActiveSession as checkPlanUpdatedForActiveSessionRecord,
   addSessionExercise,
   createSession,
   discardSession,
@@ -59,8 +61,12 @@ import {
   listSessionExercises,
   softDeleteSession,
   startSessionFromPlan,
+  syncActiveSessionFromPlan as syncActiveSessionFromPlanRecord,
   switchSessionWeekType,
+  updateSessionExerciseRestSeconds,
   updateSessionExerciseTargets,
+  type ActiveSessionPlanSyncResult,
+  type PlanSyncCheckResult,
 } from '../db/repositories/sessionRepo';
 import {
   addSet as addSetRecord,
@@ -89,6 +95,11 @@ import {
   triggerLightHaptic,
   triggerSuccessHaptic,
 } from '../services/restTimer';
+import {
+  getColdStartElapsedMs,
+  logColdStart,
+  logDiagnostic,
+} from '../services/logger';
 
 /**
  * 训练记录会话 Store（Zustand）。
@@ -103,15 +114,24 @@ import {
 let bootstrapPromise: Promise<void> | null = null;
 
 /**
- * 本次训练日志中用户手动改过重量 / 助力的训练组 id。
- * 只服务于「正式组完成后重量向后跟进」：手动改过的后续组不被覆盖；
+ * 本次训练日志中用户手动改过的字段标记（setId -> 字段集合）。
+ * 只服务于「正式组完成后向后跟随」：按字段粒度尊重用户手改的非空值；
  * 仅内存态，不落库、不参与同步（重启后按继承值重新开始本次会话）。
  */
-const manuallyEditedWeightSetIds = new Set<string>();
+const manuallyEditedFieldsBySetId = new Map<string, Set<FollowForwardField>>();
 
-/** 开练 / 结束 / 放弃时清空手动重量编辑标记 */
-function clearManuallyEditedWeightSetIds(): void {
-  manuallyEditedWeightSetIds.clear();
+function markSetFieldEdited(setId: string, field: FollowForwardField): void {
+  const existing = manuallyEditedFieldsBySetId.get(setId);
+  if (existing) {
+    existing.add(field);
+  } else {
+    manuallyEditedFieldsBySetId.set(setId, new Set([field]));
+  }
+}
+
+/** 开练 / 结束 / 放弃时清空手动编辑标记 */
+function clearManuallyEditedSetFields(): void {
+  manuallyEditedFieldsBySetId.clear();
 }
 
 function findSet(
@@ -351,6 +371,8 @@ export interface WorkoutStoreState {
   restEndTimestampMs: number | null;
   /** 本轮休息开始时间戳（毫秒），null 表示没有进行中的倒计时 */
   restStartTimestamp: number | null;
+  /** 当前触发休息的动作快照 id，用于大屏快捷时长写回动作级组间休息 */
+  restSessionExerciseId: string | null;
   /** 由 restEndTimestampMs 与当前时间重算出的剩余秒数 */
   remainingRestSeconds: number;
   /** 使用中的训练计划（不含归档） */
@@ -486,6 +508,15 @@ export interface WorkoutStoreActions {
     sessionExerciseId: string,
     patch: { targetSets?: number | null; targetReps?: number | null; restSeconds?: number | null }
   ) => Promise<void>;
+  /** 只更新本次训练日志某个动作快照的组间休息时长（绝不修改原训练计划模板） */
+  updateTodayExerciseRestSeconds: (
+    sessionExerciseId: string,
+    restSeconds: number | null
+  ) => Promise<void>;
+  /** 检查进行中训练日志关联的训练计划是否在开练后 / 上次同步后被修改 */
+  checkPlanUpdatedForActiveSession: () => Promise<PlanSyncCheckResult | null>;
+  /** 将修改后的训练计划安全同步合并到当前进行中训练日志 */
+  syncActiveSessionFromPlan: () => Promise<ActiveSessionPlanSyncResult | null>;
   /** 训练中直接切换当前训练日志的训练周类型，并同步当前训练周类型与当日快照 */
   switchActiveSessionWeekType: (newWeekTypeId: string) => Promise<void>;
   /** 持久化「正式组完成后自动打开大屏倒计时」开关 */
@@ -504,6 +535,7 @@ const initialState: WorkoutStoreState = {
   setsBySessionExercise: {},
   restEndTimestampMs: null,
   restStartTimestamp: null,
+  restSessionExerciseId: null,
   remainingRestSeconds: 0,
   plans: [],
   archivedPlans: [],
@@ -575,7 +607,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
               })
             : {};
 
-          clearManuallyEditedWeightSetIds();
+          clearManuallyEditedSetFields();
           set({
             exercises,
             recentSessions,
@@ -584,6 +616,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             setsBySessionExercise: groupSetsBySessionExercise(sets),
             restEndTimestampMs: restTimer.restEndTimestamp,
             restStartTimestamp: restTimer.restStartTimestamp ?? null,
+            restSessionExerciseId: restTimer.restSessionExerciseId ?? null,
             remainingRestSeconds: computeRemainingRestSeconds(
               restTimer.restEndTimestamp
             ),
@@ -596,6 +629,10 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
             activePhase,
             inheritanceBySessionExercise,
             autoOpenRestModal,
+          });
+          await logColdStart({
+            dbOpenMs: openMs,
+            totalMs: getColdStartElapsedMs(),
           });
         } catch (error) {
           // 打不开库不应让首屏白屏：保留空状态，由 UI 走重试入口
@@ -624,7 +661,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
     await clearRestTimerState();
     void cancelRestNotification();
-    clearManuallyEditedWeightSetIds();
+    clearManuallyEditedSetFields();
 
     set({
       activeSession: session,
@@ -632,8 +669,14 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       setsBySessionExercise: {},
       restEndTimestampMs: null,
       restStartTimestamp: null,
+      restSessionExerciseId: null,
       remainingRestSeconds: 0,
       inheritanceBySessionExercise: {},
+    });
+    await logDiagnostic('workout_started', {
+      mode: 'blank',
+      sessionId: session.id,
+      weekTypeId: session.weekTypeId,
     });
     return session;
   },
@@ -677,17 +720,24 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       excludeSessionId: session.id,
     });
 
-    clearManuallyEditedWeightSetIds();
+    clearManuallyEditedSetFields();
     set({
       activeSession: session,
       sessionExercises: [sessionExercise],
       setsBySessionExercise: { [sessionExercise.id]: [firstSet] },
       restEndTimestampMs: null,
       restStartTimestamp: null,
+      restSessionExerciseId: null,
       remainingRestSeconds: 0,
       inheritanceBySessionExercise: inheritanceContext
         ? { [sessionExercise.id]: inheritanceContext }
         : {},
+    });
+    await logDiagnostic('workout_started', {
+      mode: 'solo',
+      sessionId: session.id,
+      exerciseId,
+      weekTypeId: session.weekTypeId,
     });
     return session;
   },
@@ -768,9 +818,19 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
   updateSetFields: async (setId, patch) => {
     const updated = await updateSet(setId, patch);
     if (updated) {
-      // 用户手动改过重量 / 助力：后续正式组完成时不覆盖该组的非空值。
+      // 按字段粒度记录手改：后续正式组完成时只覆盖未被手改过的字段（空值仍补齐）。
       if (patch.weightKg !== undefined || patch.assistWeightKg !== undefined) {
-        manuallyEditedWeightSetIds.add(setId);
+        markSetFieldEdited(setId, 'weight');
+      }
+      if (
+        patch.reps !== undefined ||
+        patch.repsLeft !== undefined ||
+        patch.repsRight !== undefined
+      ) {
+        markSetFieldEdited(setId, 'reps');
+      }
+      if (patch.durationSeconds !== undefined) {
+        markSetFieldEdited(setId, 'duration');
       }
       set((state) => ({
         setsBySessionExercise: upsertSet(state.setsBySessionExercise, updated),
@@ -830,14 +890,16 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       (item) => item.id === completed.exerciseId
     );
 
-    // 正式组完成后重量向后跟进（方案 A）：同会话、同动作、后续未完成正式组。
-    // 仅正式组触发；热身组 / 计时动作返回空；用户手动改过的非空后续组保留原值。
+    // 正式组完成后字段级向后跟随：重量 / 助力 + 实际次数（单侧同步左右次数）+ 计时时长。
+    // 仅正式组触发；绝不改写 targetReps；用户手动改过的非空字段保留原值。
+    let followedFieldCount = 0;
     if (exercise) {
-      const followForwardUpdates = computeWeightFollowForwardUpdates({
+      const followForwardUpdates = computeFollowForwardUpdates({
         completedSet: completed,
         trackingType: exercise.trackingType,
+        isUnilateral: exercise.isUnilateral,
         sets: Object.values(get().setsBySessionExercise).flat(),
-        manuallyEditedSetIds: manuallyEditedWeightSetIds,
+        manuallyEditedFields: manuallyEditedFieldsBySetId,
       });
       const syncedSets: WorkoutSet[] = [];
       for (const update of followForwardUpdates) {
@@ -845,9 +907,10 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
           const saved = await updateSet(update.setId, update.patch);
           if (saved) {
             syncedSets.push(saved);
+            followedFieldCount += Object.keys(update.patch).length;
           }
         } catch {
-          // 重量跟进是打勾后的增强；单组落盘失败不阻塞完成状态与倒计时。
+          // 向后跟随是打勾后的增强；单组落盘失败不阻塞完成状态与倒计时。
         }
       }
       if (syncedSets.length > 0) {
@@ -879,13 +942,26 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       restEndTimestamp: restEndTimestampMs,
       restStartTimestamp,
       restSessionId: session.id,
+      restSessionExerciseId: completed.sessionExerciseId ?? null,
     });
     set({
       restStartTimestamp,
       restEndTimestampMs,
+      restSessionExerciseId: completed.sessionExerciseId ?? null,
       remainingRestSeconds: computeRemainingRestSeconds(restEndTimestampMs),
     });
     void scheduleRestNotification(restEndTimestampMs);
+    await logDiagnostic('set_completed', {
+      sessionId: session.id,
+      setId: completed.id,
+      sessionExerciseId: completed.sessionExerciseId,
+      exerciseId: completed.exerciseId,
+      setType: completed.setType,
+      trackingType: exercise?.trackingType ?? null,
+      isUnilateral: exercise?.isUnilateral ?? false,
+      restSeconds,
+      followedFieldCount,
+    });
 
     // 该动作已无未完成组时，按目标组数决定是否自动追加下一组正式组：
     // 空白开练（无 targetSets）始终续组；有计划目标时仅当未删正式组数不足才补组，
@@ -922,18 +998,29 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
 
     if (restEndTimestampMs === null) {
       await clearRestTimerState();
-      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      set({
+        restEndTimestampMs: null,
+        restStartTimestamp: null,
+        restSessionExerciseId: null,
+        remainingRestSeconds: 0,
+      });
       void cancelRestNotification();
       void triggerLightHaptic();
+      await logDiagnostic('rest_adjust', {
+        deltaSeconds,
+        cleared: true,
+      });
       return;
     }
 
     const sessionId = get().activeSession?.id ?? null;
     const restStartTimestamp = get().restStartTimestamp;
+    const restSessionExerciseId = get().restSessionExerciseId;
     await setRestTimerState({
       restEndTimestamp: restEndTimestampMs,
       restStartTimestamp,
       restSessionId: sessionId,
+      restSessionExerciseId,
     });
     set({
       restEndTimestampMs,
@@ -945,6 +1032,12 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
 
     void triggerLightHaptic();
     void scheduleRestNotification(restEndTimestampMs);
+    await logDiagnostic('rest_adjust', {
+      deltaSeconds,
+      restEndTimestampMs,
+      restSessionExerciseId,
+      cleared: false,
+    });
   },
 
   setRestDuration: async (seconds) => {
@@ -953,23 +1046,48 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     }
     if (seconds <= 0) {
       await clearRestTimerState();
-      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      set({
+        restEndTimestampMs: null,
+        restStartTimestamp: null,
+        restSessionExerciseId: null,
+        remainingRestSeconds: 0,
+      });
       void cancelRestNotification();
       void triggerLightHaptic();
+      await logDiagnostic('rest_duration_set', { seconds, cleared: true });
       return;
+    }
+    const normalizedSeconds = Math.max(1, Math.round(seconds));
+    // 大屏快捷时长同步写回当前触发休息的动作快照，使同动作后续组跟随。
+    const triggerSessionExerciseId = get().restSessionExerciseId;
+    if (triggerSessionExerciseId) {
+      await get().updateTodayExerciseRestSeconds(
+        triggerSessionExerciseId,
+        normalizedSeconds
+      );
     }
     const nowMs = Date.now();
     const restStartTimestamp = get().restStartTimestamp;
     const restEndTimestampMs = retargetRestTimestamp(
       restStartTimestamp,
-      seconds,
+      normalizedSeconds,
       nowMs
     );
     if (restEndTimestampMs === null) {
       await clearRestTimerState();
-      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      set({
+        restEndTimestampMs: null,
+        restStartTimestamp: null,
+        restSessionExerciseId: null,
+        remainingRestSeconds: 0,
+      });
       void cancelRestNotification();
       void triggerLightHaptic();
+      await logDiagnostic('rest_duration_set', {
+        seconds: normalizedSeconds,
+        restSessionExerciseId: triggerSessionExerciseId,
+        cleared: true,
+      });
       return;
     }
     const sessionId = get().activeSession?.id ?? null;
@@ -977,6 +1095,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       restEndTimestamp: restEndTimestampMs,
       restStartTimestamp,
       restSessionId: sessionId,
+      restSessionExerciseId: triggerSessionExerciseId,
     });
     set({
       restEndTimestampMs,
@@ -984,13 +1103,25 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     });
     void triggerLightHaptic();
     void scheduleRestNotification(restEndTimestampMs);
+    await logDiagnostic('rest_duration_set', {
+      seconds: normalizedSeconds,
+      restEndTimestampMs,
+      restSessionExerciseId: triggerSessionExerciseId,
+      cleared: false,
+    });
   },
 
   skipRest: async () => {
     await clearRestTimerState();
-    set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+    set({
+      restEndTimestampMs: null,
+      restStartTimestamp: null,
+      restSessionExerciseId: null,
+      remainingRestSeconds: 0,
+    });
     void triggerLightHaptic();
     void cancelRestNotification();
+    await logDiagnostic('rest_ended', { reason: 'manual' });
   },
 
   tickRestTimer: () => {
@@ -1000,9 +1131,15 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     }
     const remainingRestSeconds = computeRemainingRestSeconds(currentEndMs);
     if (remainingRestSeconds === 0) {
-      set({ restEndTimestampMs: null, restStartTimestamp: null, remainingRestSeconds: 0 });
+      set({
+        restEndTimestampMs: null,
+        restStartTimestamp: null,
+        restSessionExerciseId: null,
+        remainingRestSeconds: 0,
+      });
       void clearRestTimerState();
       void triggerSuccessHaptic();
+      void logDiagnostic('rest_ended', { reason: 'timer_elapsed' });
       return;
     }
     if (remainingRestSeconds !== get().remainingRestSeconds) {
@@ -1024,15 +1161,20 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       ? await listRecentSessions()
       : get().recentSessions;
 
-    clearManuallyEditedWeightSetIds();
+    clearManuallyEditedSetFields();
     set({
       activeSession: null,
       sessionExercises: [],
       setsBySessionExercise: {},
       restEndTimestampMs: null,
       restStartTimestamp: null,
+      restSessionExerciseId: null,
       remainingRestSeconds: 0,
       recentSessions,
+    });
+    await logDiagnostic('workout_finished', {
+      sessionId: session?.id ?? null,
+      planId: session?.planId ?? null,
     });
   },
 
@@ -1043,7 +1185,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     }
     await clearRestTimerState();
     void cancelRestNotification();
-    clearManuallyEditedWeightSetIds();
+    clearManuallyEditedSetFields();
     set({
       activeSession: null,
       sessionExercises: [],
@@ -1051,7 +1193,11 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       inheritanceBySessionExercise: {},
       restEndTimestampMs: null,
       restStartTimestamp: null,
+      restSessionExerciseId: null,
       remainingRestSeconds: 0,
+    });
+    await logDiagnostic('workout_discarded', {
+      sessionId: session?.id ?? null,
     });
   },
 
@@ -1299,15 +1445,24 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       excludeSessionId: session.id,
     });
 
-    clearManuallyEditedWeightSetIds();
+    clearManuallyEditedSetFields();
     set({
       activeSession: session,
       sessionExercises,
       setsBySessionExercise: groupSetsBySessionExercise(sets),
       restEndTimestampMs: null,
       restStartTimestamp: null,
+      restSessionExerciseId: null,
       remainingRestSeconds: 0,
       inheritanceBySessionExercise,
+    });
+    await logDiagnostic('workout_started', {
+      mode: 'plan',
+      sessionId: session.id,
+      planId: session.planId,
+      weekTypeId: session.weekTypeId,
+      exerciseCount: sessionExercises.length,
+      setCount: sets.length,
     });
     return session;
   },
@@ -1343,6 +1498,98 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
           }
         : state.inheritanceBySessionExercise,
     }));
+  },
+
+  updateTodayExerciseRestSeconds: async (sessionExerciseId, restSeconds) => {
+    const session = get().activeSession;
+    if (!session) {
+      return;
+    }
+    const belongsToActiveSession = get().sessionExercises.some(
+      (item) => item.id === sessionExerciseId
+    );
+    if (!belongsToActiveSession) {
+      return;
+    }
+    const updated = await updateSessionExerciseRestSeconds(
+      sessionExerciseId,
+      restSeconds
+    );
+    if (!updated) {
+      return;
+    }
+    set((state) => ({
+      sessionExercises: state.sessionExercises.map((item) =>
+        item.id === sessionExerciseId ? updated : item
+      ),
+    }));
+    await logDiagnostic('rest_override_updated', {
+      sessionId: session.id,
+      sessionExerciseId,
+      restSeconds: updated.restSeconds,
+    });
+  },
+
+  checkPlanUpdatedForActiveSession: async () => {
+    const session = get().activeSession;
+    if (!session) {
+      return null;
+    }
+    try {
+      return await checkPlanUpdatedForActiveSessionRecord(session.id);
+    } catch (error) {
+      await logDiagnostic(
+        'plan_sync_check_failed',
+        {
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'warn'
+      );
+      return null;
+    }
+  },
+
+  syncActiveSessionFromPlan: async () => {
+    const session = get().activeSession;
+    if (!session) {
+      return null;
+    }
+    const result = await syncActiveSessionFromPlanRecord(session.id);
+    if (!result) {
+      await logDiagnostic(
+        'plan_sync_skipped',
+        { sessionId: session.id, planId: session.planId },
+        'warn'
+      );
+      return null;
+    }
+    const inheritanceBySessionExercise = await loadInheritanceBySessionExercise({
+      session: result.session,
+      sessionExercises: result.sessionExercises,
+      exercises: get().exercises,
+      excludeSessionId: result.session.id,
+    });
+    const currentRestExerciseId = get().restSessionExerciseId;
+    const nextRestExerciseId =
+      currentRestExerciseId &&
+      result.sessionExercises.some((item) => item.id === currentRestExerciseId)
+        ? currentRestExerciseId
+        : null;
+    set({
+      activeSession: result.session,
+      sessionExercises: result.sessionExercises,
+      setsBySessionExercise: groupSetsBySessionExercise(result.sets),
+      inheritanceBySessionExercise,
+      restSessionExerciseId: nextRestExerciseId,
+    });
+    await logDiagnostic('plan_synced', {
+      sessionId: session.id,
+      planId: session.planId,
+      planUpdatedAt: result.planUpdatedAt,
+      summary: result.summary,
+    });
+    return result;
   },
 
   switchActiveSessionWeekType: async (newWeekTypeId) => {

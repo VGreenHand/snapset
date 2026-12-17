@@ -1,4 +1,9 @@
-import { V1_MIGRATION_SQL, V2_MIGRATION_SQL, V3_MIGRATION_SQL } from './schema';
+import {
+  V1_MIGRATION_SQL,
+  V2_MIGRATION_SQL,
+  V3_MIGRATION_SQL,
+  V4_MIGRATION_SQL,
+} from './schema';
 
 /** 迁移所需的最小数据库能力，便于不依赖原生模块做单元测试 */
 export interface MigrationDatabase {
@@ -28,6 +33,11 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 3,
     name: 'v3_m3_stats_indexes',
     sql: V3_MIGRATION_SQL,
+  },
+  {
+    version: 4,
+    name: 'v4_local_diagnostic_logs',
+    sql: V4_MIGRATION_SQL,
   },
 ];
 
@@ -64,7 +74,7 @@ export function getPendingMigrations(currentVersion: number): Migration[] {
 }
 
 /**
- * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v3）。
+ * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v4）。
  * 每个版本一个事务，迁移 SQL 与 `PRAGMA user_version` 同事务提交；
  * 版本已是最新时不写任何 SQL，可安全重复调用。
  */

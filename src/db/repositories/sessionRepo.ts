@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type {
   Exercise,
+  PlanExerciseItem,
   SessionExercise,
   SessionStatus,
   WorkoutSession,
@@ -26,7 +27,10 @@ import {
 import {
   clearRestTimerState,
   getActivePhaseId,
+  getSetting,
   setActiveSessionId,
+  setSetting,
+  SETTING_KEYS,
 } from './settingsRepo';
 
 export interface SessionRow {
@@ -750,6 +754,517 @@ export async function updateSessionExerciseTargets(
       [sessionExerciseId]
     );
     return updated ? mapSessionExerciseRow(updated) : null;
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
+}
+
+/**
+ * 只更新本次训练日志某个动作快照的组间休息时长（session_exercises.rest_seconds），
+ * 绝不修改训练计划模板（plans / plan_exercises / plan_exercise_targets）。
+ */
+export async function updateSessionExerciseRestSeconds(
+  sessionExerciseId: string,
+  restSeconds: number | null,
+  db?: SQLiteDatabase
+): Promise<SessionExercise | null> {
+  const normalized =
+    restSeconds == null || !Number.isFinite(restSeconds) || restSeconds <= 0
+      ? null
+      : Math.max(1, Math.round(restSeconds));
+  const run = async (database: SQLiteDatabase): Promise<SessionExercise | null> => {
+    const row = await database.getFirstAsync<SessionExerciseRow>(
+      'SELECT * FROM session_exercises WHERE id = ? AND deleted_at IS NULL',
+      [sessionExerciseId]
+    );
+    if (!row) {
+      return null;
+    }
+    const timestamp = nowIso();
+    await database.runAsync(
+      `UPDATE session_exercises
+       SET rest_seconds = ?, updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+      [normalized, timestamp, sessionExerciseId]
+    );
+    const updated = await database.getFirstAsync<SessionExerciseRow>(
+      'SELECT * FROM session_exercises WHERE id = ?',
+      [sessionExerciseId]
+    );
+    return updated ? mapSessionExerciseRow(updated) : null;
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
+}
+
+/** 进行中训练日志与关联训练计划的同步检查结果 */
+export interface PlanSyncCheckResult {
+  sessionId: string;
+  planId: string;
+  planUpdatedAt: string;
+  /** 比较基线：max(会话 created_at, 上次同步时间) */
+  baselineAt: string;
+  needsSync: boolean;
+}
+
+interface PlanSyncMarker {
+  sessionId: string;
+  syncedPlanUpdatedAt: string;
+}
+
+function parsePlanSyncMarker(raw: string | null | undefined): PlanSyncMarker | null {
+  if (raw == null || raw.trim() === '') {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed == null || typeof parsed !== 'object') {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
+    const syncedPlanUpdatedAt =
+      typeof record.syncedPlanUpdatedAt === 'string'
+        ? record.syncedPlanUpdatedAt
+        : '';
+    if (sessionId.length === 0 || syncedPlanUpdatedAt.length === 0) {
+      return null;
+    }
+    return { sessionId, syncedPlanUpdatedAt };
+  } catch {
+    return null;
+  }
+}
+
+function isTimestampLater(candidate: string, baseline: string): boolean {
+  const candidateMs = Date.parse(candidate);
+  const baselineMs = Date.parse(baseline);
+  if (Number.isFinite(candidateMs) && Number.isFinite(baselineMs)) {
+    return candidateMs > baselineMs;
+  }
+  return candidate > baseline;
+}
+
+function pickLaterTimestamp(left: string, right: string): string {
+  return isTimestampLater(right, left) ? right : left;
+}
+
+async function findActiveSessionRowForSync(
+  database: SQLiteDatabase,
+  sessionId?: string
+): Promise<SessionRow | null> {
+  if (sessionId) {
+    return database.getFirstAsync<SessionRow>(
+      `SELECT * FROM workout_sessions
+       WHERE id = ? AND status = 'active' AND deleted_at IS NULL`,
+      [sessionId]
+    );
+  }
+  return database.getFirstAsync<SessionRow>(
+    `SELECT * FROM workout_sessions
+     WHERE status = 'active' AND deleted_at IS NULL
+     ORDER BY started_at DESC LIMIT 1`
+  );
+}
+
+/**
+ * 检查进行中训练日志关联的训练计划是否在开练后（或上次同步后）被修改。
+ * 不传 sessionId 时取当前进行中会话；无关联计划 / 会话不存在 / 计划已删除时返回 null。
+ */
+export async function checkPlanUpdatedForActiveSession(
+  sessionId?: string,
+  db?: SQLiteDatabase
+): Promise<PlanSyncCheckResult | null> {
+  const database = db ?? (await getDatabase());
+  const sessionRow = await findActiveSessionRowForSync(database, sessionId);
+  if (!sessionRow || !sessionRow.plan_id) {
+    return null;
+  }
+  const detail = await getPlanWithDetails(sessionRow.plan_id, database);
+  if (!detail) {
+    return null;
+  }
+
+  const marker = parsePlanSyncMarker(
+    await getSetting(SETTING_KEYS.planSyncState, database)
+  );
+  let baselineAt = sessionRow.created_at;
+  if (marker && marker.sessionId === sessionRow.id) {
+    baselineAt = pickLaterTimestamp(baselineAt, marker.syncedPlanUpdatedAt);
+  }
+  const planUpdatedAt = detail.plan.updatedAt;
+  return {
+    sessionId: sessionRow.id,
+    planId: detail.plan.id,
+    planUpdatedAt,
+    baselineAt,
+    needsSync: isTimestampLater(planUpdatedAt, baselineAt),
+  };
+}
+
+export interface ActiveSessionPlanSyncSummary {
+  addedExercises: number;
+  updatedExercises: number;
+  removedExercises: number;
+  addedSets: number;
+  removedSets: number;
+}
+
+export interface ActiveSessionPlanSyncResult {
+  session: WorkoutSession;
+  sessionExercises: SessionExercise[];
+  sets: WorkoutSet[];
+  summary: ActiveSessionPlanSyncSummary;
+  planUpdatedAt: string;
+}
+
+/**
+ * 将进行中训练日志与修改后的训练计划安全合并（单事务）：
+ * (a) 所有已完成组 100% 保留不动；
+ * (b) 计划新增动作自动追加到末尾，按当前训练周类型生成预设组并做同次数重量继承；
+ * (c) 已有动作更新 target_sets / target_reps / rest_seconds，仅增补或软删未完成正式组匹配新目标；
+ * (d) 计划已删动作若 0 组完成则软删移除，已有完成组则保留。
+ * 完成后写入本次同步标记；原训练计划模板不被本函数修改。
+ */
+export async function syncActiveSessionFromPlan(
+  sessionId?: string,
+  db?: SQLiteDatabase
+): Promise<ActiveSessionPlanSyncResult | null> {
+  const run = async (
+    database: SQLiteDatabase
+  ): Promise<ActiveSessionPlanSyncResult | null> => {
+    const sessionRow = await findActiveSessionRowForSync(database, sessionId);
+    if (!sessionRow || !sessionRow.plan_id) {
+      return null;
+    }
+    const detail = await getPlanWithDetails(sessionRow.plan_id, database);
+    if (!detail) {
+      return null;
+    }
+
+    const timestamp = nowIso();
+    const weekTypeId = sessionRow.week_type_id ?? WEEK_TYPE_IDS.plain;
+    const summary: ActiveSessionPlanSyncSummary = {
+      addedExercises: 0,
+      updatedExercises: 0,
+      removedExercises: 0,
+      addedSets: 0,
+      removedSets: 0,
+    };
+
+    const activeSessionExerciseRows = await database.getAllAsync<SessionExerciseRow>(
+      `SELECT * FROM session_exercises
+       WHERE session_id = ? AND deleted_at IS NULL
+       ORDER BY position ASC, created_at ASC`,
+      [sessionRow.id]
+    );
+
+    // 按 exercise_id 配对，兼容同一计划中重复动作条目
+    const planItemQueueByExerciseId = new Map<string, PlanExerciseItem[]>();
+    for (const item of detail.items) {
+      const queue = planItemQueueByExerciseId.get(item.exercise.id) ?? [];
+      queue.push(item);
+      planItemQueueByExerciseId.set(item.exercise.id, queue);
+    }
+
+    const pairedSessionExerciseIds = new Set<string>();
+    const pairedPlanItemIds = new Set<string>();
+    let positionCursor = activeSessionExerciseRows.reduce(
+      (max, row) => Math.max(max, row.position),
+      0
+    );
+    let anySessionContentChanged = false;
+
+    for (const sessionExercise of activeSessionExerciseRows) {
+      const queue = planItemQueueByExerciseId.get(sessionExercise.exercise_id);
+      const item = queue && queue.length > 0 ? queue.shift() : undefined;
+      if (!item) {
+        continue;
+      }
+      pairedSessionExerciseIds.add(sessionExercise.id);
+      pairedPlanItemIds.add(item.planExercise.id);
+
+      const target =
+        item.targetsByWeekType[weekTypeId] ??
+        item.targetsByWeekType[WEEK_TYPE_IDS.plain];
+      const targetSets = target?.targetSets ?? null;
+      const targetReps = target?.targetReps ?? null;
+      const restSeconds = target?.restSeconds ?? null;
+      let changed = false;
+
+      if (
+        sessionExercise.target_sets !== targetSets ||
+        sessionExercise.target_reps !== targetReps ||
+        sessionExercise.rest_seconds !== restSeconds
+      ) {
+        await database.runAsync(
+          `UPDATE session_exercises
+           SET target_sets = ?, target_reps = ?, rest_seconds = ?, updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+          [targetSets, targetReps, restSeconds, timestamp, sessionExercise.id]
+        );
+        changed = true;
+      }
+
+      if (sessionExercise.target_reps !== targetReps) {
+        // 只同步未完成正式组的目标次数；已完成组 100% 保留不动
+        await database.runAsync(
+          `UPDATE workout_sets
+           SET target_reps = ?, updated_at = ?
+           WHERE session_exercise_id = ?
+             AND set_type = 'normal'
+             AND is_completed = 0
+             AND deleted_at IS NULL`,
+          [targetReps, timestamp, sessionExercise.id]
+        );
+        changed = true;
+      }
+
+      if (targetSets != null && targetSets > 0) {
+        const normalCountRow = await database.getFirstAsync<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM workout_sets
+           WHERE session_exercise_id = ?
+             AND set_type = 'normal'
+             AND deleted_at IS NULL`,
+          [sessionExercise.id]
+        );
+        let normalCount = normalCountRow?.count ?? 0;
+
+        if (normalCount > targetSets) {
+          const excessRows = await database.getAllAsync<{ id: string }>(
+            `SELECT id FROM workout_sets
+             WHERE session_exercise_id = ?
+               AND set_type = 'normal'
+               AND is_completed = 0
+               AND deleted_at IS NULL
+             ORDER BY set_index DESC
+             LIMIT ?`,
+            [sessionExercise.id, normalCount - targetSets]
+          );
+          for (const row of excessRows) {
+            await database.runAsync(
+              `UPDATE workout_sets
+               SET deleted_at = ?, updated_at = ?
+               WHERE id = ? AND deleted_at IS NULL`,
+              [timestamp, timestamp, row.id]
+            );
+            summary.removedSets += 1;
+            changed = true;
+          }
+        } else if (normalCount < targetSets) {
+          const exercise =
+            item.exercise ??
+            (await getExerciseById(sessionExercise.exercise_id, database));
+          const isUnilateral = exercise?.isUnilateral ?? false;
+          const trackingType = exercise?.trackingType ?? 'weight_reps';
+          const templateSetRow = await database.getFirstAsync<WorkoutSetRow>(
+            `SELECT * FROM workout_sets
+             WHERE session_exercise_id = ?
+               AND set_type = 'normal'
+               AND deleted_at IS NULL
+             ORDER BY is_completed ASC, set_index DESC
+             LIMIT 1`,
+            [sessionExercise.id]
+          );
+          const templateSet = templateSetRow
+            ? mapWorkoutSetRow(templateSetRow)
+            : null;
+          const inherited = await queryInheritedWeight(
+            {
+              exerciseId: sessionExercise.exercise_id,
+              isUnilateral,
+              weekTypeId,
+              targetReps,
+              excludeSessionId: sessionRow.id,
+            },
+            database
+          );
+          const lastSetIndexRow = await database.getFirstAsync<{
+            last_index: number;
+          }>(
+            `SELECT COALESCE(MAX(set_index), 0) AS last_index
+             FROM workout_sets
+             WHERE session_id = ? AND exercise_id = ?`,
+            [sessionRow.id, sessionExercise.exercise_id]
+          );
+          let setCursor = lastSetIndexRow?.last_index ?? 0;
+          while (normalCount < targetSets) {
+            const set = buildPrefilledSet({
+              sessionId: sessionRow.id,
+              sessionExerciseId: sessionExercise.id,
+              exerciseId: sessionExercise.exercise_id,
+              setIndex: setCursor + 1,
+              setType: 'normal',
+              targetReps,
+              trackingType,
+              isUnilateral,
+              inheritedWeightKg:
+                templateSet?.weightKg ?? inherited.weightKg,
+              inheritedAssistWeightKg:
+                templateSet?.assistWeightKg ?? inherited.assistWeightKg,
+              timestamp,
+            });
+            await insertWorkoutSet(database, set);
+            normalCount += 1;
+            setCursor += 1;
+            summary.addedSets += 1;
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        summary.updatedExercises += 1;
+        anySessionContentChanged = true;
+      }
+    }
+
+    // (b) 计划新增动作：按计划顺序追加到末尾
+    for (const item of detail.items) {
+      if (pairedPlanItemIds.has(item.planExercise.id)) {
+        continue;
+      }
+      const target =
+        item.targetsByWeekType[weekTypeId] ??
+        item.targetsByWeekType[WEEK_TYPE_IDS.plain];
+      const targetSets = target?.targetSets ?? null;
+      const targetReps = target?.targetReps ?? null;
+      const restSeconds = target?.restSeconds ?? null;
+      positionCursor += 1;
+      const sessionExercise: SessionExercise = {
+        id: newId(),
+        sessionId: sessionRow.id,
+        exerciseId: item.exercise.id,
+        position: positionCursor,
+        targetSets,
+        targetReps,
+        restSeconds,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        deletedAt: null,
+        serverSeq: 0,
+      };
+      await database.runAsync(
+        `INSERT INTO session_exercises (
+           id, session_id, exercise_id, position, target_sets, target_reps, rest_seconds,
+           created_at, updated_at, deleted_at, server_seq
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+        [
+          sessionExercise.id,
+          sessionExercise.sessionId,
+          sessionExercise.exerciseId,
+          sessionExercise.position,
+          sessionExercise.targetSets,
+          sessionExercise.targetReps,
+          sessionExercise.restSeconds,
+          sessionExercise.createdAt,
+          sessionExercise.updatedAt,
+        ]
+      );
+      summary.addedExercises += 1;
+      anySessionContentChanged = true;
+
+      const inherited = await queryInheritedWeight(
+        {
+          exerciseId: item.exercise.id,
+          isUnilateral: item.exercise.isUnilateral,
+          weekTypeId,
+          targetReps,
+          excludeSessionId: sessionRow.id,
+        },
+        database
+      );
+      const setCount = targetSets != null && targetSets > 0 ? targetSets : 0;
+      for (let setIndex = 1; setIndex <= setCount; setIndex += 1) {
+        const set = buildPrefilledSet({
+          sessionId: sessionRow.id,
+          sessionExerciseId: sessionExercise.id,
+          exerciseId: item.exercise.id,
+          setIndex,
+          setType: 'normal',
+          targetReps,
+          trackingType: item.exercise.trackingType,
+          isUnilateral: item.exercise.isUnilateral,
+          inheritedWeightKg: inherited.weightKg,
+          inheritedAssistWeightKg: inherited.assistWeightKg,
+          timestamp,
+        });
+        await insertWorkoutSet(database, set);
+        summary.addedSets += 1;
+      }
+    }
+
+    // (d) 计划已删动作：0 组完成则软删移除；已有完成组则保留
+    for (const sessionExercise of activeSessionExerciseRows) {
+      if (pairedSessionExerciseIds.has(sessionExercise.id)) {
+        continue;
+      }
+      const completedRow = await database.getFirstAsync<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM workout_sets
+         WHERE session_exercise_id = ?
+           AND is_completed = 1
+           AND deleted_at IS NULL`,
+        [sessionExercise.id]
+      );
+      if ((completedRow?.count ?? 0) > 0) {
+        continue;
+      }
+      await database.runAsync(
+        `UPDATE session_exercises
+         SET deleted_at = ?, updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL`,
+        [timestamp, timestamp, sessionExercise.id]
+      );
+      await database.runAsync(
+        `UPDATE workout_sets
+         SET deleted_at = ?, updated_at = ?
+         WHERE session_exercise_id = ? AND deleted_at IS NULL`,
+        [timestamp, timestamp, sessionExercise.id]
+      );
+      summary.removedExercises += 1;
+      anySessionContentChanged = true;
+    }
+
+    if (anySessionContentChanged) {
+      await database.runAsync(
+        `UPDATE workout_sessions SET updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+        [timestamp, sessionRow.id]
+      );
+    }
+
+    await setSetting(
+      SETTING_KEYS.planSyncState,
+      JSON.stringify({
+        sessionId: sessionRow.id,
+        syncedPlanUpdatedAt: detail.plan.updatedAt,
+      }),
+      database
+    );
+
+    const updatedSessionRow = await database.getFirstAsync<SessionRow>(
+      'SELECT * FROM workout_sessions WHERE id = ?',
+      [sessionRow.id]
+    );
+    if (!updatedSessionRow) {
+      return null;
+    }
+    const [sessionExercises, sets] = await Promise.all([
+      listSessionExercises(sessionRow.id, database),
+      listSetsBySession(sessionRow.id, database),
+    ]);
+    return {
+      session: mapSessionRow(updatedSessionRow),
+      sessionExercises,
+      sets,
+      summary,
+      planUpdatedAt: detail.plan.updatedAt,
+    };
   };
 
   if (db) {

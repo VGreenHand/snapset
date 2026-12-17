@@ -1,15 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
+import * as Notifications from 'expo-notifications';
 import * as Sharing from 'expo-sharing';
 
 import { getDatabase } from '../../src/db/database';
@@ -23,6 +26,12 @@ import {
   type FullBackupTableName,
 } from '../../src/db/repositories/backupRepo';
 import { useWorkoutStore } from '../../src/store/workoutStore';
+import {
+  buildDiagnosticLogText,
+  countDiagnosticLogs,
+  listDiagnosticLogs,
+  type DiagnosticLogEntry,
+} from '../../src/services/logger';
 import {
   PrimaryButton,
   Screen,
@@ -80,6 +89,32 @@ function buildBackupFileName(): string {
   return `snapset-backup-${stamp}.json`;
 }
 
+function buildDiagnosticLogFileName(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `snapset-diagnostic-${stamp}.log`;
+}
+
+interface NotificationPermissionState {
+  granted: boolean;
+  status: string;
+  canAskAgain: boolean;
+}
+
+function describeNotificationPermission(
+  state: NotificationPermissionState | null
+): string {
+  if (!state) {
+    return '无法读取通知权限状态';
+  }
+  if (state.granted) {
+    return '已授权（系统通知可正常提醒）';
+  }
+  if (state.status === 'undetermined') {
+    return '未请求（完成正式组时会自动请求授权）';
+  }
+  return '未授权（请点下方按钮到系统设置开启通知权限）';
+}
+
 async function loadLocalCounts(): Promise<LocalCounts> {
   const db = await getDatabase();
   const [sessions, sets, exercises, plans] = await Promise.all([
@@ -123,6 +158,14 @@ export default function DataBackupScreen() {
   const [pickingImport, setPickingImport] = useState(false);
   const [importing, setImporting] = useState(false);
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
+  const [notificationPermission, setNotificationPermission] =
+    useState<NotificationPermissionState | null>(null);
+  const [permissionLoading, setPermissionLoading] = useState(true);
+  const [logCount, setLogCount] = useState<number | null>(null);
+  const [recentLogs, setRecentLogs] = useState<DiagnosticLogEntry[]>([]);
+  const [logsLoading, setLogsLoading] = useState(true);
+  const [copyingLogs, setCopyingLogs] = useState(false);
+  const [exportingLogs, setExportingLogs] = useState(false);
 
   const refreshCounts = async () => {
     try {
@@ -139,6 +182,98 @@ export default function DataBackupScreen() {
     void bootstrap();
     void refreshCounts();
   }, [bootstrap]);
+
+  const refreshNotificationPermission = useCallback(async () => {
+    try {
+      const status = await Notifications.getPermissionsAsync();
+      setNotificationPermission({
+        granted: status.granted,
+        status: status.status,
+        canAskAgain: status.canAskAgain,
+      });
+    } catch {
+      setNotificationPermission(null);
+    } finally {
+      setPermissionLoading(false);
+    }
+  }, []);
+
+  const refreshDiagnosticLogs = useCallback(async () => {
+    try {
+      const [count, logs] = await Promise.all([
+        countDiagnosticLogs(),
+        listDiagnosticLogs(5),
+      ]);
+      setLogCount(count);
+      setRecentLogs(logs);
+    } catch {
+      setLogCount(null);
+      setRecentLogs([]);
+    } finally {
+      setLogsLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshNotificationPermission();
+      void refreshDiagnosticLogs();
+    }, [refreshDiagnosticLogs, refreshNotificationPermission])
+  );
+
+  const handleOpenAppSettings = async () => {
+    try {
+      await Linking.openSettings();
+    } catch {
+      Alert.alert(
+        '无法打开设置',
+        '请手动进入系统设置 → 应用 → Workout Logger 调整通知与电池设置。'
+      );
+    }
+  };
+
+  const handleCopyDiagnosticLogs = async () => {
+    if (copyingLogs) {
+      return;
+    }
+    setCopyingLogs(true);
+    try {
+      const text = await buildDiagnosticLogText();
+      await Clipboard.setStringAsync(text);
+      await refreshDiagnosticLogs();
+      Alert.alert('已复制', '诊断日志已复制到剪贴板，可直接粘贴发送。');
+    } catch (error) {
+      Alert.alert('复制失败', describeError(error));
+    } finally {
+      setCopyingLogs(false);
+    }
+  };
+
+  const handleExportDiagnosticLogs = async () => {
+    if (exportingLogs) {
+      return;
+    }
+    setExportingLogs(true);
+    try {
+      const text = await buildDiagnosticLogText();
+      const file = new File(Paths.cache, buildDiagnosticLogFileName());
+      file.create({ overwrite: true, intermediates: true });
+      await file.write(text);
+      if (!(await Sharing.isAvailableAsync())) {
+        throw new Error('当前设备不支持系统分享，无法导出日志文件。');
+      }
+      await Sharing.shareAsync(file.uri, {
+        mimeType: 'text/plain',
+        dialogTitle: '导出诊断日志',
+        UTI: 'public.plain-text',
+      });
+      await refreshDiagnosticLogs();
+    } catch (error) {
+      Alert.alert('导出日志失败', describeError(error));
+    } finally {
+      setExportingLogs(false);
+    }
+  };
 
   const handleExport = async () => {
     if (exporting) {
@@ -274,6 +409,91 @@ export default function DataBackupScreen() {
           <Text style={styles.cardHint}>
             只统计本机未删除的数据；所有内容都保存在本地数据库。
           </Text>
+        </View>
+
+        <View style={styles.card}>
+          <SectionTitle>后台提醒诊断</SectionTitle>
+          <View style={styles.diagRow}>
+            <Text style={styles.diagLabel}>通知权限</Text>
+            <Text
+              style={[
+                styles.diagValue,
+                notificationPermission?.granted ? styles.diagOk : styles.diagWarn,
+              ]}
+              numberOfLines={2}
+              maxFontSizeMultiplier={1.2}
+            >
+              {permissionLoading
+                ? '正在检查…'
+                : describeNotificationPermission(notificationPermission)}
+            </Text>
+          </View>
+          <Text style={styles.cardHint}>
+            Android 12+ 精确闹钟：请在系统设置中允许「闹钟和提醒」，否则后台到点提醒可能延后。Android
+            厂商机型还需把 Workout Logger 设为「电池无限制 / 允许后台运行」，避免省电策略拦截倒计时通知。
+          </Text>
+          <SecondaryButton
+            label="打开系统应用设置"
+            onPress={() => void handleOpenAppSettings()}
+            accessibilityLabel="打开系统应用设置"
+          />
+          {notificationPermission && !notificationPermission.granted ? (
+            <Text style={styles.note}>
+              当前通知未授权：可先点上方按钮到系统设置开启通知权限，再回到训练页完成一组触发首次授权请求。
+            </Text>
+          ) : null}
+        </View>
+
+        <View style={styles.card}>
+          <SectionTitle>诊断日志</SectionTitle>
+          <Text style={styles.cardHint}>
+            仅保存在本机，自动滚动保留最近 800 条；严格脱敏不记录口令 / 邀请码，也不进入 JSON
+            业务备份。
+          </Text>
+          {logsLoading && logCount == null ? (
+            <View style={styles.countsLoading}>
+              <ActivityIndicator color={colors.accent} />
+              <Text style={styles.countsLoadingLabel}>正在读取诊断日志…</Text>
+            </View>
+          ) : (
+            <>
+              <Text style={styles.logCount}>
+                最近日志：{logCount ?? 0} 条
+              </Text>
+              {recentLogs.length === 0 ? (
+                <Text style={styles.note}>暂无诊断日志。</Text>
+              ) : (
+                <View style={styles.logPreview}>
+                  {recentLogs.map((entry) => (
+                    <Text
+                      key={entry.id}
+                      style={styles.logLine}
+                      numberOfLines={2}
+                      maxFontSizeMultiplier={1.2}
+                    >
+                      {`[${entry.level}] ${entry.event} ${
+                        entry.detail ?? entry.message ?? ''
+                      }`}
+                    </Text>
+                  ))}
+                </View>
+              )}
+            </>
+          )}
+          <SecondaryButton
+            label="一键复制诊断日志"
+            loading={copyingLogs}
+            disabled={copyingLogs || exportingLogs}
+            onPress={() => void handleCopyDiagnosticLogs()}
+            accessibilityLabel="一键复制诊断日志"
+          />
+          <PrimaryButton
+            label="导出日志文件"
+            loading={exportingLogs}
+            disabled={copyingLogs || exportingLogs}
+            onPress={() => void handleExportDiagnosticLogs()}
+            accessibilityLabel="导出日志文件"
+          />
         </View>
 
         <View style={styles.section}>
@@ -567,6 +787,46 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     fontWeight: '600',
     color: colors.warmup,
+  },
+  diagRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+  },
+  diagLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  diagValue: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'right',
+  },
+  diagOk: {
+    color: colors.done,
+  },
+  diagWarn: {
+    color: colors.warmup,
+  },
+  logCount: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  logPreview: {
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: spacing.xs,
+  },
+  logLine: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textMuted,
   },
   pressed: {
     opacity: 0.6,
