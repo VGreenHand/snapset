@@ -77,6 +77,10 @@ export function SetRow({
   onDelete,
   onFieldFocus,
   readOnly = false,
+  expanded: expandedProp,
+  onToggleExpanded,
+  hideCompleteButton = false,
+  onTimerStartedAtChange,
 }: {
   set: WorkoutSet;
   exercise: Exercise;
@@ -92,21 +96,36 @@ export function SetRow({
   onFieldFocus?: (windowY: number | null) => void;
   /** 只读复盘：仅展示简洁摘要，不展示删除 / 完成按钮 */
   readOnly?: boolean;
+  /** 受控展开态：传入时由父级单手风琴控制，同一时间最多展开一组 */
+  expanded?: boolean;
+  /** 点击折叠行 / 展开行头部切换展开态（受控时由父级切换） */
+  onToggleExpanded?: () => void;
+  /** 隐藏组卡片内部的完成 / 取消完成按钮（供二级页底部唯一「完成此组」按钮使用） */
+  hideCompleteButton?: boolean;
+  /** 计时开始 / 停止时上报时间戳，供父级底部主按钮结算时长 */
+  onTimerStartedAtChange?: (startedAt: number | null) => void;
 }) {
   const isWarmup = set.setType === 'warmup';
   const { rf } = useResponsive();
+  const isControlled = expandedProp !== undefined;
   const [timerStartedAt, setTimerStartedAt] = useState<number | null>(null);
   const [timerNow, setTimerNow] = useState(() => Date.now());
-  // 未完成组默认展开；已完成组自动折叠，展开后可再次收起
-  const [expanded, setExpanded] = useState<boolean>(() =>
+  // 非受控模式保留旧行为：未完成组默认展开，已完成组自动折叠；
+  // 受控模式完全由父级的 expanded / onToggleExpanded 决定。
+  const [internalExpanded, setInternalExpanded] = useState<boolean>(() =>
     readOnly ? false : !set.isCompleted
   );
+  const isExpanded = readOnly
+    ? false
+    : isControlled
+      ? Boolean(expandedProp)
+      : internalExpanded;
 
   useEffect(() => {
-    if (!readOnly) {
-      setExpanded(!set.isCompleted);
+    if (!readOnly && !isControlled) {
+      setInternalExpanded(!set.isCompleted);
     }
-  }, [readOnly, set.isCompleted]);
+  }, [isControlled, readOnly, set.isCompleted]);
 
   const setDisplayName = isWarmup ? '热身组' : `第 ${displayIndex} 组`;
 
@@ -148,6 +167,7 @@ export function SetRow({
     }
     const elapsed = Math.max(1, Math.round((Date.now() - timerStartedAt) / 1000));
     setTimerStartedAt(null);
+    onTimerStartedAtChange?.(null);
     setTimerNow(Date.now());
     // 先写回已流逝秒数，再触发完成，避免计时动作结算与打勾落盘竞争
     void Promise.resolve(onPatch({ durationSeconds: elapsed }))
@@ -164,14 +184,56 @@ export function SetRow({
 
   const handleTimerPress = () => {
     if (timerStartedAt == null) {
-      setTimerNow(Date.now());
-      setTimerStartedAt(Date.now());
+      const startedAt = Date.now();
+      setTimerNow(startedAt);
+      setTimerStartedAt(startedAt);
+      onTimerStartedAtChange?.(startedAt);
+      return;
+    }
+    const elapsed = Math.max(1, Math.round((Date.now() - timerStartedAt) / 1000));
+    setTimerStartedAt(null);
+    onTimerStartedAtChange?.(null);
+    setTimerNow(Date.now());
+    onPatch({ durationSeconds: elapsed });
+  };
+
+  // 展开态收起或组被外部标记完成时停止内部计时，避免后台继续走表；
+  // 未完成组收起时先把已流逝秒数写回，已完成组由完成动作自行结算。
+  useEffect(() => {
+    if (timerStartedAt == null) {
+      return;
+    }
+    if (isExpanded && !set.isCompleted) {
       return;
     }
     const elapsed = Math.max(1, Math.round((Date.now() - timerStartedAt) / 1000));
     setTimerStartedAt(null);
     setTimerNow(Date.now());
-    onPatch({ durationSeconds: elapsed });
+    onTimerStartedAtChange?.(null);
+    if (!set.isCompleted) {
+      void Promise.resolve(onPatch({ durationSeconds: elapsed })).catch(
+        () => undefined
+      );
+    }
+  }, [
+    isExpanded,
+    onPatch,
+    onTimerStartedAtChange,
+    set.isCompleted,
+    timerStartedAt,
+  ]);
+
+  const handleToggleExpanded = () => {
+    if (readOnly) {
+      return;
+    }
+    if (onToggleExpanded) {
+      onToggleExpanded();
+      return;
+    }
+    if (!isControlled) {
+      setInternalExpanded((previous) => !previous);
+    }
   };
 
   const buildActualSummary = (): string => {
@@ -289,19 +351,21 @@ export function SetRow({
     );
   }
 
-  if (set.isCompleted && !expanded) {
+  if (!isExpanded) {
     return (
       <Pressable
-        onPress={() => setExpanded(true)}
+        onPress={handleToggleExpanded}
         accessibilityRole="button"
-        accessibilityLabel={`展开${setDisplayName}，${actualSummary}，已完成`}
+        accessibilityLabel={`展开${setDisplayName}，${actualSummary}，${
+          set.isCompleted ? '已完成' : '未完成'
+        }`}
         accessibilityState={{ expanded: false }}
         testID={`set-collapsed-${set.id}`}
         style={({ pressed }) => [
           styles.card,
           styles.cardCollapsed,
           isWarmup && styles.cardWarmup,
-          styles.cardDone,
+          set.isCompleted && styles.cardDone,
           pressed && styles.pressed,
         ]}
       >
@@ -331,7 +395,10 @@ export function SetRow({
               {actualSummary}
             </Text>
           </View>
-          <Tag label="✓ 已完成" tone="done" />
+          <Tag
+            label={set.isCompleted ? '✓ 已完成' : '未完成'}
+            tone={set.isCompleted ? 'done' : 'neutral'}
+          />
           <Text style={styles.expandGlyph} maxFontSizeMultiplier={1.2}>
             ▾
           </Text>
@@ -383,20 +450,17 @@ export function SetRow({
           </Pressable>
         </View>
         <Pressable
-          onPress={() => {
-            if (set.isCompleted) {
-              setExpanded(false);
-            }
-          }}
-          disabled={!set.isCompleted}
-          accessibilityRole={set.isCompleted ? 'button' : undefined}
+          onPress={isControlled || set.isCompleted ? handleToggleExpanded : undefined}
+          disabled={!isControlled && !set.isCompleted}
+          accessibilityRole={isControlled || set.isCompleted ? 'button' : undefined}
           accessibilityLabel={
-            set.isCompleted ? `收起${setDisplayName}` : setDisplayName
+            isControlled || set.isCompleted ? `收起${setDisplayName}` : setDisplayName
           }
-          accessibilityState={{
-            disabled: !set.isCompleted,
-            expanded: true,
-          }}
+          accessibilityState={
+            isControlled || set.isCompleted
+              ? { disabled: false, expanded: true }
+              : undefined
+          }
           style={styles.headerText}
         >
           <Text
@@ -554,33 +618,35 @@ export function SetRow({
         </View>
       ) : null}
 
-      <Pressable
-        onPress={set.isCompleted ? handleUncompletePress : handleCompletePress}
-        disabled={set.isCompleted && !onUncomplete}
-        accessibilityRole="button"
-        accessibilityLabel={set.isCompleted ? '取消完成这一组' : '完成这一组'}
-        accessibilityState={{
-          disabled: set.isCompleted && !onUncomplete,
-        }}
-        testID={`set-complete-${set.id}`}
-        style={({ pressed }) => [
-          styles.completeButton,
-          set.isCompleted && styles.completeButtonUndo,
-          pressed && !(set.isCompleted && !onUncomplete) && styles.pressed,
-          set.isCompleted && !onUncomplete && styles.disabled,
-        ]}
-      >
-        <Text
-          style={[
-            styles.completeButtonLabel,
-            set.isCompleted && styles.completeButtonLabelUndo,
+      {hideCompleteButton ? null : (
+        <Pressable
+          onPress={set.isCompleted ? handleUncompletePress : handleCompletePress}
+          disabled={set.isCompleted && !onUncomplete}
+          accessibilityRole="button"
+          accessibilityLabel={set.isCompleted ? '取消完成这一组' : '完成这一组'}
+          accessibilityState={{
+            disabled: set.isCompleted && !onUncomplete,
+          }}
+          testID={`set-complete-${set.id}`}
+          style={({ pressed }) => [
+            styles.completeButton,
+            set.isCompleted && styles.completeButtonUndo,
+            pressed && !(set.isCompleted && !onUncomplete) && styles.pressed,
+            set.isCompleted && !onUncomplete && styles.disabled,
           ]}
-          numberOfLines={1}
-          maxFontSizeMultiplier={1.2}
         >
-          {set.isCompleted ? '取消完成' : '✓ 完成本组'}
-        </Text>
-      </Pressable>
+          <Text
+            style={[
+              styles.completeButtonLabel,
+              set.isCompleted && styles.completeButtonLabelUndo,
+            ]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            {set.isCompleted ? '取消完成' : '✓ 完成本组'}
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }

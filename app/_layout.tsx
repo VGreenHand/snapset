@@ -63,6 +63,7 @@ export default function RootLayout() {
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="workout/[id]" />
+        <Stack.Screen name="workout/exercise/[sessionExerciseId]" />
         <Stack.Screen name="exercises" />
         <Stack.Screen name="plans/index" />
         <Stack.Screen name="plans/[id]" />

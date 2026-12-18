@@ -3,15 +3,11 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-  type ScrollViewInstance,
 } from 'react-native';
 import {
   useFocusEffect,
@@ -36,9 +32,10 @@ import {
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import { logRestForegroundResync } from '../../src/services/restTimer';
-import type { Exercise, SessionExercise, WorkoutSet } from '../../src/types/domain';
-import { ExerciseCard } from '../../src/ui/ExerciseCard';
+import type { Exercise, WorkoutSet } from '../../src/types/domain';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
+import { ExerciseSummaryCard } from '../../src/ui/ExerciseSummaryCard';
+import { RestCountdownBar } from '../../src/ui/RestCountdownBar';
 import { RestTimerModal } from '../../src/ui/RestTimerModal';
 import {
   EmptyState,
@@ -59,11 +56,6 @@ import {
   type MuscleFilter,
 } from '../../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
-import {
-  measureCurrentlyFocusedInput,
-  scrollFieldIntoView,
-} from '../../src/ui/keyboardAvoidance';
-import { useResponsive } from '../../src/ui/responsive';
 
 interface HistoryExerciseGroup {
   exerciseId: string;
@@ -163,26 +155,6 @@ function buildHistoryGroups(review: SessionReview): HistoryExerciseGroup[] {
     );
 }
 
-/** 动作的全部正式组是否都已完成（目标组数未达到时不算全部完成） */
-function isAllNormalSetsCompleted(
-  sessionExercise: SessionExercise,
-  sets: readonly WorkoutSet[] | undefined
-): boolean {
-  const normalSets = (sets ?? []).filter(
-    (set) => !set.deletedAt && set.setType === 'normal'
-  );
-  if (normalSets.length === 0) {
-    return false;
-  }
-  if (!normalSets.every((set) => set.isCompleted)) {
-    return false;
-  }
-  if (sessionExercise.targetSets == null) {
-    return true;
-  }
-  return normalSets.length >= sessionExercise.targetSets;
-}
-
 /**
  * 训练日志页：路由 id 与进行中的训练日志一致时展示可记录视图；
  * 其他 id 展示历史 / 已完成训练日志的只读复盘，不读写进行中的会话状态。
@@ -193,7 +165,6 @@ export default function WorkoutScreen() {
   const routeId = typeof rawId === 'string' ? rawId : rawId?.[0];
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { rf } = useResponsive();
 
   const initialized = useWorkoutStore((state) => state.initialized);
   const activeSession = useWorkoutStore((state) => state.activeSession);
@@ -229,11 +200,6 @@ export default function WorkoutScreen() {
   const restoreSkippedExercise = useWorkoutStore(
     (state) => state.restoreSkippedExercise
   );
-  const addSet = useWorkoutStore((state) => state.addSet);
-  const updateSetFields = useWorkoutStore((state) => state.updateSetFields);
-  const toggleSetWarmup = useWorkoutStore((state) => state.toggleSetWarmup);
-  const deleteSet = useWorkoutStore((state) => state.deleteSet);
-  const completeSet = useWorkoutStore((state) => state.completeSet);
   const finishWorkout = useWorkoutStore((state) => state.finishWorkout);
   const discardActiveWorkout = useWorkoutStore(
     (state) => state.discardWorkout
@@ -243,12 +209,6 @@ export default function WorkoutScreen() {
   const skipRest = useWorkoutStore((state) => state.skipRest);
   const setRestDuration = useWorkoutStore((state) => state.setRestDuration);
   const tickRestTimer = useWorkoutStore((state) => state.tickRestTimer);
-  const updateTodayExerciseTargets = useWorkoutStore(
-    (state) => state.updateTodayExerciseTargets
-  );
-  const updateTodayExerciseRestSeconds = useWorkoutStore(
-    (state) => state.updateTodayExerciseRestSeconds
-  );
   const checkPlanUpdatedForActiveSession = useWorkoutStore(
     (state) => state.checkPlanUpdatedForActiveSession
   );
@@ -266,14 +226,12 @@ export default function WorkoutScreen() {
   const [query, setQuery] = useState('');
   const [muscleFilter, setMuscleFilter] = useState<MuscleFilter>('全部');
   const [addingExerciseId, setAddingExerciseId] = useState<string | null>(null);
-  const [addingSetId, setAddingSetId] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [switchingWeekType, setSwitchingWeekType] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
   const [restModalVisible, setRestModalVisible] = useState(false);
-  const [expandedExerciseIds, setExpandedExerciseIds] = useState<string[]>([]);
   const [planSyncCheck, setPlanSyncCheck] = useState<PlanSyncCheckResult | null>(null);
   const [planSyncDismissedKey, setPlanSyncDismissedKey] = useState<string | null>(null);
   const [syncingPlan, setSyncingPlan] = useState(false);
@@ -283,68 +241,13 @@ export default function WorkoutScreen() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [deletingHistory, setDeletingHistory] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const createAttemptedRef = useRef(false);
   const bypassAutoDiscardRef = useRef(false);
   const autoDiscardingRef = useRef(false);
-  const accordionSessionIdRef = useRef<string | null>(null);
-  const prevAllCompletedRef = useRef<Set<string>>(new Set());
-  const scrollRef = useRef<ScrollViewInstance>(null);
-  const scrollOffsetRef = useRef(0);
-  const keyboardHeightRef = useRef(0);
-  const lastFocusedWindowYRef = useRef<number | null>(null);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
-
-  // 监听键盘弹出 / 收起：为训练组滚动区动态追加底部留白，并把当前输入框滚入可视区中上部
-  useEffect(() => {
-    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
-      const height = event.endCoordinates.height;
-      keyboardHeightRef.current = height;
-      setKeyboardHeight(height);
-      measureCurrentlyFocusedInput((windowY) => {
-        if (windowY != null) {
-          lastFocusedWindowYRef.current = windowY;
-        }
-        scrollFieldIntoView({
-          scrollRef,
-          offsetY: scrollOffsetRef.current,
-          windowY: windowY ?? lastFocusedWindowYRef.current,
-          keyboardHeight: height,
-          topRatio: 0.3,
-        });
-      });
-    });
-    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
-      keyboardHeightRef.current = 0;
-      setKeyboardHeight(0);
-      lastFocusedWindowYRef.current = null;
-    });
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-    };
-  }, []);
-
-  const handleFieldFocus = useCallback((windowY: number | null) => {
-    lastFocusedWindowYRef.current = windowY;
-    scrollFieldIntoView({
-      scrollRef,
-      offsetY: scrollOffsetRef.current,
-      windowY,
-      keyboardHeight: keyboardHeightRef.current,
-      topRatio: 0.3,
-    });
-  }, []);
-
-  const handleScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
-    },
-    []
-  );
 
   // 路由 id 不是进行中的训练日志时，按 id 读取历史 / 已完成日志的只读复盘，
   // 绝不清空或覆盖 activeSession。
@@ -631,10 +534,6 @@ export default function WorkoutScreen() {
     () => new Set(skippedExerciseIds),
     [skippedExerciseIds]
   );
-  const expandedIdSet = useMemo(
-    () => new Set(expandedExerciseIds),
-    [expandedExerciseIds]
-  );
   const visibleSessionExercises = useMemo(
     () => sessionExercises.filter((item) => !skippedIdSet.has(item.id)),
     [sessionExercises, skippedIdSet]
@@ -660,49 +559,6 @@ export default function WorkoutScreen() {
     () => sessionExercises.filter((item) => skippedIdSet.has(item.id)),
     [sessionExercises, skippedIdSet]
   );
-
-  // 手风琴：首次进入会话时所有动作默认折叠；
-  // 某动作全部正式组刚完成时仅自动收起该动作，不自动展开其他动作；支持手动多张同时展开做超级组。
-  useEffect(() => {
-    const sessionId = activeSession?.id ?? null;
-    if (!sessionId) {
-      accordionSessionIdRef.current = null;
-      prevAllCompletedRef.current = new Set();
-      setExpandedExerciseIds([]);
-      return;
-    }
-    const allCompleted = new Set<string>();
-    for (const sessionExercise of sessionExercises) {
-      if (
-        isAllNormalSetsCompleted(
-          sessionExercise,
-          setsBySessionExercise[sessionExercise.id]
-        )
-      ) {
-        allCompleted.add(sessionExercise.id);
-      }
-    }
-    if (accordionSessionIdRef.current !== sessionId) {
-      accordionSessionIdRef.current = sessionId;
-      prevAllCompletedRef.current = allCompleted;
-      setExpandedExerciseIds([]);
-      return;
-    }
-    const newlyCompleted = [...allCompleted].filter(
-      (id) => !prevAllCompletedRef.current.has(id)
-    );
-    prevAllCompletedRef.current = allCompleted;
-    if (newlyCompleted.length === 0) {
-      return;
-    }
-    setExpandedExerciseIds((previous) => {
-      const next = new Set(previous);
-      for (const id of newlyCompleted) {
-        next.delete(id);
-      }
-      return [...next];
-    });
-  }, [activeSession?.id, sessionExercises, setsBySessionExercise]);
 
   // 进行中训练关联了训练计划时，聚焦页面检查原计划是否在开练 / 上次同步后被修改
   useFocusEffect(
@@ -735,20 +591,9 @@ export default function WorkoutScreen() {
     ])
   );
 
-  const handleToggleExercise = useCallback((sessionExerciseId: string) => {
-    setExpandedExerciseIds((previous) =>
-      previous.includes(sessionExerciseId)
-        ? previous.filter((id) => id !== sessionExerciseId)
-        : [...previous, sessionExerciseId]
-    );
-  }, []);
-
   const handleSkipExercise = useCallback(
     (sessionExerciseId: string) => {
       void skipExerciseForSession(sessionExerciseId);
-      setExpandedExerciseIds((previous) =>
-        previous.filter((id) => id !== sessionExerciseId)
-      );
     },
     [skipExerciseForSession]
   );
@@ -760,46 +605,20 @@ export default function WorkoutScreen() {
     [restoreSkippedExercise]
   );
 
-  const handleCompleteSet = useCallback(
-    (setId: string) => {
-      const storeState = useWorkoutStore.getState();
-      const targetSet = Object.values(storeState.setsBySessionExercise)
-        .flat()
-        .find((set) => set.id === setId);
-      const wasUncompletedNormal =
-        targetSet != null &&
-        !targetSet.isCompleted &&
-        targetSet.deletedAt == null &&
-        targetSet.setType === 'normal';
-      void completeSet(setId)
-        .then((completed) => {
-          if (!completed || !wasUncompletedNormal) {
-            return;
-          }
-          const latest = useWorkoutStore.getState();
-          const latestExercisesWithSets = latest.sessionExercises.map(
-            (sessionExercise) => ({
-              id: sessionExercise.id,
-              sets: latest.setsBySessionExercise[sessionExercise.id] ?? [],
-            })
-          );
-          const latestNextSet = findNextUncompletedSetForExercise(
-            latestExercisesWithSets,
-            latest.restSessionExerciseId,
-            skippedExerciseIds
-          );
-          // 当前动作已无剩余未完成组时留在训练页挑选下一个动作，不自动弹出大屏
-          if (
-            latest.autoOpenRestModal &&
-            latest.restEndTimestampMs != null &&
-            latestNextSet != null
-          ) {
-            setRestModalVisible(true);
-          }
-        })
-        .catch(() => undefined);
+  const handleOpenExercise = useCallback(
+    (sessionExerciseId: string) => {
+      if (!activeSession) {
+        return;
+      }
+      router.push({
+        pathname: '/workout/exercise/[sessionExerciseId]',
+        params: {
+          sessionExerciseId,
+          sessionId: activeSession.id,
+        },
+      });
     },
-    [completeSet, skippedExerciseIds]
+    [activeSession, router]
   );
 
   const handleCreateSession = async () => {
@@ -1420,19 +1239,9 @@ export default function WorkoutScreen() {
       ) : null}
 
       <ScrollView
-        ref={scrollRef}
         style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          keyboardHeight > 0 && {
-            paddingBottom:
-              spacing.xl + keyboardHeight + insets.bottom + 180,
-          },
-        ]}
+        contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        scrollEventThrottle={16}
-        onScroll={handleScroll}
       >
         {sessionExercises.length === 0 ? (
           <EmptyState
@@ -1447,64 +1256,15 @@ export default function WorkoutScreen() {
                 return null;
               }
               return (
-                <ExerciseCard
+                <ExerciseSummaryCard
                   key={sessionExercise.id}
                   sessionExercise={sessionExercise}
                   exercise={exercise}
                   sets={setsBySessionExercise[sessionExercise.id]}
-                  addingSet={addingSetId === sessionExercise.id}
-                  onAddSet={() => {
-                    setAddingSetId(sessionExercise.id);
-                    void addSet(sessionExercise.id, exercise.id)
-                      .catch(() => undefined)
-                      .finally(() => setAddingSetId(null));
-                  }}
-                  onPatchSet={async (setId, patch) => {
-                    await updateSetFields(setId, patch).catch(() => undefined);
-                  }}
-                  onToggleWarmup={(setId) => {
-                    void toggleSetWarmup(setId).catch(() => undefined);
-                  }}
-                  onCompleteSet={handleCompleteSet}
-                  onUncompleteSet={(setId) => {
-                    void updateSetFields(setId, { isCompleted: false }).catch(
-                      () => undefined
-                    );
-                  }}
-                  onDeleteSet={(setId) => {
-                    void deleteSet(setId).catch(() => undefined);
-                  }}
-                  onFieldFocus={handleFieldFocus}
                   inheritanceContext={inheritanceBySessionExercise[sessionExercise.id]}
                   activePhaseKind={activePhase?.kind ?? null}
-                  onUpdateTargets={(patch) => {
-                    void (async () => {
-                      try {
-                        if (patch.restSeconds !== undefined) {
-                          await updateTodayExerciseRestSeconds(
-                            sessionExercise.id,
-                            patch.restSeconds
-                          );
-                        }
-                        if (
-                          patch.targetSets !== undefined ||
-                          patch.targetReps !== undefined
-                        ) {
-                          await updateTodayExerciseTargets(sessionExercise.id, {
-                            targetSets: patch.targetSets,
-                            targetReps: patch.targetReps,
-                          });
-                        }
-                      } catch {
-                        // 当次目标更新失败保持静默，不阻塞记组
-                      }
-                    })();
-                  }}
+                  onPress={() => handleOpenExercise(sessionExercise.id)}
                   onSkip={() => handleSkipExercise(sessionExercise.id)}
-                  collapsed={!expandedIdSet.has(sessionExercise.id)}
-                  onToggleCollapsed={() =>
-                    handleToggleExercise(sessionExercise.id)
-                  }
                 />
               );
             })}
@@ -1516,7 +1276,7 @@ export default function WorkoutScreen() {
                   numberOfLines={1}
                   maxFontSizeMultiplier={1.2}
                 >
-                  已略过动作（{skippedSessionExercises.length}）
+                  本次不做（{skippedSessionExercises.length}）
                 </Text>
                 {skippedSessionExercises.map((sessionExercise) => {
                   const exercise = exerciseById.get(sessionExercise.exerciseId);
@@ -1571,105 +1331,19 @@ export default function WorkoutScreen() {
         ]}
       >
         {restActive ? (
-          <View style={styles.restBar}>
-            <Pressable
-              onPress={() => setRestModalVisible(true)}
-              accessibilityRole="button"
-              accessibilityLabel="组间休息剩余时间，点击打开大屏倒计时"
-              style={({ pressed }) => [styles.restText, pressed && styles.restActionPressed]}
-            >
-              <Text
-                style={styles.restLabel}
-                numberOfLines={1}
-                maxFontSizeMultiplier={1.2}
-              >
-                组间休息
-              </Text>
-              <Text
-                style={[styles.restClock, { fontSize: rf(24) }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.65}
-                maxFontSizeMultiplier={1.2}
-              >
-                {formatClock(remainingRestSeconds)}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void adjustRest(-30)}
-              accessibilityRole="button"
-              accessibilityLabel="减少 30 秒休息"
-              style={({ pressed }) => [
-                styles.restAction,
-                pressed && styles.restActionPressed,
-              ]}
-            >
-              <Text
-                style={styles.restActionLabel}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                maxFontSizeMultiplier={1.2}
-              >
-                -30s
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void extendRest()}
-              accessibilityRole="button"
-              accessibilityLabel="延长休息 30 秒"
-              style={({ pressed }) => [
-                styles.restAction,
-                pressed && styles.restActionPressed,
-              ]}
-            >
-              <Text
-                style={styles.restActionLabel}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                maxFontSizeMultiplier={1.2}
-              >
-                +30s
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void skipRest()}
-              accessibilityRole="button"
-              accessibilityLabel="结束休息"
-              style={({ pressed }) => [
-                styles.restAction,
-                styles.restActionMuted,
-                pressed && styles.restActionPressed,
-              ]}
-            >
-              <Text
-                style={[styles.restActionLabel, styles.restActionLabelMuted]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                maxFontSizeMultiplier={1.2}
-              >
-                结束
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setRestModalVisible(true)}
-              accessibilityRole="button"
-              accessibilityLabel="打开大屏倒计时"
-              style={({ pressed }) => [
-                styles.restAction,
-                styles.restScreenButton,
-                pressed && styles.restActionPressed,
-              ]}
-            >
-              <Text
-                style={[styles.restActionLabel, styles.restScreenLabel]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                maxFontSizeMultiplier={1.2}
-              >
-                大屏
-              </Text>
-            </Pressable>
-          </View>
+          <RestCountdownBar
+            remainingSeconds={remainingRestSeconds}
+            onOpenModal={() => setRestModalVisible(true)}
+            onAdjust={(deltaSeconds) => {
+              void adjustRest(deltaSeconds);
+            }}
+            onExtend={() => {
+              void extendRest();
+            }}
+            onEndRest={() => {
+              void skipRest();
+            }}
+          />
         ) : null}
 
         <PrimaryButton
@@ -2052,68 +1726,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     borderTopWidth: 1,
     borderTopColor: colors.border,
-  },
-  restBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    padding: spacing.sm,
-    borderRadius: radius.lg,
-    backgroundColor: colors.rest,
-  },
-  restText: {
-    flex: 1,
-    minWidth: 0,
-    paddingLeft: spacing.xs,
-    minHeight: MIN_TOUCH_SIZE,
-    justifyContent: 'center',
-  },
-  restLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    color: colors.restMuted,
-  },
-  restClock: {
-    marginTop: 1,
-    fontSize: 24,
-    fontWeight: '800',
-    color: colors.surface,
-    fontVariant: ['tabular-nums'],
-  },
-  restAction: {
-    flex: 1,
-    minHeight: MIN_TOUCH_SIZE,
-    minWidth: 0,
-    paddingHorizontal: spacing.xs,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  restScreenButton: {
-    backgroundColor: colors.accentSoft,
-  },
-  restScreenLabel: {
-    color: colors.accent,
-  },
-  restActionMuted: {
-    backgroundColor: 'transparent',
-    borderWidth: 1,
-    borderColor: colors.restMuted,
-  },
-  restActionPressed: {
-    opacity: 0.65,
-  },
-  restActionLabel: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: colors.text,
-    fontVariant: ['tabular-nums'],
-  },
-  restActionLabelMuted: {
-    color: colors.surface,
-    fontWeight: '600',
   },
   skippedSection: {
     padding: spacing.md,

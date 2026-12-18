@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收且 `v0.3.5-m3` 真机体验优化包已发布（流水 14~17 待真机复核），已完成 M3 经验总结并固化「先讨论、确认后再执行」协作纪律（来源：流水 18）；M4 架构已按 ADR 0004 收敛，保持待启动（来源：流水 12）
-- 当前状态：🔶 待验收（流水 14~17 体验优化包 `v0.3.5-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 18）
-- 最近刷新：流水 18（来源：流水 18）
-- 最新基线：代码基线 `a223593`（`v0.3.5-m3`，`npm run typecheck` 退出码 `0`，Jest **21 套件 / 207 用例**全通过，`GLOSSARY.md` `_Avoid_` 与倒计时字面「跳过」均 `0` 命中，APK SHA256 `35C4251B614D5E7A45F8F1DFC707D2D6B850A185814AC71AD32881D11A3E1AB4`）；本次仅更新 `AGENTS.md` 与 `docs/PROGRESS.md` 总结 M3 经验与协作纪律（来源：流水 18）
-- 下一步：真机复核 `v0.3.5-m3` 体验优化，或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（进入前务必先讨论确认方案再动手）（来源：流水 18）
-- 阻塞项 / 去向：无（来源：流水 18）
+- 当前阶段 / 任务：M3 已验收，已完成 3 项真机体验升级（上次未练动作自动后置并折叠、动作记录二级页 + 底部唯一「完成此组」按钮、日历训练部位字体放大）并发布 `v0.3.6-m3`（来源：流水 19）；M4 架构已按 ADR 0004 收敛（含正式 Release 签名切换），保持待启动（来源：流水 12、流水 19）
+- 当前状态：🔶 待验收（流水 14~17 及流水 19 体验优化包 `v0.3.6-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 19）
+- 最近刷新：流水 19（来源：流水 19）
+- 最新基线：`v0.3.6-m3`（`npm run typecheck` 退出码 `0`，Jest **22 套件 / 211 用例**全通过，`GLOSSARY.md` `_Avoid_` 与倒计时字面「跳过」均 `0` 违规，Release `arm64-v8a` APK `34,870,324` 字节，SHA256 `2DC7281CAB6A00D940B8CBB7F81634BE3CAF2AC863C290D70670FF2AAB9ADFD5`）（来源：流水 19）
+- 下一步：真机复核 `v0.3.6-m3` 体验优化，或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（含正式 Release 签名切换；进入前务必先讨论确认方案再动手）（来源：流水 19）
+- 阻塞项 / 去向：无（来源：流水 19）
 
 ## 2. 里程碑任务清单
 
@@ -630,3 +630,40 @@
 ### 交接说明
 
 - 按用户明确指令提交并推送 `origin/main`；下一会话接手时先读 `AGENTS.md` 与 `docs/PROGRESS.md` `## 1. 当前入口`，任何问题或新需求务必先讨论确认再执行。
+
+## 流水 19 — 2026-12-18 自动后置并折叠上次未练动作、动作记录二级界面、日历部位字体放大并发布 v0.3.6-m3
+
+**类型**：真机体验升级与发版（流水 19 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **前置讨论确认**：严格遵循「先讨论、确认后再执行」纪律，先只读核对现状并给出方案对比，经用户逐项拍板后实施 1~3 项改造；正式 Release 签名（解决安装调试签名安全警告）按用户决策保留至 M4 处理。
+- **1. 按训练计划开练自动后置并折叠上次未练动作（方案 A）**：
+  - `src/db/repositories/sessionRepo.ts` 新增 `findLastUnworkedExerciseIdsForPlan`，查询同一 `plan_id` 最近一次已完成训练日志；仅当至少有 1 个动作存在已完成训练组且存在 0 组完成动作时，将未练动作排在本次 `session_exercises` 末尾（不改模板顺序），并返回 `autoSkippedExerciseIds`。
+  - `src/store/workoutStore.ts` 的 `startWorkoutFromPlan` 自动持久化 `autoSkippedExerciseIds` 至 `active_skipped_exercise_ids` 并同步 `skippedExerciseIds`，开练即直接折叠进底部「本次不做」区（可一键恢复）；空白开练、单动作开练与首次开练保持原逻辑。
+  - 新增单元测试 `src/__tests__/auto-fold-unworked-exercises.test.ts`（4 条用例覆盖后置折叠、原模板不变、首次开练、全 0 保护与再次练完后恢复）。
+- **2. 具体动作记录改为二级界面 + 底部唯一「完成此组」按钮**：
+  - 一级动作清单页 `app/workout/[id].tsx` 改用 `src/ui/ExerciseSummaryCard.tsx` 与 `src/ui/RestCountdownBar.tsx`，移除原地手风琴展开组列表，点击动作卡片跳转至二级页。
+  - 新增二级动作记录页 `app/workout/exercise/[sessionExerciseId].tsx` 并在 `app/_layout.tsx` 注册路由；配合 `src/ui/SetRow.tsx` 隐藏组内完成按钮，中部采用单组手风琴展开（默认展开首个未完成组，同屏仅 1 组展开）。
+  - 底部固定倒计时条 + 唯一通栏主按钮：展开未完成组显示「完成此组」（仅完成当前展开组，完成后自动展开下一未完成组，全部完成后收起且留在二级页由用户手动返回）；展开已完成组显示「收起此组」；无展开组时按剩余状态显示「展开下一组」或「返回动作清单」。
+- **3. 训练日历部位展示字体放大（方案 A）**：
+  - `app/stats/index.tsx` 将单字肌群色块放大至 `Math.max(20, rs(21))`，部位文字字号提高至 `rf(13.5)` / `lineHeight: rf(16)` / `fontWeight: '700'`（`minimumFontScale={0.85}`），保持 2×2 紧致排布并将单格 `minHeight` 提高至 `Math.max(78, rs(84))`。
+- **4. 校验与 `v0.3.6-m3` 真机 APK 构建发版**：
+  - `npm run typecheck` 通过；Jest **22 套件 / 211 用例**全通过；术语与倒计时规范扫描 `0` 违规。
+  - 构建 `arm64-v8a` Release APK（`34,870,324` 字节，SHA256 `2DC7281CAB6A00D940B8CBB7F81634BE3CAF2AC863C290D70670FF2AAB9ADFD5`），按用户明确授权提交推送并发布 GitHub Release `v0.3.6-m3`。
+
+### 证据指针
+
+- 前置基线：`d2f499a`（流水 18） / `https://github.com/VGreenHand/snapset/releases/tag/v0.3.5-m3`
+- 改动与新增文件：`app/_layout.tsx`、`app/stats/index.tsx`、`app/workout/[id].tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/db/repositories/sessionRepo.ts`、`src/store/workoutStore.ts`、`src/ui/SetRow.tsx`、`src/ui/ExerciseSummaryCard.tsx`、`src/ui/RestCountdownBar.tsx`、`src/__tests__/auto-fold-unworked-exercises.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：Jest **22 套件 / 211 用例全通过**（含 `src/__tests__/auto-fold-unworked-exercises.test.ts` 与单独复跑 `src/__tests__/backup.test.ts` `1.228s` 通过）
+- 术语与文案扫描：改动/新增文件 `GLOSSARY.md` `_Avoid_` 禁用词 `0` 违规；倒计时 UI 字面「跳过」`0` 命中
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a' --console=plain` → 退出码 `0`（`34,870,324` 字节，SHA256 `2DC7281CAB6A00D940B8CBB7F81634BE3CAF2AC863C290D70670FF2AAB9ADFD5`）
+- GitHub Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.6-m3`（附件 `snapset-v0.3.6-m3-arm64-v8a.apk`）
+- 未实测项：Android 真机覆盖安装 `v0.3.6-m3` 后的二级动作记录页交互、上次未练自动后置折叠与日历放大字体需真机验收。
+
+### 交接说明
+
+- 按用户明确授权提交推送流水 19 至 `origin/main` 并发布 `v0.3.6-m3`；正式 Release 签名（处理安装安全警告）与云备份功能一并留待 M4 启动前讨论确认。

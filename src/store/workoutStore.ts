@@ -57,6 +57,7 @@ import {
   discardSession,
   finishSession,
   getActiveSession,
+  getSessionById,
   listRecentSessions,
   listSessionExercises,
   softDeleteSession,
@@ -409,6 +410,12 @@ export interface WorkoutStoreState {
 export interface WorkoutStoreActions {
   /** 打开数据库并恢复动作、近期日志、进行中日志与倒计时 */
   bootstrap: () => Promise<void>;
+  /**
+   * 按训练日志 id 加载进行中的训练日志及其动作快照、训练组、
+   * 「本次不做」运行态与重量继承上下文（供二级动作页深链 / 刷新恢复）。
+   * 当前 activeSession 已是该日志时直接复用；不存在或非进行中日志返回 null。
+   */
+  loadSession: (sessionId: string) => Promise<WorkoutSession | null>;
   /** 空白开练：创建进行中训练日志并写入 active_session_id */
   startBlankWorkout: () => Promise<WorkoutSession>;
   /**
@@ -669,6 +676,67 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
       });
     }
     return bootstrapPromise;
+  },
+
+  loadSession: async (sessionId) => {
+    const current = get().activeSession;
+    if (current?.id === sessionId) {
+      return current;
+    }
+    const session = await getSessionById(sessionId);
+    if (
+      !session ||
+      session.deletedAt != null ||
+      session.status !== 'active'
+    ) {
+      return null;
+    }
+
+    const currentExercises = get().exercises;
+    const [
+      exercises,
+      sessionExercises,
+      sets,
+      restTimer,
+      persistedSkippedExerciseIds,
+    ] = await Promise.all([
+      currentExercises.length > 0
+        ? Promise.resolve(currentExercises)
+        : listExercises(),
+      listSessionExercises(session.id),
+      listSetsBySession(session.id),
+      getRestTimerState(),
+      getActiveSkippedExerciseIds(),
+    ]);
+
+    const inheritanceBySessionExercise = await loadInheritanceBySessionExercise({
+      session,
+      sessionExercises,
+      exercises,
+    });
+    const activeSessionExerciseIds = new Set(
+      sessionExercises.map((exercise) => exercise.id)
+    );
+    const skippedExerciseIds = persistedSkippedExerciseIds.filter((id) =>
+      activeSessionExerciseIds.has(id)
+    );
+
+    clearManuallyEditedSetFields();
+    set({
+      exercises,
+      activeSession: session,
+      sessionExercises,
+      skippedExerciseIds,
+      setsBySessionExercise: groupSetsBySessionExercise(sets),
+      restEndTimestampMs: restTimer.restEndTimestamp,
+      restStartTimestamp: restTimer.restStartTimestamp ?? null,
+      restSessionExerciseId: restTimer.restSessionExerciseId ?? null,
+      remainingRestSeconds: computeRemainingRestSeconds(
+        restTimer.restEndTimestamp
+      ),
+      inheritanceBySessionExercise,
+    });
+    return session;
   },
 
   startBlankWorkout: async () => {
@@ -1488,13 +1556,14 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     }
 
     const { effectiveWeekTypeId, activePhase } = get();
-    const { session, sessionExercises, sets } = await startSessionFromPlan({
-      planId,
-      weekTypeId: overrideId ?? effectiveWeekTypeId,
-      phaseId: activePhase?.id ?? null,
-    });
+    const { session, sessionExercises, sets, autoSkippedExerciseIds } =
+      await startSessionFromPlan({
+        planId,
+        weekTypeId: overrideId ?? effectiveWeekTypeId,
+        phaseId: activePhase?.id ?? null,
+      });
     await setActiveSessionId(session.id);
-    await setActiveSkippedExerciseIds([]);
+    await setActiveSkippedExerciseIds(autoSkippedExerciseIds);
     // 新训练从干净的倒计时开始，避免上一场的遗留时间戳串场
     await clearRestTimerState();
     void cancelRestNotification();
@@ -1510,7 +1579,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => ({
     set({
       activeSession: session,
       sessionExercises,
-      skippedExerciseIds: [],
+      skippedExerciseIds: autoSkippedExerciseIds,
       setsBySessionExercise: groupSetsBySessionExercise(sets),
       restEndTimestampMs: null,
       restStartTimestamp: null,

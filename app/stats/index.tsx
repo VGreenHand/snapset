@@ -163,8 +163,8 @@ export default function StatsScreen() {
   const { rf, rs, isCompact } = useResponsive();
   const monthNavSize = Math.max(MIN_TOUCH_SIZE, rs(48));
   const todayButtonMinWidth = Math.max(MIN_TOUCH_SIZE, rs(64));
-  const dayCellMinHeight = Math.max(64, rs(74));
-  const swatchSize = Math.max(15, rs(17));
+  const dayCellMinHeight = Math.max(78, rs(84));
+  const swatchSize = Math.max(20, rs(21));
 
   const [activeTab, setActiveTab] = useState<StatsTab>('calendar');
   const todayDate = useMemo(() => toLocalDateString(new Date()), []);
@@ -528,7 +528,13 @@ export default function StatsScreen() {
                   const muscleSummary = formatMuscleGroupsCompact(dayGroups);
                   const isToday = dateKey === todayDate;
                   return (
-                    <View key={dateKey} style={styles.dayCellSlot}>
+                    <View
+                      key={dateKey}
+                      style={[
+                        styles.dayCellSlot,
+                        isCompact && styles.dayCellSlotCompact,
+                      ]}
+                    >
                       <Pressable
                         onPress={() => {
                           if (hasTraining) {
@@ -547,6 +553,7 @@ export default function StatsScreen() {
                         style={({ pressed }) => [
                           styles.dayCell,
                           { minHeight: dayCellMinHeight },
+                          isCompact && styles.dayCellCompact,
                           hasTraining && styles.dayCellTraining,
                           isToday && styles.dayCellToday,
                           pressed && hasTraining && styles.pressed,
@@ -566,7 +573,12 @@ export default function StatsScreen() {
                           {dayNumber}
                         </Text>
                         {hasTraining && dayGroups.length > 0 ? (
-                          <View style={styles.daySwatches}>
+                          <View
+                            style={[
+                              styles.daySwatches,
+                              isCompact && styles.daySwatchesCompact,
+                            ]}
+                          >
                             {visibleGroups.map((group) => {
                               const token = getMuscleColor(group);
                               return (
@@ -585,14 +597,15 @@ export default function StatsScreen() {
                                     style={[
                                       styles.daySwatchLabel,
                                       {
-                                        fontSize: rf(11),
-                                        lineHeight: rf(13),
+                                        fontSize: rf(13.5),
+                                        lineHeight: rf(16),
+                                        fontWeight: '700',
                                       },
                                       { color: token.text },
                                     ]}
                                     numberOfLines={1}
                                     adjustsFontSizeToFit
-                                    minimumFontScale={0.7}
+                                    minimumFontScale={0.85}
                                     maxFontSizeMultiplier={1.2}
                                   >
                                     {token.shortLabel}
@@ -612,14 +625,15 @@ export default function StatsScreen() {
                                   style={[
                                     styles.daySwatchLabel,
                                     {
-                                      fontSize: rf(11),
-                                      lineHeight: rf(13),
+                                      fontSize: rf(13.5),
+                                      lineHeight: rf(16),
+                                      fontWeight: '700',
                                     },
                                     styles.daySwatchMoreLabel,
                                   ]}
                                   numberOfLines={1}
                                   adjustsFontSizeToFit
-                                  minimumFontScale={0.7}
+                                  minimumFontScale={0.85}
                                   maxFontSizeMultiplier={1.2}
                                 >
                                   +
@@ -857,7 +871,7 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   calendarCard: {
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
     paddingVertical: spacing.sm,
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
@@ -882,20 +896,27 @@ const styles = StyleSheet.create({
   },
   dayCellSlot: {
     width: '14.2857%',
-    padding: 2,
+    paddingVertical: 2,
+    paddingHorizontal: 1,
+  },
+  dayCellSlotCompact: {
+    paddingHorizontal: 0,
   },
   dayCell: {
-    minHeight: 74,
+    minHeight: 84,
     borderRadius: radius.md,
     alignItems: 'center',
     justifyContent: 'flex-start',
     paddingTop: 5,
-    paddingHorizontal: 3,
+    paddingHorizontal: 1,
     paddingBottom: 4,
     gap: 4,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.surface,
+  },
+  dayCellCompact: {
+    paddingHorizontal: 0,
   },
   dayCellTraining: {
     backgroundColor: colors.accentSoft,
@@ -919,11 +940,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: 2,
+    gap: 1,
+  },
+  daySwatchesCompact: {
+    gap: 0,
   },
   daySwatch: {
-    minWidth: 17,
-    height: 17,
+    minWidth: 21,
+    height: 21,
     paddingHorizontal: 2,
     borderRadius: 4,
     borderWidth: 1,
@@ -931,9 +955,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   daySwatchLabel: {
-    fontSize: 11,
-    lineHeight: 13,
-    fontWeight: '800',
+    fontSize: 13.5,
+    lineHeight: 16,
+    fontWeight: '700',
   },
   daySwatchMore: {
     backgroundColor: colors.surfaceMuted,

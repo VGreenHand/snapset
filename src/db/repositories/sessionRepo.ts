@@ -1284,6 +1284,72 @@ export interface StartSessionFromPlanResult {
   session: WorkoutSession;
   sessionExercises: SessionExercise[];
   sets: WorkoutSet[];
+  /** 本次自动折叠进「本次不做」的动作快照 id（上次训练 0 组完成且已后置） */
+  autoSkippedExerciseIds: string[];
+}
+
+interface LastCompletedExerciseCountRow {
+  exercise_id: string;
+  completed_count: number;
+}
+
+/**
+ * 读取同一训练计划最近一次已完成训练日志中，各动作快照的已完成训练组数量，
+ * 返回「上次未练（0 组完成）」的动作 id 集合。
+ *
+ * 边界保护：只有当该次历史训练日志中至少有 1 个动作完成了至少 1 组，且确实存在
+ * 0 组完成的动作时才返回非空集合；全部 0 组时返回空集合，避免把今日动作清单清空。
+ * 注意：完成训练时会软删除 0 组动作的当日快照，因此这里必须包含已软删除的
+ * session_exercises 行，才能识别出上次未练的动作。
+ */
+async function findLastUnworkedExerciseIdsForPlan(
+  planId: string,
+  database: SQLiteDatabase
+): Promise<Set<string>> {
+  const lastSessionRow = await database.getFirstAsync<{ id: string }>(
+    `SELECT id FROM workout_sessions
+     WHERE plan_id = ?
+       AND status IN ('done', 'completed')
+       AND deleted_at IS NULL
+     ORDER BY COALESCE(ended_at, started_at) DESC, started_at DESC
+     LIMIT 1`,
+    [planId]
+  );
+  if (!lastSessionRow) {
+    return new Set();
+  }
+
+  const rows = await database.getAllAsync<LastCompletedExerciseCountRow>(
+    `SELECT se.exercise_id AS exercise_id,
+            COUNT(ws.id) AS completed_count
+     FROM session_exercises se
+     LEFT JOIN workout_sets ws
+       ON ws.session_exercise_id = se.id
+      AND ws.is_completed = 1
+      AND ws.deleted_at IS NULL
+     WHERE se.session_id = ?
+     GROUP BY se.id, se.exercise_id`,
+    [lastSessionRow.id]
+  );
+
+  let hasAnyCompleted = false;
+  const unworkedExerciseIds = new Set<string>();
+  const workedExerciseIds = new Set<string>();
+  for (const row of rows) {
+    if ((row.completed_count ?? 0) > 0) {
+      hasAnyCompleted = true;
+      workedExerciseIds.add(row.exercise_id);
+    } else {
+      unworkedExerciseIds.add(row.exercise_id);
+    }
+  }
+  if (!hasAnyCompleted || unworkedExerciseIds.size === 0) {
+    return new Set();
+  }
+  for (const workedExerciseId of workedExerciseIds) {
+    unworkedExerciseIds.delete(workedExerciseId);
+  }
+  return unworkedExerciseIds;
 }
 
 function buildPrefilledSet(input: {
@@ -1424,11 +1490,30 @@ export async function startSessionFromPlan(
       ]
     );
 
+    // 上次同一训练计划未练的动作后置并标记自动折叠；只影响本次 session_exercises，
+    // 绝不修改 plan_exercises / plan_exercise_targets 模板。
+    const lastUnworkedExerciseIds = await findLastUnworkedExerciseIdsForPlan(
+      detail.plan.id,
+      database
+    );
+    const orderedItems =
+      lastUnworkedExerciseIds.size > 0
+        ? [
+            ...detail.items.filter(
+              (item) => !lastUnworkedExerciseIds.has(item.exercise.id)
+            ),
+            ...detail.items.filter((item) =>
+              lastUnworkedExerciseIds.has(item.exercise.id)
+            ),
+          ]
+        : detail.items;
+
     const sessionExercises: SessionExercise[] = [];
     const sets: WorkoutSet[] = [];
+    const autoSkippedExerciseIds: string[] = [];
 
-    for (let index = 0; index < detail.items.length; index += 1) {
-      const item = detail.items[index];
+    for (let index = 0; index < orderedItems.length; index += 1) {
+      const item = orderedItems[index];
       const target =
         item.targetsByWeekType[weekType.id] ?? item.targetsByWeekType[WEEK_TYPE_IDS.plain];
       const targetSets = target?.targetSets ?? null;
@@ -1469,6 +1554,9 @@ export async function startSessionFromPlan(
         ]
       );
       sessionExercises.push(sessionExercise);
+      if (lastUnworkedExerciseIds.has(item.exercise.id)) {
+        autoSkippedExerciseIds.push(sessionExercise.id);
+      }
 
       const inherited = await queryInheritedWeight(
         {
@@ -1501,7 +1589,7 @@ export async function startSessionFromPlan(
       }
     }
 
-    return { session, sessionExercises, sets };
+    return { session, sessionExercises, sets, autoSkippedExerciseIds };
   };
 
   if (db) {
