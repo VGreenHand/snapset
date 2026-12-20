@@ -11,31 +11,29 @@ import {
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 
-import { WEEK_TYPE_IDS } from '../src/db/schema';
-import { useWorkoutStore } from '../src/store/workoutStore';
-import type { Exercise, Plan, PlanDetail, WeekType } from '../src/types/domain';
-import { ExerciseFilterBar } from '../src/ui/ExerciseFilterBar';
+import { WEEK_TYPE_IDS } from '../../src/db/schema';
+import { useWorkoutStore } from '../../src/store/workoutStore';
+import type { Exercise, Plan, PlanDetail, WeekType } from '../../src/types/domain';
+import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
 import {
   EmptyState,
   Screen,
   SheetModal,
-} from '../src/ui/components';
+} from '../../src/ui/components';
 import {
-  BackupIcon,
-  CalendarIcon,
   DumbbellIcon,
   PlanIcon,
   PlayIcon,
   PlusIcon,
-} from '../src/ui/Icons';
+} from '../../src/ui/Icons';
 import {
   filterExercises,
   trackingTypeLabel,
   type MuscleFilter,
-} from '../src/ui/format';
-import { getMuscleColor } from '../src/ui/muscleColors';
-import { useResponsive } from '../src/ui/responsive';
-import { colors, radius, spacing } from '../src/ui/theme';
+} from '../../src/ui/format';
+import { getMuscleColor } from '../../src/ui/muscleColors';
+import { useResponsive } from '../../src/ui/responsive';
+import { colors, radius, spacing } from '../../src/ui/theme';
 
 /** 训练阶段分类 → 默认名称（GLOSSARY.md:43-45）；无 kind 时回落到记录名称 */
 const PHASE_LABELS: Record<string, string> = {
@@ -82,10 +80,10 @@ function resolveWeekTypeShortName(weekTypes: readonly WeekType[], weekTypeId: st
 }
 
 /**
- * 首页：适老化大字高对比主界面。
+ * 首页（开练 Tab）：适老化大字高对比主界面。
  * 顶部为精简抬头与当前训练周类型 / 训练阶段胶囊；
- * 进行中训练置顶通栏续练；视觉重心为开练大卡（训练计划 Hero）；
- * 底部 2×2 大瓷贴宫格承载训练计划、训练日历、动作库、数据备份入口。
+ * 进行中训练置顶通栏续练；视觉重心为开练大卡（训练计划 Hero）与自由开练；
+ * 训练计划、训练日历、动作库与数据备份已按底部 4 Tab 分类摆放。
  * 所有数据来自本地 SQLite，启动不依赖网络。
  */
 export default function IndexScreen() {
@@ -442,7 +440,7 @@ export default function IndexScreen() {
         </Text>
         {showStatusPill ? (
           <Pressable
-            onPress={() => router.push('/plans')}
+            onPress={() => router.push('/(tabs)/plans')}
             accessibilityRole="button"
             accessibilityLabel={`当前训练周类型：${effectiveWeekTypeName}${
               phaseLabel ? `，训练阶段：${phaseLabel}` : ''
@@ -487,7 +485,7 @@ export default function IndexScreen() {
                 />
               </View>
               <Pressable
-                onPress={() => router.push('/plans')}
+                onPress={() => router.push('/(tabs)/plans')}
                 accessibilityRole="button"
                 accessibilityLabel="编排训练计划"
                 style={({ pressed }) => [
@@ -628,7 +626,7 @@ export default function IndexScreen() {
                 )}
               </Pressable>
               <Pressable
-                onPress={() => router.push('/plans')}
+                onPress={() => router.push('/(tabs)/plans')}
                 accessibilityRole="button"
                 accessibilityLabel="切换本周训练周类型"
                 style={({ pressed }) => [
@@ -754,7 +752,7 @@ export default function IndexScreen() {
               创建一个训练计划，一键带出动作与目标组次；也可以直接自由开练。
             </Text>
             <Pressable
-              onPress={() => router.push('/plans')}
+              onPress={() => router.push('/(tabs)/plans')}
               accessibilityRole="button"
               accessibilityLabel="创建训练计划"
               style={({ pressed }) => [styles.heroStartButton, pressed && styles.pressed]}
@@ -794,53 +792,6 @@ export default function IndexScreen() {
           </View>
           <Text style={styles.freeButtonGlyph}>→</Text>
         </Pressable>
-
-        <View style={styles.grid}>
-          <View style={styles.gridRow}>
-            <Pressable
-              onPress={() => router.push('/plans')}
-              accessibilityRole="button"
-              accessibilityLabel="进入训练计划：管理与切换"
-              style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
-            >
-              <PlanIcon size={30} color={colors.accent} />
-              <Text style={styles.tileTitle}>训练计划</Text>
-              <Text style={styles.tileSubtitle}>管理与切换</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => router.push('/stats')}
-              accessibilityRole="button"
-              accessibilityLabel="进入训练日历：部位与复盘"
-              style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
-            >
-              <CalendarIcon size={30} color={colors.accent} />
-              <Text style={styles.tileTitle}>训练日历</Text>
-              <Text style={styles.tileSubtitle}>部位与复盘</Text>
-            </Pressable>
-          </View>
-          <View style={styles.gridRow}>
-            <Pressable
-              onPress={() => router.push('/exercises')}
-              accessibilityRole="button"
-              accessibilityLabel="进入动作库：动作与曲线"
-              style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
-            >
-              <DumbbellIcon size={30} color={colors.accent} />
-              <Text style={styles.tileTitle}>动作库</Text>
-              <Text style={styles.tileSubtitle}>动作与曲线</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => router.push('/settings/data')}
-              accessibilityRole="button"
-              accessibilityLabel="进入数据备份：JSON 导出导入"
-              style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
-            >
-              <BackupIcon size={30} color={colors.accent} />
-              <Text style={styles.tileTitle}>数据备份</Text>
-              <Text style={styles.tileSubtitle}>JSON 导出导入</Text>
-            </Pressable>
-          </View>
-        </View>
 
         <Text style={styles.footerNote}>
           本地优先 · 断网也能完整记组
@@ -1301,38 +1252,6 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '800',
     color: colors.surface,
-  },
-  grid: {
-    gap: spacing.md,
-  },
-  gridRow: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    gap: spacing.md,
-  },
-  tile: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 116,
-    padding: spacing.md,
-    borderRadius: 18,
-    backgroundColor: colors.surface,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
-    justifyContent: 'center',
-    gap: spacing.xs,
-  },
-  tileTitle: {
-    fontSize: 19,
-    lineHeight: 25,
-    fontWeight: '800',
-    color: colors.text,
-  },
-  tileSubtitle: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '700',
-    color: colors.textMuted,
   },
   footerNote: {
     fontSize: 14,

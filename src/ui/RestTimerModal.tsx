@@ -18,7 +18,6 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { SetUpdate } from '../db/repositories/setRepo';
-import { findNextUncompletedSetForExercise } from '../domain/workout';
 import { useWorkoutStore } from '../store/workoutStore';
 import type { Exercise, SessionExercise, WorkoutSet } from '../types/domain';
 import { NumberField } from './components';
@@ -44,6 +43,10 @@ const BODY_KEYBOARD_EXTRA_PADDING = 160;
 export interface RestTimerModalProps {
   visible: boolean;
   onClose: () => void;
+  /** 点击「返回选择下一个动作 / 返回完成训练」时的回调；未传则回退到 onClose */
+  onReturnToExerciseList?: () => void;
+  /** 当前训练日志中所有非跳过动作是否已全部完成 */
+  allExercisesCompleted?: boolean;
   /** 本次进行中会话里「本次不做」而折叠的动作快照 id，仅作兼容保留 */
   skippedSessionExerciseIds?: readonly string[];
   /** 训练页按当前刚练动作严格计算出的下一组；null 表示当前动作已完成 */
@@ -126,6 +129,8 @@ function formatNextSetLabel(info: NextSetInfo): string {
 export function RestTimerModal({
   visible,
   onClose,
+  onReturnToExerciseList,
+  allExercisesCompleted = false,
   skippedSessionExerciseIds = EMPTY_SKIPPED_IDS,
   nextSet: nextSetProp = null,
   onSelectDuration,
@@ -275,28 +280,18 @@ export function RestTimerModal({
       return;
     }
     setCompleting(true);
-    const completedSessionExerciseId = nextSet.set.sessionExerciseId;
+    // 完成动作最后一组后仍保留大屏倒计时，由用户点击按钮返回动作清单或完成训练
     void completeSet(nextSet.set.id)
-      .then(() => {
-        // 大屏内完成下一组刚好完成当前动作最后一组时，自动关闭大屏回到训练页
-        const latest = useWorkoutStore.getState();
-        const latestExercisesWithSets = latest.sessionExercises.map(
-          (sessionExercise) => ({
-            id: sessionExercise.id,
-            sets: latest.setsBySessionExercise[sessionExercise.id] ?? [],
-          })
-        );
-        const remainingSet = findNextUncompletedSetForExercise(
-          latestExercisesWithSets,
-          completedSessionExerciseId,
-          skippedSessionExerciseIds
-        );
-        if (remainingSet == null) {
-          onClose();
-        }
-      })
       .catch(() => undefined)
       .finally(() => setCompleting(false));
+  };
+
+  const handleReturnToExerciseList = () => {
+    if (onReturnToExerciseList) {
+      onReturnToExerciseList();
+      return;
+    }
+    onClose();
   };
 
   const handleToggleAutoOpen = (value: boolean) => {
@@ -615,12 +610,14 @@ export function RestTimerModal({
                     numberOfLines={2}
                     maxFontSizeMultiplier={1.2}
                   >
-                    当前动作已完成
+                    {allExercisesCompleted ? '本轮动作已全部完成' : '当前动作已完成'}
                   </Text>
                   <Pressable
-                    onPress={onClose}
+                    onPress={handleReturnToExerciseList}
                     accessibilityRole="button"
-                    accessibilityLabel="返回选择下一个动作"
+                    accessibilityLabel={
+                      allExercisesCompleted ? '返回完成训练' : '返回选择下一个动作'
+                    }
                     style={({ pressed }) => [
                       styles.nextCloseButton,
                       pressed && styles.pressed,
@@ -632,7 +629,7 @@ export function RestTimerModal({
                       adjustsFontSizeToFit
                       maxFontSizeMultiplier={1.2}
                     >
-                      返回选择下一个动作
+                      {allExercisesCompleted ? '返回完成训练' : '返回选择下一个动作'}
                     </Text>
                   </Pressable>
                 </View>

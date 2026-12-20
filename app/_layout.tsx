@@ -61,7 +61,7 @@ export default function RootLayout() {
           animationTypeForReplace: 'pop',
         }}
       >
-        <Stack.Screen name="index" />
+        <Stack.Screen name="(tabs)" />
         <Stack.Screen name="workout/[id]" />
         <Stack.Screen name="workout/exercise/[sessionExerciseId]" />
         <Stack.Screen name="exercises" />

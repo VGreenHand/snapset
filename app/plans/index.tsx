@@ -270,7 +270,11 @@ function RadioCard({
  * 训练计划列表 + 周期模式与训练阶段配置。
  * 所有配置与计划数据都来自本地 SQLite，断网、未登录时完整可用。
  */
-export default function PlansIndexScreen() {
+export function PlansIndexScreenContent({
+  embeddedInTabs = false,
+}: {
+  embeddedInTabs?: boolean;
+}) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
@@ -872,7 +876,11 @@ export default function PlansIndexScreen() {
       <TopBar
         title="训练计划"
         subtitle="训练计划不存重量 · 开练时按同次数历史带出"
-        onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+        onBack={
+          embeddedInTabs
+            ? undefined
+            : () => (router.canGoBack() ? router.back() : router.replace('/'))
+        }
         right={
           <View style={styles.topBarActions}>
             <Pressable
@@ -1737,6 +1745,10 @@ export default function PlansIndexScreen() {
       </SheetModal>
     </Screen>
   );
+}
+
+export default function PlansIndexScreen() {
+  return <PlansIndexScreenContent />;
 }
 
 const styles = StyleSheet.create({

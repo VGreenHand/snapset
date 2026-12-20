@@ -346,6 +346,22 @@ export default function SessionExerciseScreen() {
     skippedExerciseIds,
   ]);
 
+  const allExercisesCompleted = useMemo(() => {
+    const skippedSet = new Set(skippedExerciseIds);
+    const activeItems = sessionExercises.filter(
+      (item) => !skippedSet.has(item.id)
+    );
+    if (activeItems.length === 0) {
+      return false;
+    }
+    return activeItems.every((item) => {
+      const visible = (setsBySessionExercise[item.id] ?? []).filter(
+        (set) => !set.deletedAt
+      );
+      return visible.length > 0 && visible.every((set) => set.isCompleted);
+    });
+  }, [sessionExercises, setsBySessionExercise, skippedExerciseIds]);
+
   const handleToggleSetExpanded = useCallback((setId: string) => {
     setExpandedSetId((current) => (current === setId ? null : setId));
     setActiveTimer(null);
@@ -446,6 +462,14 @@ export default function SessionExerciseScreen() {
       const nextUncompleted = latest.find((set) => !set.isCompleted) ?? null;
       setExpandedSetId(nextUncompleted?.id ?? null);
       setActiveTimer(null);
+      // 只要开启了「正式组自动大屏」且倒计时已启动，完成动作最后一组也继续弹出大屏
+      const latestState = useWorkoutStore.getState();
+      if (
+        latestState.autoOpenRestModal &&
+        latestState.restEndTimestampMs != null
+      ) {
+        setRestModalVisible(true);
+      }
     } catch {
       // 完成失败保持当前展开，方便重试
     } finally {
@@ -821,6 +845,11 @@ export default function SessionExerciseScreen() {
       <RestTimerModal
         visible={restModalVisible}
         onClose={() => setRestModalVisible(false)}
+        onReturnToExerciseList={() => {
+          setRestModalVisible(false);
+          router.back();
+        }}
+        allExercisesCompleted={allExercisesCompleted}
         skippedSessionExerciseIds={skippedExerciseIds}
         nextSet={nextSet}
         onSelectDuration={(seconds) => {

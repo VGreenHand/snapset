@@ -157,7 +157,11 @@ function SummaryStat({
  * 统计页：训练日历（按月聚合 + 选中日期训练日志卡片）与动作曲线列表。
  * 页面只读本地 SQLite；断网、未登录、服务端停机时仍可完整使用。
  */
-export default function StatsScreen() {
+export function StatsScreenContent({
+  embeddedInTabs = false,
+}: {
+  embeddedInTabs?: boolean;
+}) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { rf, rs, isCompact } = useResponsive();
@@ -349,7 +353,11 @@ export default function StatsScreen() {
       <TopBar
         title="统计"
         subtitle="训练日历 · 动作曲线与 PR"
-        onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+        onBack={
+          embeddedInTabs
+            ? undefined
+            : () => (router.canGoBack() ? router.back() : router.replace('/'))
+        }
       />
 
       <View style={styles.tabsWrapper}>
@@ -748,6 +756,10 @@ export default function StatsScreen() {
 
     </Screen>
   );
+}
+
+export default function StatsScreen() {
+  return <StatsScreenContent />;
 }
 
 const styles = StyleSheet.create({

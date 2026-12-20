@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，已完成 3 项真机体验升级（上次未练动作自动后置并折叠、动作记录二级页 + 底部唯一「完成此组」按钮、日历训练部位字体放大）并发布 `v0.3.6-m3`（来源：流水 19）；M4 架构已按 ADR 0004 收敛（含正式 Release 签名切换），保持待启动（来源：流水 12、流水 19）
-- 当前状态：🔶 待验收（流水 14~17 及流水 19 体验优化包 `v0.3.6-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 19）
-- 最近刷新：流水 19（来源：流水 19）
-- 最新基线：`v0.3.6-m3`（`npm run typecheck` 退出码 `0`，Jest **22 套件 / 211 用例**全通过，`GLOSSARY.md` `_Avoid_` 与倒计时字面「跳过」均 `0` 违规，Release `arm64-v8a` APK `34,870,324` 字节，SHA256 `2DC7281CAB6A00D940B8CBB7F81634BE3CAF2AC863C290D70670FF2AAB9ADFD5`）（来源：流水 19）
-- 下一步：真机复核 `v0.3.6-m3` 体验优化，或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（含正式 Release 签名切换；进入前务必先讨论确认方案再动手）（来源：流水 19）
-- 阻塞项 / 去向：无（来源：流水 19）
+- 当前阶段 / 任务：M3 已验收，已完成流水 20 修复与体验改造（大屏自动弹出恢复且动作最后一组继续大屏、休息页返回动作清单 / 全部完成返回完成训练、底部 4 Tab 分类导航、`CHANGELOG.md` 版本说明）并发布 `v0.3.7-m3`（来源：流水 20）；M4 架构已按 ADR 0004 收敛（含正式 Release 签名切换），保持待启动（来源：流水 12、流水 19）
+- 当前状态：🔶 待验收（流水 20 修复与底部 4 Tab 导航包 `v0.3.7-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 20）
+- 最近刷新：流水 20（来源：流水 20）
+- 最新基线：`v0.3.7-m3`（基于 `e98f8a9` 叠加流水 20 改动，`npm run typecheck` 退出码 `0`，Jest **22 套件 / 211 用例**全通过，Release `arm64-v8a` APK `30,304,366` 字节，SHA256 `5017A7A3C9A97AD280AA6F61D6B81E903DB8F9E1AAAFA00C8383699B6B3D9714`）（来源：流水 20）
+- 下一步：真机复核 `v0.3.7-m3` 改动（大屏自动弹出/返回与底部 4 Tab 分类导航），或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（含正式 Release 签名切换；进入前先讨论确认方案）（来源：流水 20）
+- 阻塞项 / 去向：无（来源：流水 20）
 
 ## 2. 里程碑任务清单
 
@@ -667,3 +667,40 @@
 ### 交接说明
 
 - 按用户明确授权提交推送流水 19 至 `origin/main` 并发布 `v0.3.6-m3`；正式 Release 签名（处理安装安全警告）与云备份功能一并留待 M4 启动前讨论确认。
+
+## 流水 20 — 2026-12-20 修复大屏自动弹出与返回动作清单、底部 4 Tab 分类导航、新增 CHANGELOG 并发布 v0.3.7-m3
+
+**类型**：Bug 修复与导航体验改造（流水 20 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **前置讨论确认**：严格遵循「先讨论、确认后再执行」纪律，先只读核对并定位两处 Bug 根因与导航改造方案，经用户逐项拍板后按顺序完成 1~4 项修改。
+- **1. 修复完成一组后自动打开大屏倒计时失败（并保持最后一组继续大屏）**：
+  - `app/workout/exercise/[sessionExerciseId].tsx` 的 `handleCompleteSet` 补回「正式组自动大屏」判断：只要 `autoOpenRestModal` 为真且 `restEndTimestampMs != null`，完成组（含当前动作最后一组）后立即打开大屏倒计时。
+  - `src/ui/RestTimerModal.tsx` 移除 `handleCompleteNext` 中完成当前动作最后一组时自动 `onClose()` 的逻辑，保持大屏停留至用户主动返回或倒计时结束。
+- **2. 修复休息界面返回动作清单 / 全部完成返回完成训练页**：
+  - `src/ui/RestTimerModal.tsx` 新增可选回调 `onReturnToExerciseList` 与 `allExercisesCompleted`：点击「返回选择下一个动作」（全部非跳过动作完成时显示「本轮动作已全部完成」+「返回完成训练」）调用 `onReturnToExerciseList`，未传时回退 `onClose()`。
+  - `app/workout/exercise/[sessionExerciseId].tsx` 计算 `allExercisesCompleted` 并传入 `onReturnToExerciseList={() => { setRestModalVisible(false); router.back(); }}`，直接回到一级动作清单页 `app/workout/[id].tsx`（含完成训练按钮）。右上角关闭、系统返回键与倒计时归零仍仅走 `onClose()` 留在当前动作页。
+- **3. 底部 4 Tab 分类导航（方案 A：`开练 / 计划 / 日历 / 我的`）**：
+  - 新增 `app/(tabs)/_layout.tsx`、`app/(tabs)/plans.tsx`、`app/(tabs)/stats.tsx`、`app/(tabs)/more.tsx`，并在 `src/ui/Icons.tsx` 新增 `UserIcon`；`app/_layout.tsx` 入口由 `index` 改为 `(tabs)`。
+  - 原 `app/index.tsx` 迁移至 `app/(tabs)/index.tsx`：移除底部 2×2 宫格及未使用样式，聚焦续练、周期模式、推荐计划与自由开练；`计划` / `日历` 入口切至 `/(tabs)/plans`。
+  - `app/plans/index.tsx` 与 `app/stats/index.tsx` 导出 `PlansIndexScreenContent` / `StatsScreenContent`（`embeddedInTabs` 为真时隐藏左上角返回箭头），保留原有 `default` 导出兼容 `/plans` 与 `/stats` 独立路由。
+  - 「我的」页收拢「动作库」（`/exercises`）与「数据备份」（`/settings/data`），预留后续 M4 扩展位置；训练日志页与二级动作页位于 `(tabs)` 之外自动隐藏底栏。
+- **4. 新增版本说明与 `v0.3.7-m3` 发版**：创建根目录 `CHANGELOG.md`，汇总 `v0.3.0-m3` ~ `v0.3.7-m3` 变更记录；构建 `arm64-v8a` Release APK（`30,304,366` 字节，SHA256 `5017A7A3C9A97AD280AA6F61D6B81E903DB8F9E1AAAFA00C8383699B6B3D9714`），按用户明确授权提交推送并发布 GitHub Release `v0.3.7-m3`。
+
+### 证据指针
+
+- 前置基线：`e98f8a9`（`v0.3.6-m3`，流水 19）
+- 改动文件：`src/ui/RestTimerModal.tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/ui/Icons.tsx`、`app/_layout.tsx`、`app/plans/index.tsx`、`app/stats/index.tsx`
+- 移动文件：`app/index.tsx` → `app/(tabs)/index.tsx`
+- 新增文件：`app/(tabs)/_layout.tsx`、`app/(tabs)/plans.tsx`、`app/(tabs)/stats.tsx`、`app/(tabs)/more.tsx`、`CHANGELOG.md`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npm test -- --watchAll=false` → 退出码 `0`，**22 套件 / 211 用例全通过**（`9.44s`）
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a' --console=plain` → 退出码 `0`（`30,304,366` 字节，SHA256 `5017A7A3C9A97AD280AA6F61D6B81E903DB8F9E1AAAFA00C8383699B6B3D9714`）
+- GitHub Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.7-m3`（附件 `snapset-v0.3.7-m3-arm64-v8a.apk`）
+- 未实测项：Android 真机覆盖安装 `v0.3.7-m3` 后的底部 4 Tab 切换、大屏自动弹出及全部完成后返回动作清单页交互需真机验收。
+
+### 交接说明
+
+- 按用户明确授权提交推送流水 20 至 `origin/main` 并发布 `v0.3.7-m3`；正式 Release 签名与云备份功能继续留待 M4 启动前讨论确认。

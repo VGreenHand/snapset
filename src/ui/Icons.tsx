@@ -128,3 +128,14 @@ export function BoltIcon(props: IconProps) {
     </Svg>
   );
 }
+
+/** 个人 / 我的：圆头 + 肩弧 */
+export function UserIcon(props: IconProps) {
+  const { size, strokeProps } = resolveIconProps(props);
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Circle cx={12} cy={8.5} r={4} {...strokeProps} />
+      <Path d="M4.5 20c1.4-3.7 4.2-5.5 7.5-5.5s6.1 1.8 7.5 5.5" {...strokeProps} />
+    </Svg>
+  );
+}
