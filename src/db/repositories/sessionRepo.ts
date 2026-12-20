@@ -1295,8 +1295,11 @@ interface LastCompletedExerciseCountRow {
 
 /**
  * 读取同一训练计划最近一次已完成训练日志中，各动作快照的已完成训练组数量，
+ * 按 (plan_id, week_type_id) 查询同一训练计划与同一训练周类型最近一次已完成训练日志，
  * 返回「上次未练（0 组完成）」的动作 id 集合。
  *
+ * 周期记忆隔离：力量周、耐力周、减载周互不串场；首次进入某周类型默认全激活；
+ * 若某周上次未练动作本次点击恢复并练完，下次该周自动重新激活；绝不修改模板（ADR 0001）。
  * 边界保护：只有当该次历史训练日志中至少有 1 个动作完成了至少 1 组，且确实存在
  * 0 组完成的动作时才返回非空集合；全部 0 组时返回空集合，避免把今日动作清单清空。
  * 注意：完成训练时会软删除 0 组动作的当日快照，因此这里必须包含已软删除的
@@ -1304,16 +1307,18 @@ interface LastCompletedExerciseCountRow {
  */
 async function findLastUnworkedExerciseIdsForPlan(
   planId: string,
+  weekTypeId: string,
   database: SQLiteDatabase
 ): Promise<Set<string>> {
   const lastSessionRow = await database.getFirstAsync<{ id: string }>(
     `SELECT id FROM workout_sessions
      WHERE plan_id = ?
+       AND week_type_id = ?
        AND status IN ('done', 'completed')
        AND deleted_at IS NULL
      ORDER BY COALESCE(ended_at, started_at) DESC, started_at DESC
      LIMIT 1`,
-    [planId]
+    [planId, weekTypeId]
   );
   if (!lastSessionRow) {
     return new Set();
@@ -1490,10 +1495,11 @@ export async function startSessionFromPlan(
       ]
     );
 
-    // 上次同一训练计划未练的动作后置并标记自动折叠；只影响本次 session_exercises，
-    // 绝不修改 plan_exercises / plan_exercise_targets 模板。
+    // 按 (plan_id, week_type_id) 隔离周期记忆：仅参考同一周类型上次未练的动作，
+    // 后置并标记自动折叠；只影响本次 session_exercises，绝不修改模板（ADR 0001）。
     const lastUnworkedExerciseIds = await findLastUnworkedExerciseIdsForPlan(
       detail.plan.id,
+      weekType.id,
       database
     );
     const orderedItems =

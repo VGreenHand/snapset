@@ -6,8 +6,10 @@
 export const colors = {
   background: '#F4F4F0',
   surface: '#FFFFFF',
+  surfaceSubtle: '#F8F8F5',
   surfaceMuted: '#EDEDE7',
   border: '#E0E0D7',
+  borderLight: '#ECECE5',
   borderStrong: '#C9C9BE',
   text: '#161614',
   textMuted: '#6E6E64',
@@ -38,10 +40,69 @@ export const spacing = {
 
 export const radius = {
   sm: 8,
-  md: 12,
+  md: 14,
   lg: 16,
-  xl: 22,
+  xl: 20,
   pill: 999,
+} as const;
+
+/** 柔和分层阴影（极简运动卡片风：用轻投影与留白代替重线框） */
+export const shadows = {
+  card: {
+    shadowColor: '#161614',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  elevated: {
+    shadowColor: '#161614',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 14,
+    elevation: 4,
+  },
+  accentButton: {
+    shadowColor: '#1F6F5C',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+} as const;
+
+/** 四级排版阶梯与等宽数字令牌 */
+export const typography = {
+  pageTitle: {
+    fontSize: 26,
+    lineHeight: 32,
+    fontWeight: '800' as const,
+    color: colors.text,
+  },
+  cardTitle: {
+    fontSize: 19,
+    lineHeight: 25,
+    fontWeight: '800' as const,
+    color: colors.text,
+  },
+  body: {
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '500' as const,
+    color: colors.text,
+  },
+  caption: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600' as const,
+    color: colors.textMuted,
+  },
+  metric: {
+    fontSize: 22,
+    fontWeight: '800' as const,
+    fontVariant: ['tabular-nums'] as const,
+    color: colors.text,
+  },
 } as const;
 
 /** 单手拇指可达的最小命中区域，所有关键控件都不得低于它 */

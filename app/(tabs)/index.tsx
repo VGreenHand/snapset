@@ -33,7 +33,7 @@ import {
 } from '../../src/ui/format';
 import { getMuscleColor } from '../../src/ui/muscleColors';
 import { useResponsive } from '../../src/ui/responsive';
-import { colors, radius, spacing } from '../../src/ui/theme';
+import { colors, radius, shadows, spacing } from '../../src/ui/theme';
 
 /** 训练阶段分类 → 默认名称（GLOSSARY.md:43-45）；无 kind 时回落到记录名称 */
 const PHASE_LABELS: Record<string, string> = {
@@ -484,17 +484,6 @@ export default function IndexScreen() {
                   style={styles.cycleSwitch}
                 />
               </View>
-              <Pressable
-                onPress={() => router.push('/(tabs)/plans')}
-                accessibilityRole="button"
-                accessibilityLabel="编排训练计划"
-                style={({ pressed }) => [
-                  styles.cyclePlanButton,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.cyclePlanButtonLabel}>编排 →</Text>
-              </Pressable>
             </View>
           </View>
           {cycleModeEnabled && cycleOrder.length > 0 ? (
@@ -702,12 +691,7 @@ export default function IndexScreen() {
             {plans.length > 1 ? (
               <View style={styles.planSwitchBlock}>
                 <Text style={styles.planSwitchLabel}>切换其他训练计划</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.planSwitchRow}
-                  keyboardShouldPersistTaps="handled"
-                >
+                <View style={styles.planSwitchGrid}>
                   {plans.map((plan) => {
                     const selected = heroPlan.id === plan.id;
                     return (
@@ -729,13 +713,14 @@ export default function IndexScreen() {
                             selected && styles.planChipLabelSelected,
                           ]}
                           numberOfLines={1}
+                          ellipsizeMode="tail"
                         >
                           {plan.name}
                         </Text>
                       </Pressable>
                     );
                   })}
-                </ScrollView>
+                </View>
               </View>
             ) : null}
           </View>
@@ -778,9 +763,11 @@ export default function IndexScreen() {
           ]}
         >
           {startingSoloExerciseId != null ? (
-            <ActivityIndicator color={colors.surface} />
+            <ActivityIndicator color={colors.accent} />
           ) : (
-            <PlusIcon size={26} color={colors.surface} strokeWidth={2.6} />
+            <View style={styles.freeIconBadge}>
+              <PlusIcon size={22} color={colors.accent} strokeWidth={2.6} />
+            </View>
           )}
           <View style={styles.freeButtonText}>
             <Text style={styles.freeButtonLabel}>
@@ -1003,20 +990,21 @@ const styles = StyleSheet.create({
   cycleBar: {
     gap: spacing.sm,
     padding: spacing.md,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     backgroundColor: colors.surface,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...shadows.card,
   },
   cycleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    minHeight: 48,
+    minHeight: 44,
   },
   cycleModeLabel: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '800',
     color: colors.text,
   },
@@ -1030,22 +1018,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   cycleSwitch: {
-    transform: [{ scaleX: 1.15 }, { scaleY: 1.15 }],
-  },
-  cyclePlanButton: {
-    minHeight: 44,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cyclePlanButtonLabel: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: colors.text,
+    transform: [{ scaleX: 1.1 }, { scaleY: 1.1 }],
   },
   weekTypeRow: {
     flexDirection: 'row',
@@ -1111,12 +1084,13 @@ const styles = StyleSheet.create({
     color: colors.surface,
   },
   heroCard: {
-    padding: 18,
+    padding: spacing.xl,
     borderRadius: radius.xl,
     backgroundColor: colors.surface,
-    borderWidth: 2,
-    borderColor: colors.accent,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
     gap: spacing.sm,
+    ...shadows.elevated,
   },
   heroTopRow: {
     flexDirection: 'row',
@@ -1171,17 +1145,19 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   heroStartButton: {
-    minHeight: 60,
+    minHeight: 56,
     marginTop: spacing.xs,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
+    ...shadows.accentButton,
   },
   heroStartLabel: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '800',
+    letterSpacing: 0.2,
     color: colors.surface,
   },
   planSwitchBlock: {
@@ -1189,48 +1165,60 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
   },
   planSwitchLabel: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
-    color: colors.text,
+    color: colors.textMuted,
   },
-  planSwitchRow: {
+  planSwitchGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
     gap: spacing.sm,
-    paddingRight: spacing.xs,
   },
   planChip: {
-    minHeight: 48,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radius.pill,
+    width: '48%',
+    minHeight: 46,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
     backgroundColor: colors.surfaceMuted,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
+    borderColor: colors.borderLight,
     alignItems: 'center',
     justifyContent: 'center',
   },
   planChipSelected: {
-    backgroundColor: colors.text,
-    borderColor: colors.text,
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
   },
   planChipLabel: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
     color: colors.text,
   },
   planChipLabelSelected: {
-    color: colors.surface,
+    color: colors.accent,
   },
   freeButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.md,
-    minHeight: 56,
-    paddingVertical: spacing.sm,
+    minHeight: 60,
+    paddingVertical: spacing.md,
     paddingHorizontal: spacing.lg,
-    borderRadius: radius.lg,
-    backgroundColor: colors.accent,
-    borderWidth: 1.5,
-    borderColor: colors.accentPressed,
+    borderRadius: radius.xl,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...shadows.card,
+  },
+  freeIconBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.md,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   freeButtonText: {
     flex: 1,
@@ -1238,20 +1226,20 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   freeButtonLabel: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: '800',
-    color: colors.surface,
+    color: colors.text,
   },
   freeButtonSub: {
-    fontSize: 14,
-    lineHeight: 19,
-    fontWeight: '600',
-    color: colors.surface,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '500',
+    color: colors.textMuted,
   },
   freeButtonGlyph: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: colors.surface,
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textMuted,
   },
   footerNote: {
     fontSize: 14,

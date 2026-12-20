@@ -1,4 +1,5 @@
 import { Tabs } from 'expo-router';
+import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -8,7 +9,21 @@ import {
   UserIcon,
 } from '../../src/ui/Icons';
 import { useResponsive } from '../../src/ui/responsive';
-import { colors, MIN_TOUCH_SIZE } from '../../src/ui/theme';
+import { colors, MIN_TOUCH_SIZE, radius } from '../../src/ui/theme';
+
+function TabIconBadge({
+  focused,
+  children,
+}: {
+  focused: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={[styles.iconBadge, focused && styles.iconBadgeFocused]}>
+      {children}
+    </View>
+  );
+}
 
 /**
  * 底部 4 Tab 分类导航：开练 / 计划 / 日历 / 我的。
@@ -17,7 +32,7 @@ import { colors, MIN_TOUCH_SIZE } from '../../src/ui/theme';
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const { rf } = useResponsive();
-  const tabBarHeight = Math.max(MIN_TOUCH_SIZE + 12, 60) + insets.bottom;
+  const tabBarHeight = Math.max(MIN_TOUCH_SIZE + 18, 66) + insets.bottom;
 
   return (
     <Tabs
@@ -27,15 +42,21 @@ export default function TabsLayout() {
         tabBarInactiveTintColor: colors.textMuted,
         tabBarStyle: {
           height: tabBarHeight,
-          paddingTop: 6,
+          paddingTop: 8,
           paddingBottom: Math.max(insets.bottom, 6),
           backgroundColor: colors.surface,
-          borderTopWidth: 1,
-          borderTopColor: colors.border,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: colors.borderLight,
+          shadowColor: '#161614',
+          shadowOffset: { width: 0, height: -2 },
+          shadowOpacity: 0.05,
+          shadowRadius: 8,
+          elevation: 6,
         },
         tabBarLabelStyle: {
           fontSize: rf(12),
           fontWeight: '700',
+          marginTop: 2,
         },
       }}
     >
@@ -45,7 +66,9 @@ export default function TabsLayout() {
           title: '开练',
           tabBarAccessibilityLabel: '开练页',
           tabBarIcon: ({ focused }) => (
-            <PlayIcon size={24} color={focused ? colors.accent : colors.textMuted} />
+            <TabIconBadge focused={focused}>
+              <PlayIcon size={22} color={focused ? colors.accent : colors.textMuted} />
+            </TabIconBadge>
           ),
         }}
       />
@@ -55,7 +78,9 @@ export default function TabsLayout() {
           title: '计划',
           tabBarAccessibilityLabel: '训练计划页',
           tabBarIcon: ({ focused }) => (
-            <PlanIcon size={24} color={focused ? colors.accent : colors.textMuted} />
+            <TabIconBadge focused={focused}>
+              <PlanIcon size={22} color={focused ? colors.accent : colors.textMuted} />
+            </TabIconBadge>
           ),
         }}
       />
@@ -65,7 +90,9 @@ export default function TabsLayout() {
           title: '日历',
           tabBarAccessibilityLabel: '训练日历与统计页',
           tabBarIcon: ({ focused }) => (
-            <CalendarIcon size={24} color={focused ? colors.accent : colors.textMuted} />
+            <TabIconBadge focused={focused}>
+              <CalendarIcon size={22} color={focused ? colors.accent : colors.textMuted} />
+            </TabIconBadge>
           ),
         }}
       />
@@ -75,10 +102,25 @@ export default function TabsLayout() {
           title: '我的',
           tabBarAccessibilityLabel: '动作库与备份页',
           tabBarIcon: ({ focused }) => (
-            <UserIcon size={24} color={focused ? colors.accent : colors.textMuted} />
+            <TabIconBadge focused={focused}>
+              <UserIcon size={22} color={focused ? colors.accent : colors.textMuted} />
+            </TabIconBadge>
           ),
         }}
       />
     </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  iconBadge: {
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBadgeFocused: {
+    backgroundColor: colors.accentSoft,
+  },
+});

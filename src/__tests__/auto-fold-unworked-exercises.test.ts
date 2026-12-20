@@ -247,4 +247,74 @@ describe('按计划开练：上次未练动作自动后置并折叠', () => {
     expect(await getActiveSkippedExerciseIds(seeded)).toEqual([]);
     expect(await getSetting('active_skipped_exercise_ids', seeded)).toBeNull();
   });
+
+  test('周期记忆按 (plan_id, week_type_id) 隔离：耐力周未练不影响力量周与首次减载周', async () => {
+    // 力量周：全部 3 个动作都完成
+    const strengthHistory = await startSessionFromPlan(
+      { planId, weekTypeId: WEEK_TYPE_IDS.strength, localDate: '2026-06-15' },
+      seeded
+    );
+    await completeSetsForExercises(
+      seeded,
+      strengthHistory.session.id,
+      [...PLAN_EXERCISE_ORDER],
+      '2026-06-15T09:30:00.000Z'
+    );
+    await finishSession(
+      strengthHistory.session.id,
+      '2026-06-15T10:00:00.000Z',
+      seeded
+    );
+
+    // 耐力周（时间更新）：未练杠铃深蹲
+    const enduranceHistory = await startSessionFromPlan(
+      { planId, weekTypeId: WEEK_TYPE_IDS.endurance, localDate: '2026-06-18' },
+      seeded
+    );
+    await completeSetsForExercises(
+      seeded,
+      enduranceHistory.session.id,
+      [SEED_EXERCISE_IDS.benchPress, SEED_EXERCISE_IDS.barbellRow],
+      '2026-06-18T09:30:00.000Z'
+    );
+    await finishSession(
+      enduranceHistory.session.id,
+      '2026-06-18T10:00:00.000Z',
+      seeded
+    );
+
+    // 1. 下次力量周开练：不受耐力周未练深蹲影响，全部激活且保持原顺序
+    const nextStrength = await startSessionFromPlan(
+      { planId, weekTypeId: WEEK_TYPE_IDS.strength, localDate: '2026-06-22' },
+      seeded
+    );
+    expect(nextStrength.sessionExercises.map((item) => item.exerciseId)).toEqual([
+      ...PLAN_EXERCISE_ORDER,
+    ]);
+    expect(nextStrength.autoSkippedExerciseIds).toEqual([]);
+
+    // 2. 下次耐力周开练：杠铃深蹲自动后置并折叠
+    const nextEndurance = await startSessionFromPlan(
+      { planId, weekTypeId: WEEK_TYPE_IDS.endurance, localDate: '2026-06-25' },
+      seeded
+    );
+    expect(nextEndurance.sessionExercises.map((item) => item.exerciseId)).toEqual([
+      SEED_EXERCISE_IDS.benchPress,
+      SEED_EXERCISE_IDS.barbellRow,
+      SEED_EXERCISE_IDS.barbellSquat,
+    ]);
+    expect(nextEndurance.autoSkippedExerciseIds).toEqual([
+      nextEndurance.sessionExercises[2].id,
+    ]);
+
+    // 3. 首次减载周开练（无历史）：全部激活，不串用耐力周记录
+    const firstDeload = await startSessionFromPlan(
+      { planId, weekTypeId: WEEK_TYPE_IDS.deload, localDate: '2026-06-29' },
+      seeded
+    );
+    expect(firstDeload.sessionExercises.map((item) => item.exerciseId)).toEqual([
+      ...PLAN_EXERCISE_ORDER,
+    ]);
+    expect(firstDeload.autoSkippedExerciseIds).toEqual([]);
+  });
 });

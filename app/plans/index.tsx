@@ -325,6 +325,7 @@ export function PlansIndexScreenContent({
   const scrollOffsetRef = useRef(0);
   const keyboardHeightRef = useRef(0);
   const lastFocusedWindowYRef = useRef<number | null>(null);
+  const anyModalOpenRef = useRef(false);
 
   const [importVisible, setImportVisible] = useState(false);
   const [importStage, setImportStage] = useState<'input' | 'preview'>('input');
@@ -341,13 +342,29 @@ export function PlansIndexScreenContent({
     void bootstrap().then(() => refreshPlans());
   }, [bootstrap, refreshPlans]);
 
-  // 监听键盘弹出 / 收起：为计划列表滚动区动态追加底部留白，并把输入框滚入可视区中上部
+  const anyModalOpen = settingsVisible || createVisible || importVisible;
+  useEffect(() => {
+    anyModalOpenRef.current = anyModalOpen;
+    if (anyModalOpen) {
+      keyboardHeightRef.current = 0;
+      setKeyboardHeight(0);
+      lastFocusedWindowYRef.current = null;
+    }
+  }, [anyModalOpen]);
+
+  // 监听键盘弹出 / 收起：仅在无弹层打开时为背景滚动区追加底部留白，避免弹层输入时背景乱滑
   useEffect(() => {
     const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      if (anyModalOpenRef.current) {
+        return;
+      }
       const height = event.endCoordinates.height;
       keyboardHeightRef.current = height;
       setKeyboardHeight(height);
       measureCurrentlyFocusedInput((windowY) => {
+        if (anyModalOpenRef.current) {
+          return;
+        }
         if (windowY != null) {
           lastFocusedWindowYRef.current = windowY;
         }
@@ -356,7 +373,7 @@ export function PlansIndexScreenContent({
           offsetY: scrollOffsetRef.current,
           windowY: windowY ?? lastFocusedWindowYRef.current,
           keyboardHeight: height,
-          topRatio: 0.3,
+          topRatio: 0.25,
         });
       });
     });

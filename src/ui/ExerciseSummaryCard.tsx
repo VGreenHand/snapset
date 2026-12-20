@@ -11,7 +11,7 @@ import type {
 import { Tag } from './components';
 import { trackingTypeLabel } from './format';
 import { useResponsive } from './responsive';
-import { colors, radius, spacing } from './theme';
+import { colors, radius, shadows, spacing } from './theme';
 
 const EMPTY_SETS: readonly WorkoutSet[] = [];
 
@@ -107,18 +107,37 @@ export function ExerciseSummaryCard({
     ? null
     : inheritanceContext?.otherWeekTypeHint ?? null;
 
+  const statusAccentColor = allNormalCompleted
+    ? colors.done
+    : completedNormalCount > 0
+      ? colors.accent
+      : colors.borderStrong;
+  const progressShort = allNormalCompleted
+    ? `✓ ${completedNormalCount}/${progressTotal}`
+    : `${completedNormalCount}/${progressTotal}`;
+
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`进入${exercise.name}，${progressLabel}`}
       testID={`exercise-summary-${sessionExercise.id}`}
-      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+      style={({ pressed }) => [
+        styles.card,
+        allNormalCompleted && styles.cardCompleted,
+        pressed && styles.pressed,
+      ]}
     >
+      <View
+        style={[styles.statusRail, { backgroundColor: statusAccentColor }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no"
+      />
+      <View style={styles.cardBody}>
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text
-            style={[styles.name, { fontSize: rf(19) }]}
+            style={[styles.name, allNormalCompleted && styles.nameCompleted, { fontSize: rf(18) }]}
             numberOfLines={2}
             maxFontSizeMultiplier={1.2}
           >
@@ -146,6 +165,24 @@ export function ExerciseSummaryCard({
           </View>
         </View>
         <View style={styles.right}>
+          <View
+            style={[
+              styles.progressPill,
+              allNormalCompleted && styles.progressPillDone,
+              !allNormalCompleted && completedNormalCount > 0 && styles.progressPillActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.progressPillText,
+                allNormalCompleted && styles.progressPillTextDone,
+                !allNormalCompleted && completedNormalCount > 0 && styles.progressPillTextActive,
+              ]}
+              maxFontSizeMultiplier={1.2}
+            >
+              {progressShort}
+            </Text>
+          </View>
           {canSkip ? (
             <Pressable
               onPress={(event) => {
@@ -169,9 +206,6 @@ export function ExerciseSummaryCard({
               </Text>
             </Pressable>
           ) : null}
-          <Text style={styles.enterArrow} maxFontSizeMultiplier={1.2}>
-            ›
-          </Text>
         </View>
       </View>
 
@@ -192,16 +226,31 @@ export function ExerciseSummaryCard({
           <Text style={styles.otherWeekHint}>{otherWeekTypeHint}</Text>
         ) : null}
       </View>
+      </View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
+    flexDirection: 'row',
+    overflow: 'hidden',
     backgroundColor: colors.surface,
     borderRadius: radius.xl,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderLight,
+    ...shadows.card,
+  },
+  cardCompleted: {
+    backgroundColor: colors.surfaceSubtle,
+  },
+  statusRail: {
+    width: 4,
+    flexShrink: 0,
+  },
+  cardBody: {
+    flex: 1,
+    minWidth: 0,
     padding: spacing.md,
     gap: spacing.sm,
   },
@@ -216,9 +265,12 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   name: {
-    fontSize: 19,
+    fontSize: 18,
     fontWeight: '800',
     color: colors.text,
+  },
+  nameCompleted: {
+    color: colors.textMuted,
   },
   meta: {
     marginTop: 2,
@@ -237,26 +289,45 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     flexShrink: 0,
   },
+  progressPill: {
+    minWidth: 48,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  progressPillActive: {
+    backgroundColor: colors.accentSoft,
+  },
+  progressPillDone: {
+    backgroundColor: colors.doneSoft,
+  },
+  progressPillText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  progressPillTextActive: {
+    color: colors.accent,
+  },
+  progressPillTextDone: {
+    color: colors.done,
+  },
   skipButton: {
     minHeight: 32,
     paddingHorizontal: spacing.sm,
     paddingVertical: 4,
     borderRadius: radius.pill,
     backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   skipButtonLabel: {
     fontSize: 12,
     fontWeight: '700',
-    color: colors.textMuted,
-  },
-  enterArrow: {
-    fontSize: 26,
-    lineHeight: 28,
-    fontWeight: '800',
     color: colors.textMuted,
   },
   contextRow: {

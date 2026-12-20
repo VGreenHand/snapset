@@ -243,6 +243,7 @@ export default function PlanDetailScreen() {
   const scrollOffsetRef = useRef(0);
   const keyboardHeightRef = useRef(0);
   const lastFocusedWindowYRef = useRef<number | null>(null);
+  const anyModalOpenRef = useRef(false);
 
   const [shareVisible, setShareVisible] = useState(false);
   const [shareBusy, setShareBusy] = useState<'file' | 'clipboard' | null>(null);
@@ -267,13 +268,29 @@ export default function PlanDetailScreen() {
     void bootstrap();
   }, [bootstrap]);
 
-  // 监听键盘弹出 / 收起：为计划详情滚动区动态追加底部留白，并把输入框滚入可视区中上部
+  const anyModalOpen = pickerVisible || renameVisible || shareVisible;
+  useEffect(() => {
+    anyModalOpenRef.current = anyModalOpen;
+    if (anyModalOpen) {
+      keyboardHeightRef.current = 0;
+      setKeyboardHeight(0);
+      lastFocusedWindowYRef.current = null;
+    }
+  }, [anyModalOpen]);
+
+  // 监听键盘弹出 / 收起：仅在无弹层打开时为计划详情滚动区追加底部留白，并把输入框滚入可视区
   useEffect(() => {
     const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      if (anyModalOpenRef.current) {
+        return;
+      }
       const height = event.endCoordinates.height;
       keyboardHeightRef.current = height;
       setKeyboardHeight(height);
       measureCurrentlyFocusedInput((windowY) => {
+        if (anyModalOpenRef.current) {
+          return;
+        }
         if (windowY != null) {
           lastFocusedWindowYRef.current = windowY;
         }
@@ -282,7 +299,7 @@ export default function PlanDetailScreen() {
           offsetY: scrollOffsetRef.current,
           windowY: windowY ?? lastFocusedWindowYRef.current,
           keyboardHeight: height,
-          topRatio: 0.3,
+          topRatio: 0.25,
         });
       });
     });
@@ -298,13 +315,20 @@ export default function PlanDetailScreen() {
   }, []);
 
   const handleFieldFocus = useCallback((windowY: number | null) => {
+    if (anyModalOpenRef.current) {
+      return;
+    }
     lastFocusedWindowYRef.current = windowY;
+    // 键盘尚未弹出时仅记录位置，等待 keyboardDidShow 统一滚动一次，避免二次叠加滑过头
+    if (keyboardHeightRef.current <= 0) {
+      return;
+    }
     scrollFieldIntoView({
       scrollRef,
       offsetY: scrollOffsetRef.current,
       windowY,
       keyboardHeight: keyboardHeightRef.current,
-      topRatio: 0.3,
+      topRatio: 0.25,
     });
   }, []);
 

@@ -5,7 +5,7 @@ import type { Exercise, WorkoutSet } from '../types/domain';
 import { formatClock, formatKg } from './format';
 import { NumberField, Tag } from './components';
 import { useResponsive } from './responsive';
-import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
+import { colors, MIN_TOUCH_SIZE, radius, shadows, spacing } from './theme';
 
 export type WorkoutSetPatch = Partial<
   Pick<
@@ -654,23 +654,29 @@ export function SetRow({
 const styles = StyleSheet.create({
   card: {
     borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: 1.5,
+    borderColor: colors.accent,
     backgroundColor: colors.surface,
     padding: spacing.md,
     gap: spacing.md,
+    ...shadows.card,
   },
   cardCollapsed: {
+    borderWidth: 1,
+    borderColor: colors.borderLight,
     paddingVertical: spacing.sm,
     minHeight: MIN_TOUCH_SIZE,
     justifyContent: 'center',
+    shadowOpacity: 0.02,
+    elevation: 0,
   },
   cardWarmup: {
     borderColor: colors.warmupBorder,
     backgroundColor: colors.warmupSoft,
   },
   cardDone: {
-    borderColor: colors.done,
+    borderWidth: 1,
+    borderColor: colors.doneSoft,
     backgroundColor: colors.doneSoft,
   },
   deleteButton: {
@@ -827,11 +833,15 @@ const styles = StyleSheet.create({
   metricFieldBox: {
     minWidth: 0,
     width: '100%',
-    minHeight: 48,
+    minHeight: 50,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceSubtle,
+    borderColor: colors.border,
   },
   metricFieldInput: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   metricHint: {
     fontSize: 12,

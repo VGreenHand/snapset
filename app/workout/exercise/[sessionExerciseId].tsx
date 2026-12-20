@@ -37,6 +37,7 @@ import {
   colors,
   MIN_TOUCH_SIZE,
   radius,
+  shadows,
   spacing,
 } from '../../../src/ui/theme';
 
@@ -884,9 +885,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderRadius: radius.xl,
     borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
+    borderColor: colors.borderLight,
+    padding: spacing.lg,
     gap: spacing.sm,
+    ...shadows.card,
   },
   tagRow: {
     flexDirection: 'row',
@@ -1033,9 +1035,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
     gap: spacing.sm,
-    backgroundColor: colors.background,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
+    backgroundColor: colors.surface,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderLight,
+    shadowColor: '#161614',
+    shadowOffset: { width: 0, height: -2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 6,
   },
   primaryAction: {
     minHeight: 56,

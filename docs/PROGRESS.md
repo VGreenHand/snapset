@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，已完成流水 20 修复与体验改造（大屏自动弹出恢复且动作最后一组继续大屏、休息页返回动作清单 / 全部完成返回完成训练、底部 4 Tab 分类导航、`CHANGELOG.md` 版本说明）并发布 `v0.3.7-m3`（来源：流水 20）；M4 架构已按 ADR 0004 收敛（含正式 Release 签名切换），保持待启动（来源：流水 12、流水 19）
-- 当前状态：🔶 待验收（流水 20 修复与底部 4 Tab 导航包 `v0.3.7-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 20）
-- 最近刷新：流水 20（来源：流水 20）
-- 最新基线：`v0.3.7-m3`（基于 `e98f8a9` 叠加流水 20 改动，`npm run typecheck` 退出码 `0`，Jest **22 套件 / 211 用例**全通过，Release `arm64-v8a` APK `30,304,366` 字节，SHA256 `5017A7A3C9A97AD280AA6F61D6B81E903DB8F9E1AAAFA00C8383699B6B3D9714`）（来源：流水 20）
-- 下一步：真机复核 `v0.3.7-m3` 改动（大屏自动弹出/返回与底部 4 Tab 分类导航），或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（含正式 Release 签名切换；进入前先讨论确认方案）（来源：流水 20）
-- 阻塞项 / 去向：无（来源：流水 20）
+- 当前阶段 / 任务：M3 已验收，已完成流水 21（键盘避让 / 过滚修复、周期记忆按周类型隔离、首页计划 2 列平铺）与流水 22（UI 阶段 A 试水：极简运动卡片风）并发布 `v0.3.8-m3`（来源：流水 21、流水 22）；M4 架构已按 ADR 0004 收敛（含正式 Release 签名切换），保持待启动（来源：流水 12、流水 19）
+- 当前状态：🔶 待验收（流水 21~22 改动包 `v0.3.8-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 22）
+- 最近刷新：流水 22（来源：流水 22）
+- 最新基线：`v0.3.8-m3`（基于 `fd369a9` 叠加流水 21~22 改动，`npm run typecheck` 退出码 `0`，Jest **22 套件 / 212 用例**全通过，Release `arm64-v8a` APK `30,308,434` 字节，SHA256 `516A75B0E794B831EAF6A24D496A92A1C4FBD5C258AB5087498DFF55645FBE0F`）（来源：流水 22）
+- 下一步：真机覆盖安装 `v0.3.8-m3` 复核键盘避让、周期记忆隔离与 UI 阶段 A 效果，再决定是否推进 UI 阶段 B（全站一致性收口）或启动 M4（来源：流水 22）
+- 阻塞项 / 去向：无（来源：流水 22）
 
 ## 2. 里程碑任务清单
 
@@ -704,3 +704,73 @@
 ### 交接说明
 
 - 按用户明确授权提交推送流水 20 至 `origin/main` 并发布 `v0.3.7-m3`；正式 Release 签名与云备份功能继续留待 M4 启动前讨论确认。
+
+## 流水 21 — 2026-12-20 根治弹窗键盘遮挡与表单过滚、周期记忆按周类型隔离、首页计划平铺
+
+**类型**：Bug 修复与体验优化（流水 21 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **前置讨论确认**：严格遵循「先讨论、确认后再执行」纪律，针对真机反馈逐项定位根因并确认方案后执行第一批 1~4 项（不修改 ADR 0001）；第 5 项「方向 1：极简运动卡片风 UI 升级」留待下一批单独推进。
+- **1. 根治 `SheetModal` 键盘遮挡 + 防止背景页在弹层打开时乱滑（覆盖全 App 9 处弹层）**：
+  - `src/ui/components.tsx`：在 `SheetModal` 内监听 Android `keyboardDidShow` / `keyboardDidHide` 事件，动态应用 `marginBottom: androidKeyboardHeight` 并按 `(windowHeight - androidKeyboardHeight - insets.top) * 0.9` 约束 `maxHeight`；iOS 保持 `KeyboardAvoidingView behavior="padding"`。
+  - `app/plans/index.tsx` 与 `app/plans/[id].tsx`：维护 `anyModalOpenRef`，当页内任意弹层打开时跳过全局 `keyboardDidShow` / `handleFieldFocus` 背景滚动并清空背景 `keyboardHeight`。
+- **2. 自适应不同屏幕修复表单上滑过头（`scrollFieldIntoView`）**：
+  - `src/ui/keyboardAvoidance.ts`：滚动前优先测量 `ScrollView` 自身窗口坐标 `[scrollTop, scrollTop + scrollHeight]`，取与 `screenHeight - keyboardHeight` 的交集作为真正可视底部（兼容 `adjustResize` 避免双减键盘高度）；输入框已完整位于可视区内时不滚动。
+  - `app/plans/[id].tsx`：`handleFieldFocus` 在键盘尚未弹出（`keyboardHeightRef.current <= 0`）时仅记录 `lastFocusedWindowYRef.current`，等待 `keyboardDidShow` 统一滚动一次，避免二次叠加滑出画面。
+- **3. 周期记忆按 `(plan_id, week_type_id)` 隔离（遵守 ADR 0001，零 Schema 迁移）**：
+  - `src/db/repositories/sessionRepo.ts`：`findLastUnworkedExerciseIdsForPlan` 增加 `weekTypeId` 过滤，力量周、耐力周、减载周各自独立记忆上次 0 组动作并默认自动后置折叠（可一键恢复，练完后自动重新激活，不修改原模板）。
+  - `src/__tests__/auto-fold-unworked-exercises.test.ts`：新增周期记忆隔离回归用例（耐力周未练深蹲不影响力量周与首次减载周）。
+- **4. 首页训练计划改为 2 列等宽卡片平铺**：
+  - `app/(tabs)/index.tsx`：将「切换其他训练计划」由横向 `<ScrollView horizontal>` 改为 `flexWrap: 'wrap'` 2 列等宽卡片平铺（`width: '48%'`、`borderRadius: radius.lg`）。
+
+### 证据指针
+
+- 前置基线：`fd369a9`（`v0.3.7-m3`，流水 20）
+- 改动文件：`src/ui/components.tsx`、`src/ui/keyboardAvoidance.ts`、`src/db/repositories/sessionRepo.ts`、`app/plans/index.tsx`、`app/plans/[id].tsx`、`app/(tabs)/index.tsx`、`src/__tests__/auto-fold-unworked-exercises.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npm test -- --watchAll=false` → 退出码 `0`，**22 套件 / 212 用例全通过**（`8.395s`）
+- 术语扫描：改动文件 `GLOSSARY.md` `_Avoid_` 禁用词 `0` 命中
+- 未实测项：未构建新 APK，未在 Android 真机复核弹层键盘避让、计划详情页填组次滚动、周期记忆隔离与首页计划 2 列平铺。
+
+### 交接说明
+
+- 按 `AGENTS.md` 附加纪律，本次未执行 `git commit` / `git push` 与 APK 构建；待真机确认或授权后再发版；第 5 项 UI 升级（方向 1：极简运动卡片风）待下一步单独推进。
+
+## 流水 22 — 2026-12-20 UI 阶段 A 试水升级（极简运动卡片风）并发布 v0.3.8-m3
+
+**类型**：UI 视觉升级（流水 22 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **范围**：按用户拍板的「先进行 A 阶段试水」，保留品牌墨绿 `#1F6F5C`，对标 Strong / Hevy 浅色运动卡片风完成底层令牌与高频核心页面视觉精修；不改变任何业务逻辑、`testID` 或无障碍标签。
+- **1. 视觉令牌与基础组件（`src/ui/theme.ts`、`src/ui/components.tsx`）**：
+  - 新增 `surfaceSubtle`、`borderLight`、`shadows`（`card` / `elevated` / `accentButton`）与 4 级 `typography` 排版阶梯；统一圆角体系（`md: 14`、`lg: 16`、`xl: 20`）。
+  - 精修 `PrimaryButton`（主按钮轻投影、字距与按压微缩反馈）、`SecondaryButton`、`TopBar`（极淡分割线）与 `Tag`。
+- **2. 底部 4 Tab 栏（`app/(tabs)/_layout.tsx`）**：
+  - 新增柔和顶部阴影与极淡分割线；激活图标包裹浅墨绿胶囊底（`colors.accentSoft`）。
+- **3. 开练首页（`app/(tabs)/index.tsx`）**：
+  - 周期模式卡片移除与底部「计划」Tab 重复的「编排 →」按钮，改用轻投影白卡 + 极淡描边。
+  - 开练 Hero 大卡应用 `shadows.elevated` 与更大内边距；主按钮「开始训练」应用 `shadows.accentButton`；2 列平铺计划切换选中态改为浅墨绿底 + 墨绿描边。
+  - 「自由开练」弱化为纯白次级浮卡 + 浅绿图标徽章，拉开主次层级。
+- **4. 训练中动作清单与二级记组页（`src/ui/ExerciseSummaryCard.tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/ui/SetRow.tsx`）**：
+  - `ExerciseSummaryCard` 新增左侧 `4px` 状态指示条（已完成绿 / 进行中墨绿 / 未开始浅灰）、右侧等宽数字进度胶囊（`2/4` / `✓ 4/4`）与已完成降噪底色。
+  - 二级页顶部信息卡应用 `shadows.card`，底部固定操作条改为纯白悬浮底栏。
+  - `SetRow` 展开态采用 `1.5px` 墨绿描边 + `22px` 等宽输入数字；折叠态已完成组简化为柔和浅绿灰单行条。
+
+### 证据指针
+
+- 前置基线：流水 21（基于 `fd369a9` / `v0.3.7-m3`）
+- 改动文件：`src/ui/theme.ts`、`src/ui/components.tsx`、`app/(tabs)/_layout.tsx`、`app/(tabs)/index.tsx`、`src/ui/ExerciseSummaryCard.tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/ui/SetRow.tsx`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 单元测试：`npm test -- --watchAll=false` → 退出码 `0`，**22 套件 / 212 用例全通过**（`6.742s`）
+- 术语扫描：改动文件 `GLOSSARY.md` `_Avoid_` 禁用词 `0` 命中
+- 真机 Release APK 构建：`.\gradlew.bat assembleRelease '-PreactNativeArchitectures=arm64-v8a' --console=plain` → 退出码 `0`（`30,308,434` 字节，SHA256 `516A75B0E794B831EAF6A24D496A92A1C4FBD5C258AB5087498DFF55645FBE0F`）
+- GitHub Release：`https://github.com/VGreenHand/snapset/releases/tag/v0.3.8-m3`（附件 `snapset-v0.3.8-m3-arm64-v8a.apk`）
+- 未实测项：Android 真机覆盖安装 `v0.3.8-m3` 后的键盘避让、周期记忆隔离与 UI 阶段 A 视觉层次效果需真机复核。
+
+### 交接说明
+
+- 按用户明确授权将流水 21~22 一起提交推送至 `origin/main` 并发布 `v0.3.8-m3`；待真机试水反馈后再决定是否继续 UI 阶段 B（计划页 / 日历页 / 我的页 / 动作库全站视觉收口）或启动 M4。

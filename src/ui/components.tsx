@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -9,6 +10,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type StyleProp,
   type TextInputInstance,
@@ -18,7 +20,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useResponsive } from './responsive';
-import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
+import { colors, MIN_TOUCH_SIZE, radius, shadows, spacing } from './theme';
 
 /** 页面外壳：只处理顶部安全区，底部由各页固定条自行处理 */
 export function Screen({
@@ -283,6 +285,37 @@ export function SheetModal({
   footer?: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    if (!visible) {
+      setAndroidKeyboardHeight(0);
+      return;
+    }
+    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      setAndroidKeyboardHeight(Math.max(0, event.endCoordinates.height));
+    });
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
+      setAndroidKeyboardHeight(0);
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, [visible]);
+
+  const androidSheetMaxHeight =
+    Platform.OS === 'android'
+      ? Math.max(
+          240,
+          Math.floor((windowHeight - androidKeyboardHeight - insets.top) * 0.9)
+        )
+      : undefined;
+
   return (
     <Modal
       visible={visible}
@@ -301,7 +334,19 @@ export function SheetModal({
           accessibilityRole="button"
           accessibilityLabel="关闭弹层"
         />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>
+        <View
+          style={[
+            styles.sheet,
+            {
+              paddingBottom:
+                androidKeyboardHeight > 0
+                  ? spacing.md
+                  : Math.max(insets.bottom, spacing.lg),
+            },
+            androidKeyboardHeight > 0 && { marginBottom: androidKeyboardHeight },
+            androidSheetMaxHeight != null && { maxHeight: androidSheetMaxHeight },
+          ]}
+        >
           <View style={styles.sheetHandle} />
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>{title}</Text>
@@ -608,6 +653,9 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     minHeight: 56,
     gap: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.borderLight,
+    backgroundColor: colors.background,
   },
   backButton: {
     width: 48,
@@ -645,26 +693,29 @@ const styles = StyleSheet.create({
   },
   primaryButton: {
     minHeight: 56,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
+    ...shadows.accentButton,
   },
   primaryPressed: {
     backgroundColor: colors.accentPressed,
+    transform: [{ scale: 0.985 }],
   },
   primaryLabel: {
     fontSize: 17,
     fontWeight: '700',
+    letterSpacing: 0.2,
     color: colors.surface,
   },
   secondaryButton: {
     minHeight: 52,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
+    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
@@ -705,8 +756,8 @@ const styles = StyleSheet.create({
     color: colors.surface,
   },
   tag: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     backgroundColor: colors.surfaceMuted,
   },
