@@ -612,7 +612,7 @@ export function StatsScreenContent({
                                   style={[
                                     styles.daySwatch,
                                     { minWidth: swatchSize, height: swatchSize },
-                                    { backgroundColor: token.bg },
+                                    { backgroundColor: token.text },
                                   ]}
                                 >
                                   <Text
@@ -623,7 +623,7 @@ export function StatsScreenContent({
                                         lineHeight: rf(18),
                                         fontWeight: '800',
                                       },
-                                      { color: token.text },
+                                      { color: colors.surface },
                                     ]}
                                     numberOfLines={1}
                                     adjustsFontSizeToFit
@@ -1001,7 +1001,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 0,
   },
   dayCellTraining: {
-    backgroundColor: colors.accentSoft,
+    backgroundColor: '#F5F5F0',
   },
   dayCellToday: {
     borderWidth: 1.5,
@@ -1035,7 +1035,7 @@ const styles = StyleSheet.create({
     minWidth: 22,
     height: 22,
     paddingHorizontal: 0,
-    borderRadius: 4,
+    borderRadius: 5,
     alignItems: 'center',
     justifyContent: 'center',
   },
