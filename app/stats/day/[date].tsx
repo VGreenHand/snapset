@@ -26,7 +26,9 @@ import {
   formatKg,
   formatSessionDate,
 } from '../../../src/ui/format';
-import { getMuscleColor, isMuscleGroup } from '../../../src/ui/muscleColors';
+import { BodyMuscleMap } from '../../../src/ui/BodyMuscleMap';
+import { getMuscleColor, isMuscleGroup, MUSCLE_COLOR_GROUPS } from '../../../src/ui/muscleColors';
+import type { MuscleGroup } from '../../../src/types/domain';
 import { colors, radius, spacing } from '../../../src/ui/theme';
 
 function SummaryStat({
@@ -107,14 +109,21 @@ export default function DayStatsScreen() {
   const daySummary = useMemo(() => {
     let workingSets = 0;
     let volume = 0;
+    const active = new Set<MuscleGroup>();
     for (const session of sessions) {
       workingSets += session.workingSetCount;
       volume += session.totalVolumeKg;
+      for (const raw of session.mainMuscleGroups) {
+        if (isMuscleGroup(raw)) {
+          active.add(raw);
+        }
+      }
     }
     return {
       sessionCount: sessions.length,
       workingSets,
       volume,
+      activeGroups: MUSCLE_COLOR_GROUPS.filter((group) => active.has(group)),
     };
   }, [sessions]);
 
@@ -179,6 +188,12 @@ export default function DayStatsScreen() {
               unit="kg"
             />
           </View>
+
+          <BodyMuscleMap
+            activeGroups={daySummary.activeGroups}
+            title="当日训练肌群"
+            subtitle="仅高亮今天练到的肌肉部位"
+          />
 
           <View style={styles.sessionList}>
             {sessions.map((session, index) => {

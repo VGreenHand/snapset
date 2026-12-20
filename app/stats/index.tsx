@@ -167,12 +167,13 @@ export function StatsScreenContent({
   const { rf, rs, isCompact } = useResponsive();
   const monthNavSize = Math.max(MIN_TOUCH_SIZE, rs(48));
   const todayButtonMinWidth = Math.max(MIN_TOUCH_SIZE, rs(64));
-  const dayCellMinHeight = Math.max(78, rs(84));
-  const swatchSize = Math.max(20, rs(21));
+  const dayCellMinHeight = Math.max(88, rs(94));
+  const swatchSize = Math.max(22, rs(23));
 
   const [activeTab, setActiveTab] = useState<StatsTab>('calendar');
   const todayDate = useMemo(() => toLocalDateString(new Date()), []);
   const [visibleMonth, setVisibleMonth] = useState(() => todayDate.slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState<string>(todayDate);
   const [refreshTick, setRefreshTick] = useState(0);
   const mountedRef = useRef(false);
 
@@ -297,30 +298,58 @@ export function StatsScreenContent({
     return { trainingDays, workingSets, volume };
   }, [monthDays]);
 
-  const monthMuscleStats = useMemo(() => {
-    const counts: Partial<Record<MuscleGroup, number>> = {};
+  // 切换月份或月度数据刷新后，确保 selectedDate 指向当前月内最合理的日期（优先今天，否则最近一次训练日）
+  useEffect(() => {
+    if (monthLoading) {
+      return;
+    }
+    const inVisibleMonth = selectedDate.startsWith(visibleMonth);
+    if (inVisibleMonth) {
+      return;
+    }
+    if (todayDate.startsWith(visibleMonth)) {
+      setSelectedDate(todayDate);
+      return;
+    }
+    const trainedDates = monthDays
+      .filter((day) => day.sessionCount > 0)
+      .map((day) => day.localDate)
+      .sort();
+    setSelectedDate(
+      trainedDates.length > 0
+        ? trainedDates[trainedDates.length - 1]
+        : `${visibleMonth}-01`
+    );
+  }, [monthDays, monthLoading, selectedDate, todayDate, visibleMonth]);
+
+  const selectedDaySummary = useMemo(
+    () => monthDayByDate.get(selectedDate) ?? null,
+    [monthDayByDate, selectedDate]
+  );
+
+  const selectedDayHasTraining = (selectedDaySummary?.sessionCount ?? 0) > 0;
+
+  const selectedDayActiveGroups = useMemo(() => {
+    if (!selectedDayHasTraining || !selectedDaySummary) {
+      return [] as MuscleGroup[];
+    }
     const active = new Set<MuscleGroup>();
-    for (const day of monthDays) {
-      if (day.sessionCount <= 0) {
-        continue;
-      }
-      const seenInDay = new Set<MuscleGroup>();
-      for (const raw of day.mainMuscleGroups) {
-        if (!isMuscleGroup(raw)) {
-          continue;
-        }
+    for (const raw of selectedDaySummary.mainMuscleGroups) {
+      if (isMuscleGroup(raw)) {
         active.add(raw);
-        if (!seenInDay.has(raw)) {
-          seenInDay.add(raw);
-          counts[raw] = (counts[raw] ?? 0) + 1;
-        }
       }
     }
-    return {
-      activeGroups: MUSCLE_COLOR_GROUPS.filter((group) => active.has(group)),
-      groupDayCounts: counts,
-    };
-  }, [monthDays]);
+    return MUSCLE_COLOR_GROUPS.filter((group) => active.has(group));
+  }, [selectedDayHasTraining, selectedDaySummary]);
+
+  const selectedDateLabel = useMemo(() => {
+    const month = Number(selectedDate.slice(5, 7));
+    const day = Number(selectedDate.slice(8, 10));
+    if (!Number.isFinite(month) || !Number.isFinite(day)) {
+      return selectedDate;
+    }
+    return `${month}月${day}日`;
+  }, [selectedDate]);
 
   const filteredSummaries = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -468,22 +497,13 @@ export function StatsScreenContent({
             </Pressable>
           </View>
 
-          <View style={styles.summaryCard}>
-            <SummaryStat
-              label="训练天数"
-              value={String(monthSummary.trainingDays)}
-              unit="天"
-            />
-            <SummaryStat
-              label="正式组数"
-              value={String(monthSummary.workingSets)}
-              unit="组"
-            />
-            <SummaryStat
-              label="总容量"
-              value={formatKg(monthSummary.volume)}
-              unit="kg"
-            />
+          <View style={styles.summaryStrip}>
+            <Text style={styles.summaryStripText} numberOfLines={1} adjustsFontSizeToFit>
+              本月训练{' '}
+              <Text style={styles.summaryStripValue}>{monthSummary.trainingDays}</Text>天 · 正式{' '}
+              <Text style={styles.summaryStripValue}>{monthSummary.workingSets}</Text>组 · 容量{' '}
+              <Text style={styles.summaryStripValue}>{formatKg(monthSummary.volume)}</Text>kg
+            </Text>
           </View>
 
           <View style={styles.calendarCard}>
@@ -535,6 +555,7 @@ export function StatsScreenContent({
                     : dayGroups;
                   const muscleSummary = formatMuscleGroupsCompact(dayGroups);
                   const isToday = dateKey === todayDate;
+                  const isSelected = dateKey === selectedDate;
                   return (
                     <View
                       key={dateKey}
@@ -544,27 +565,23 @@ export function StatsScreenContent({
                       ]}
                     >
                       <Pressable
-                        onPress={() => {
-                          if (hasTraining) {
-                            router.push(`/stats/day/${dateKey}`);
-                          }
-                        }}
+                        onPress={() => setSelectedDate(dateKey)}
                         accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
                         accessibilityLabel={`${monthGrid.year}年${monthGrid.month}月${dayNumber}日${
                           hasTraining ? '，有训练' : ''
                         }${
                           muscleSummary ? `，主要训练部位：${muscleSummary}` : ''
-                        }${isToday ? '，今天' : ''}`}
-                        accessibilityHint={
-                          hasTraining ? '点击查看当日训练复盘' : undefined
-                        }
+                        }${isToday ? '，今天' : ''}${isSelected ? '，已选中' : ''}`}
+                        accessibilityHint="点击切换下方当日训练肌群图示"
                         style={({ pressed }) => [
                           styles.dayCell,
                           { minHeight: dayCellMinHeight },
                           isCompact && styles.dayCellCompact,
                           hasTraining && styles.dayCellTraining,
                           isToday && styles.dayCellToday,
-                          pressed && hasTraining && styles.pressed,
+                          isSelected && styles.dayCellSelected,
+                          pressed && styles.pressed,
                         ]}
                       >
                         <Text
@@ -595,19 +612,16 @@ export function StatsScreenContent({
                                   style={[
                                     styles.daySwatch,
                                     { minWidth: swatchSize, height: swatchSize },
-                                    {
-                                      backgroundColor: token.bg,
-                                      borderColor: token.border,
-                                    },
+                                    { backgroundColor: token.bg },
                                   ]}
                                 >
                                   <Text
                                     style={[
                                       styles.daySwatchLabel,
                                       {
-                                        fontSize: rf(13.5),
-                                        lineHeight: rf(16),
-                                        fontWeight: '700',
+                                        fontSize: rf(15),
+                                        lineHeight: rf(18),
+                                        fontWeight: '800',
                                       },
                                       { color: token.text },
                                     ]}
@@ -633,9 +647,9 @@ export function StatsScreenContent({
                                   style={[
                                     styles.daySwatchLabel,
                                     {
-                                      fontSize: rf(13.5),
-                                      lineHeight: rf(16),
-                                      fontWeight: '700',
+                                      fontSize: rf(15),
+                                      lineHeight: rf(18),
+                                      fontWeight: '800',
                                     },
                                     styles.daySwatchMoreLabel,
                                   ]}
@@ -659,11 +673,29 @@ export function StatsScreenContent({
           </View>
 
           <BodyMuscleMap
-            activeGroups={monthMuscleStats.activeGroups}
-            groupDayCounts={monthMuscleStats.groupDayCounts}
-            title="本月训练肌群"
-            subtitle="点击有记录的日期查看详情复盘"
+            activeGroups={selectedDayActiveGroups}
+            title={`${selectedDateLabel} 训练肌群`}
+            subtitle={
+              selectedDayHasTraining
+                ? '仅展示所选日期练到的部位'
+                : '当日暂无训练记录，点击其他有记录日期查看'
+            }
           />
+          {selectedDayHasTraining ? (
+            <Pressable
+              onPress={() => router.push(`/stats/day/${selectedDate}`)}
+              accessibilityRole="button"
+              accessibilityLabel={`查看${selectedDateLabel}训练详情复盘`}
+              style={({ pressed }) => [
+                styles.dayDetailButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.dayDetailButtonLabel}>
+                查看 {selectedDateLabel} 训练详情 →
+              </Text>
+            </Pressable>
+          ) : null}
         </ScrollView>
       ) : (
         <View style={styles.exercisesRoot}>
@@ -796,9 +828,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    paddingHorizontal: spacing.sm,
-    paddingTop: spacing.sm,
-    gap: spacing.lg,
+    paddingHorizontal: 2,
+    paddingTop: spacing.xs,
+    gap: spacing.sm,
   },
   monthBar: {
     flexDirection: 'row',
@@ -882,14 +914,52 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textMuted,
   },
+  summaryStrip: {
+    marginHorizontal: spacing.xs,
+    paddingVertical: spacing.xs + 2,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  summaryStripText: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  summaryStripValue: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  dayDetailButton: {
+    marginHorizontal: spacing.xs,
+    minHeight: 48,
+    borderRadius: radius.md,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayDetailButtonLabel: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.accent,
+  },
   calendarCard: {
-    paddingHorizontal: 2,
-    paddingVertical: spacing.sm,
+    paddingHorizontal: 0,
+    paddingVertical: spacing.xs,
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
-    gap: spacing.sm,
+    borderColor: colors.borderLight,
+    gap: spacing.xs,
   },
   weekdayRow: {
     flexDirection: 'row',
@@ -935,6 +1005,10 @@ const styles = StyleSheet.create({
   },
   dayCellToday: {
     borderWidth: 1.5,
+    borderColor: colors.borderStrong,
+  },
+  dayCellSelected: {
+    borderWidth: 2,
     borderColor: colors.accent,
   },
   dayLabel: {
@@ -958,18 +1032,17 @@ const styles = StyleSheet.create({
     gap: 0,
   },
   daySwatch: {
-    minWidth: 21,
-    height: 21,
-    paddingHorizontal: 2,
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 0,
     borderRadius: 4,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   daySwatchLabel: {
-    fontSize: 13.5,
-    lineHeight: 16,
-    fontWeight: '700',
+    fontSize: 15,
+    lineHeight: 18,
+    fontWeight: '800',
   },
   daySwatchMore: {
     backgroundColor: colors.surfaceMuted,

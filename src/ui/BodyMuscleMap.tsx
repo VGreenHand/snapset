@@ -125,23 +125,44 @@ export function BodyMuscleMap({
       </View>
 
       <View style={styles.legend}>
-        {MUSCLE_COLOR_GROUPS.map((group) => {
-          const token = getMuscleColor(group);
-          const days = groupDayCounts?.[group] ?? 0;
-          return (
-            <View
-              key={group}
-              style={[
-                styles.legendPill,
-                { backgroundColor: token.bg, borderColor: token.border },
-              ]}
-            >
-              <Text style={[styles.legendLabel, { color: token.text }]}>
-                {group} · {days}天
-              </Text>
-            </View>
-          );
-        })}
+        {groupDayCounts ? (
+          MUSCLE_COLOR_GROUPS.map((group) => {
+            const token = getMuscleColor(group);
+            const days = groupDayCounts[group] ?? 0;
+            return (
+              <View
+                key={group}
+                style={[
+                  styles.legendPill,
+                  { backgroundColor: token.bg, borderColor: token.border },
+                ]}
+              >
+                <Text style={[styles.legendLabel, { color: token.text }]}>
+                  {group} · {days}天
+                </Text>
+              </View>
+            );
+          })
+        ) : activeGroups.length > 0 ? (
+          activeGroups.map((group) => {
+            const token = getMuscleColor(group);
+            return (
+              <View
+                key={group}
+                style={[
+                  styles.legendPill,
+                  { backgroundColor: token.bg, borderColor: token.border },
+                ]}
+              >
+                <Text style={[styles.legendLabel, { color: token.text }]}>
+                  {group}
+                </Text>
+              </View>
+            );
+          })
+        ) : (
+          <Text style={styles.emptyLegend}>当日暂无训练部位记录</Text>
+        )}
       </View>
     </View>
   );
@@ -209,5 +230,11 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
+  },
+  emptyLegend: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: colors.textMuted,
   },
 });
