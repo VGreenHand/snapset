@@ -1,0 +1,106 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      label:
+        description: '可选：手动构建产物标识（默认使用分支/提交短号）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android-release:
+    name: Build arm64-v8a Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Generate Android project (Expo prebuild)
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          build-root-directory: android
+
+      - name: Build arm64-v8a Release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Package APK and SHA256
+        id: pkg
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            LABEL="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.label }}" ]]; then
+            LABEL="${{ inputs.label }}"
+          else
+            LABEL="${GITHUB_REF_NAME}-${GITHUB_SHA::7}"
+          fi
+          APK_NAME="snapset-${LABEL}-arm64-v8a.apk"
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/${APK_NAME}"
+          (cd dist-apk && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          SHA=$(awk '{print $1}' "dist-apk/${APK_NAME}.sha256")
+          SIZE=$(wc -c < "dist-apk/${APK_NAME}")
+          echo "apk_name=${APK_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "sha256=${SHA}" >> "${GITHUB_OUTPUT}"
+          echo "size=${SIZE}" >> "${GITHUB_OUTPUT}"
+          echo "label=${LABEL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapset-${{ steps.pkg.outputs.label }}-arm64-v8a
+          path: dist-apk/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-apk/*
+          generate_release_notes: true
+          body: |
+            Android `arm64-v8a` Release APK（由 GitHub Actions 自动构建并通过 `typecheck` + Jest 单测）。
+
+            - 文件：`${{ steps.pkg.outputs.apk_name }}`
+            - 大小：`${{ steps.pkg.outputs.size }}` 字节
+            - SHA256：`${{ steps.pkg.outputs.sha256 }}`
+            - 签名说明：当前沿用 Expo/RN 默认 `debug.keystore` 测试签名；正式 Release 签名将在 M4 联调后统一切换。
