@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，已完成流水 24（单日详情页移除肌群图聚焦训练记录、日历有训练格子改中性浅灰底 + 部位实心主色底白字高对比色块）并发布 `v0.3.10-m3`（来源：流水 24）；M4 架构已按 ADR 0004 收敛（含正式 Release 签名切换），保持待启动（来源：流水 12、流水 19）
-- 当前状态：🔶 待验收（流水 24 改动包 `v0.3.10-m3` 待真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 24）
-- 最近刷新：流水 24（来源：流水 24）
-- 最新基线：`v0.3.10-m3`（基于 `aacc718` 叠加流水 24 改动，`npm run typecheck` 退出码 `0`，Jest **22 套件 / 212 用例**全通过，Release `arm64-v8a` APK `30,310,130` 字节，SHA256 `0F6E7B7ADF24E52B3408D7FC13C7B226377E95697B0162138DA824312EC8056E`）（来源：流水 24）
-- 下一步：真机覆盖安装 `v0.3.10-m3` 复核日历高对比部位色块与单日详情页体验；交互操作流继续按真实使用痛点小步迭代，或按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（来源：流水 24）
-- 阻塞项 / 去向：无（来源：流水 24）
+- 当前阶段 / 任务：M3 已验收，`v0.3.10-m3` 进入稳定测试期继续真实记录；已完成 GitHub Actions 云端自动打包 `arm64-v8a` APK 流水线并验证首次全流程绿灯 + 签名兼容，对齐 `react@19.3.1` 修复严格 `npm ci`，并确认 M4 实施默认值（SQLite 随机通行证、正式 Release 签名延后至 M4 联调后）（来源：流水 25）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（`v0.3.10-m3` 稳定测试中，M3 暂维持现状以承接可能的小修改）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 25）
+- 最近刷新：流水 25（来源：流水 25）
+- 最新基线：`6bf5a36`（`v0.3.10-m3` 稳定测试版 + CI 自动打包链路已验证；本机严格 `npm ci` / `npm run typecheck` 退出码 `0` / Jest **22 套件 / 212 用例**全通过；GitHub Actions Run `50752208458` 首次冷构建绿灯 `11m14s`，云端 APK `34,882,060` 字节，SHA256 `7a6366827b6318b1c4a93a683d20f338b0448983cf8dd5f0c03af0302fbef2c0`，V2 签名指纹与本机 `debug.keystore` 完全一致）（来源：流水 25）
+- 下一步：继续用 `v0.3.10-m3` 真机记录；待 DuckDNS 子域名与高位端口（如 `:8443`）就绪后按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（亦可先做无需服务器的 M4 代码与单测；进入前保持先讨论确认再动手）（来源：流水 25）
+- 阻塞项 / 去向：无（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备，不阻塞日常真机测试或 M4 离线代码开发）（来源：流水 25）
 
 ## 2. 里程碑任务清单
 
@@ -834,3 +834,47 @@
 ### 交接说明
 
 - 按用户明确授权提交推送流水 24 至 `origin/main` 并发布 `v0.3.10-m3`；待真机复核反馈后继续下一轮优化或启动 M4。
+
+## 流水 25 — 2026-12-21 同步远端至 v0.3.10-m3、补齐 GitHub Actions 云端自动打包并对齐 react@19.3.1
+
+**类型**：工程基础设施（CI 自动发版）、依赖对齐与 M4 前置确认（不改变里程碑状态：M3 保持 `✅ 已验收`，`v0.3.10-m3` 维持 `🔶 待验收` 进入稳定测试，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **多机同步**：通过 `session-handover` 检索远端发现本地落后 `origin/main` 5 个提交（`e98f8a9..3172541`，流水 19 → 流水 24 / `v0.3.10-m3`），经用户确认执行 `git pull --ff-only` 完成快进同步。
+- **M4 前置决策对齐（不动代码）**：
+  - 确认 `v0.3.10-m3` 进入稳定测试期继续做真实训练记录，M3 暂维持现状以承接可能的小修改；
+  - 确认 M4 两项实现默认值：鉴权采用 SQLite 持久化随机不透明 session token（零额外依赖、吊销即时生效）；正式 Release 签名切换延后至 M4 联调完成后统一换签（切换前先导出本地 JSON 备份）；
+  - 确认当前 Windows 开发机未安装 `go` / `docker`，且 DuckDNS 子域名与服务器 `:8443` 端口尚未准备，后续按需推进。
+- **GitHub Actions 云端自动打包 APK（`.github/workflows/release-apk.yml`）**：
+  - 新增 `v*` tag 自动发版（直接上传裸 `.apk` + `.sha256` 至 GitHub Release）与 `workflow_dispatch` 手动试跑（仅上传 14 天临时 Artifact，不改动已有 Releases）的构建工作流，包含 `typecheck`、Jest 单测、`npx expo prebuild --platform android --no-install`（适配 `android/` 被 `.gitignore` 忽略）、Gradle 缓存与 `arm64-v8a` Release 构建（commit `ed7a87b`）；
+  - 首次试跑（Run `50748525050`）在严格 `npm ci` 阶段暴露本机缓存掩盖的 peer 依赖冲突（`react@19.3.0` vs `expo-router` 间接引入的 `react-dom@19.3.1`）；经用户确认选择本机与云端对齐方案，将 `package.json` 的 `react` 升级至 `19.3.1` 并重新生成 `package-lock.json`（commit `55e95d4`），本机与云端严格 `npm ci` 均无需 `--legacy-peer-deps` 通过；
+  - 二次试跑（Run `50752208458`）全流程绿灯（冷构建 `11m14s`）；下载解压产物后核对 SHA256 与 `apksigner` V2 签名证书，证实与本机 `android/app/debug.keystore` 指纹完全一致，可安全覆盖升级 `v0.3.10-m3`；
+  - 清理 CI 中 2 条轻微告警（`actions/setup-java@v4` → `@v5`，移除 `gradle/actions/setup-gradle@v4` 多余参数 `build-root-directory`，commit `6bf5a36`）。
+- **知识库沉淀**：更新 Obsidian 项目卡 `SnapSet.md`，新建经验卡 `Expo云端CI打包与多机交接避坑.md` 并在实证绿灯后转正为 `confirmed` 登记入 `50-Insights/INDEX.md`。
+
+### 证据指针
+
+- 相关提交：
+  - `ed7a87b`：`ci: 新增 tag 触发的 GitHub Actions 自动打包 arm64-v8a APK`
+  - `55e95d4`：`chore(deps): 对齐 react 至 19.3.1 以修复严格 npm ci 依赖冲突`
+  - `6bf5a36`：`ci: 清理 setup-java 与 setup-gradle 轻微告警`
+- 改动文件：`.github/workflows/release-apk.yml`、`package.json`、`package-lock.json`
+- 本机严格验证（`55e95d4`）：
+  - `npm install --package-lock-only` → 退出码 `0`
+  - 严格 `npm ci` → 退出码 `0`
+  - `npm run typecheck` → 退出码 `0`
+  - `npm test` → 退出码 `0`，**22 套件 / 212 用例全通过**（`23.279s`）
+- 云端构建实证：
+  - 失败对照：GitHub Actions Run `50748525050`（`npm ci` 报 `ERESOLVE`）
+  - 成功实证：GitHub Actions Run `50752208458`（`https://github.com/VGreenHand/snapset/actions/runs/50752208458`，Artifact `17417287446` `snapset-main-55e95d4-arm64-v8a`，全流程 `success`，耗时 `11m14s`）
+- 解压 APK 核对（`C:\Users\x\Desktop\snapset-main-55e95d4-arm64-v8a.apk`，`34,882,060` 字节）：
+  - SHA256：`7a6366827b6318b1c4a93a683d20f338b0448983cf8dd5f0c03af0302fbef2c0`（与 `.sha256` 一致）
+  - V2 签名证书 SHA-256：`fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`（与本机 `android/app/debug.keystore` 一致）
+- Obsidian 沉淀：`D:\Study\Project\my-doc\knowledge\10-Projects\SnapSet.md`、`D:\Study\Project\my-doc\knowledge\50-Insights\Expo云端CI打包与多机交接避坑.md`（`status: confirmed`）及 `50-Insights\INDEX.md`
+- 未验证项：`6bf5a36` 清理告警后未再额外跑一次 Actions；`v*` tag 自动发布 Release 链路待下次实际打 tag 时验证；真机实际覆盖安装云端 APK 待用户方便时自测。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，账本更新已写入但尚未自行 `git commit` / `git push`，待用户确认后以 `docs(ledger): 流水 25 — 同步 v0.3.10-m3、补齐云端 CI 打包与 react 依赖对齐` 提交推送。
