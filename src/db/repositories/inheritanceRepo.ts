@@ -39,6 +39,7 @@ export interface InheritedWeightResult {
 
 /** 其他训练周类型灰字提示查询的入参 */
 export interface QueryOtherWeekTypeHintInput {
+  exerciseId?: string;
   exercise: InheritanceExercise;
   weekTypeId: string;
   excludeSessionId?: string;
@@ -186,7 +187,8 @@ export async function queryOtherWeekTypeHint(
   db?: SQLiteDatabase
 ): Promise<string | null> {
   const database = db ?? (await getDatabase());
-  const exerciseId = (input.exercise as Partial<Pick<Exercise, 'id'>>).id;
+  const exerciseId =
+    input.exerciseId ?? (input.exercise as Partial<Pick<Exercise, 'id'>>).id;
   if (!exerciseId) {
     return null;
   }
@@ -330,7 +332,10 @@ export async function getExerciseSessionContext(
 
   let otherWeekTypeHint: string | null = null;
   if (inherited.weightKg == null && inherited.assistWeightKg == null) {
-    otherWeekTypeHint = await queryOtherWeekTypeHint(input, database);
+    otherWeekTypeHint = await queryOtherWeekTypeHint(
+      { ...input, exerciseId },
+      database
+    );
   }
 
   const blocks = await loadRecentSessionExercises(

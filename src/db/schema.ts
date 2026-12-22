@@ -298,6 +298,18 @@ CREATE INDEX IF NOT EXISTS ix_diagnostic_logs_created
   ON diagnostic_logs(id DESC);
 `;
 
+/**
+ * v5 迁移：补齐按动作查训练快照、按训练快照查训练组的缺失复合索引。
+ * 使用非部分复合索引（含 deleted_at），同时覆盖带/不带 deleted_at IS NULL 的查询。
+ * 全部使用 CREATE INDEX IF NOT EXISTS，可平滑升级已存在的 v1~v4 库。
+ */
+export const V5_MIGRATION_SQL = `
+CREATE INDEX IF NOT EXISTS ix_session_exercises_exercise
+  ON session_exercises(exercise_id, deleted_at, session_id);
+CREATE INDEX IF NOT EXISTS ix_sets_session_exercise
+  ON workout_sets(session_exercise_id, deleted_at, set_index);
+`;
+
 /** 模板相关表：不得出现任何重量列 */
 export const TEMPLATE_TABLE_NAMES = ['plans', 'plan_exercises', 'plan_exercise_targets'] as const;
 

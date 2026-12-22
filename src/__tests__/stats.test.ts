@@ -382,7 +382,7 @@ describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', ()
     });
   });
 
-  test('日历主要训练部位：按正式组频次降序、排除软删除，整场仅热身/未完成组时回退涉及动作肌群', async () => {
+  test('日历主要训练部位：按正式组频次降序、排除软删会话与组、保留已删动作历史，整场仅热身/未完成组时回退涉及动作肌群', async () => {
     const now = '2026-12-20T10:00:00.000Z';
     const sessionA = testUuid();
     const sessionB = testUuid();
@@ -448,16 +448,18 @@ describe('M3 训练日历 SQLite 集成与 1 万组性能基准（DoD #1）', ()
     const day20 = month.find((item) => item.localDate === '2026-12-20');
     const day21 = month.find((item) => item.localDate === '2026-12-21');
     expect(day20?.sessionCount).toBe(2);
-    // 胸 2 正式组、背 1 正式组；B 仅有已完成热身组（未完成组不计），回退取「肩」1 次；
-    // 软删会话 / 组 / 动作均不计；同频次「背」先于「肩」
-    expect(day20?.mainMuscleGroups).toEqual(['胸', '背', '肩']);
+    // 胸 2 正式组、背 1 正式组、已删动作（腿）1 正式组；B 仅有已完成热身组（未完成组不计），回退取「肩」1 次；
+    // 软删会话 / 软删组不计；已删动作历史保留（管后不毁前），数字与动作/肌群口径一致；同频次「背」→「肩」→「腿」
+    expect(day20?.workingSetCount).toBe(4);
+    expect(day20?.mainMuscleGroups).toEqual(['胸', '背', '肩', '腿']);
     expect(day21?.mainMuscleGroups).toEqual(['腿']);
 
     const day20Cards = await getDaySessionSummaries(db, '2026-12-20');
     expect(day20Cards.map((card) => card.sessionId)).toEqual([sessionA, sessionB]);
-    expect(
-      day20Cards.find((card) => card.sessionId === sessionA)?.mainMuscleGroups
-    ).toEqual(['胸', '背']);
+    const cardA = day20Cards.find((card) => card.sessionId === sessionA);
+    expect(cardA?.workingSetCount).toBe(4);
+    expect(cardA?.mainMuscleGroups).toEqual(['胸', '背', '腿']);
+    expect(cardA?.exerciseNames).toContain('软删动作');
     expect(
       day20Cards.find((card) => card.sessionId === sessionB)?.mainMuscleGroups
     ).toEqual(['肩']);

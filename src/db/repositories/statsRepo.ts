@@ -1,10 +1,10 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import {
-  computeExercisePRs,
   rankMuscleGroups,
   type ExerciseHistoryRow,
   type ExercisePRs,
+  type RepMaxWeightPR,
 } from '../../domain/stats';
 import type { Exercise, SessionStatus, SetType } from '../../types/domain';
 import { mapExerciseRow, type ExerciseRow } from './exerciseRepo';
@@ -87,6 +87,65 @@ const SET_DURATION_SQL = `CASE WHEN e.tracking_type = 'duration'
   THEN COALESCE(ws.duration_seconds, 0)
   ELSE 0 END`;
 
+/**
+ * 单组「次数」口径 SQL（图表 / PR 用，单侧动作为每侧次数）：
+ * 与 src/domain/stats.ts 的 getSetWorkingReps 完全一致：
+ * 优先取 reps；未填 reps 且为单侧动作时回落到左右侧次数的较大值。
+ */
+const WORKING_REPS_SQL = `(
+  CASE
+    WHEN ws.reps IS NOT NULL THEN ws.reps
+    WHEN e.is_unilateral = 1 AND (ws.reps_left IS NOT NULL OR ws.reps_right IS NOT NULL)
+      THEN MAX(COALESCE(ws.reps_left, 0), COALESCE(ws.reps_right, 0))
+    ELSE NULL
+  END
+)`;
+
+/** 历史时间顺序 tie-break SQL：与 compareRowsChronologically 一致 */
+const CHRONO_ORDER_SQL = `s.local_date ASC, COALESCE(s.started_at, '') ASC, s.id ASC, ws.set_index ASC, COALESCE(ws.created_at, '') ASC, ws.id ASC`;
+
+interface ExerciseUsageSqlRow {
+  exercise_id: string;
+  working_set_count: number;
+  last_trained_local_date: string | null;
+}
+
+interface SingleSetPRSqlRow {
+  exercise_id: string;
+  pr_kind: 'max_weight' | 'longest_set' | 'min_assist' | 'max_reps';
+  weight_kg: number | null;
+  working_reps: number | null;
+  duration_seconds: number | null;
+  assist_weight_kg: number | null;
+  local_date: string;
+}
+
+interface SessionPRSqlRow {
+  exercise_id: string;
+  pr_kind: 'max_volume' | 'max_session_duration';
+  session_id: string;
+  local_date: string;
+  metric_value: number;
+}
+
+interface RepMaxPRSqlRow {
+  exercise_id: string;
+  reps: number;
+  weight_kg: number;
+  local_date: string;
+}
+
+function emptyExercisePRs(): ExercisePRs {
+  return {
+    maxWeight: null,
+    maxVolume: null,
+    maxWeightByReps: [],
+    longestSet: null,
+    maxSessionDuration: null,
+    minAssist: null,
+    maxReps: null,
+  };
+}
 interface MonthlyCalendarSqlRow {
   local_date: string;
   session_count: number;
@@ -163,7 +222,8 @@ function parseMuscleCounts(
  * 训练日志数、正式组数、总容量、总计时、计划名摘要与主要训练部位；
  * 主要训练部位按每场训练的正式组数聚合（去重、降序），若某场无已完成正式组
  * 则回退取该场已完成（is_completed = 1）且非软删除训练组涉及动作的肌群；
- * 未完成组不参与动作名与肌群统计；软删除会话 / 训练组 / 动作一律排除。
+ * 未完成组不参与动作名与肌群统计；软删除会话与软删除训练组排除，
+ * 已软删除动作的历史记录按「管后不毁前」口径完整保留，与组数 / 容量口径一致。
  * 无训练日志的日期不返回。
  */
 export async function getMonthlyCalendar(
@@ -193,7 +253,6 @@ export async function getMonthlyCalendar(
         AND ws.set_type = 'normal'
        JOIN exercises e
          ON e.id = ws.exercise_id
-        AND e.deleted_at IS NULL
        GROUP BY ws.session_id, ms.local_date, e.muscle_group
      ),
      fallback_session_muscle AS (
@@ -209,7 +268,6 @@ export async function getMonthlyCalendar(
         AND ws.is_completed = 1
        JOIN exercises e
          ON e.id = ws.exercise_id
-        AND e.deleted_at IS NULL
        WHERE NOT EXISTS (
          SELECT 1 FROM working_session_muscle wsm WHERE wsm.session_id = ms.id
        )
@@ -330,7 +388,7 @@ export async function getDaySessionSummaries(
        ON ws.session_id = s.id
       AND ws.deleted_at IS NULL
       AND ws.is_completed = 1
-     JOIN exercises e ON e.id = ws.exercise_id AND e.deleted_at IS NULL
+     JOIN exercises e ON e.id = ws.exercise_id
      LEFT JOIN session_exercises se ON se.id = ws.session_exercise_id
      WHERE s.local_date = ?
        AND s.deleted_at IS NULL
@@ -523,7 +581,12 @@ export async function getExerciseHistoryRows(
 
 /**
  * 所有未删除动作（含归档，归档仍参与历史曲线）及其最高 PR 摘要，用于统计页「动作曲线」列表。
- * 固定两条查询：动作列表 + 全部历史已完成训练组；PR 由纯函数 computeExercisePRs 汇总，无 N+1。
+ *
+ * 单库逻辑冷热分层（热路径）：
+ * - 不再拉取全库原始 workout_sets 到 JS 内存；
+ * - 全部 PR 极值、正式组计数与最近训练日期均在 SQLite 侧通过聚合 / 窗口函数下推完成，
+ *   只返回轻量摘要行（冷明细仅在单动作详情页调用 getExerciseHistoryRows 按需读取）。
+ * - 极值与并列规则与 src/domain/stats.ts 的 computeExercisePRs 严格一致（并列取更早记录）。
  */
 export async function listExercisesWithPRSummary(
   db: SQLiteDatabase
@@ -533,58 +596,271 @@ export async function listExercisesWithPRSummary(
      WHERE deleted_at IS NULL
      ORDER BY sort_order ASC, name ASC`
   );
-  const historyRows = await db.getAllAsync<ExerciseHistorySqlRow>(
-    `SELECT ${EXERCISE_HISTORY_COLUMNS_SQL}
+  if (exerciseRows.length === 0) {
+    return [];
+  }
+
+  // 1) 每个动作的正式组数与最近训练日期（最近日期沿用既定口径：含已完成热身组）
+  const usageRows = await db.getAllAsync<ExerciseUsageSqlRow>(
+    `SELECT
+       ws.exercise_id AS exercise_id,
+       SUM(CASE WHEN ws.set_type = 'normal' THEN 1 ELSE 0 END) AS working_set_count,
+       MAX(s.local_date) AS last_trained_local_date
      FROM workout_sets ws
      JOIN workout_sessions s ON s.id = ws.session_id
      JOIN exercises e ON e.id = ws.exercise_id
-     LEFT JOIN week_types wt ON wt.id = s.week_type_id
      WHERE e.deleted_at IS NULL
        AND ws.is_completed = 1
        AND ws.deleted_at IS NULL
        AND s.deleted_at IS NULL
-     ORDER BY ws.exercise_id ASC,
-              s.local_date ASC,
-              s.started_at ASC,
-              ws.set_index ASC,
-              ws.created_at ASC,
-              ws.id ASC`
+     GROUP BY ws.exercise_id`
   );
 
-  const rowsByExercise = new Map<string, ExerciseHistoryRow[]>();
-  for (const row of historyRows) {
-    const mapped = mapExerciseHistoryRow(row);
-    const list = rowsByExercise.get(mapped.exerciseId);
-    if (list) {
-      list.push(mapped);
-    } else {
-      rowsByExercise.set(mapped.exerciseId, [mapped]);
+  // 2) 单组类 PR：maxWeight / longestSet / minAssist / maxReps
+  const singleSetPRRows = await db.getAllAsync<SingleSetPRSqlRow>(
+    `WITH working_sets AS (
+       SELECT
+         ws.exercise_id AS exercise_id,
+         e.tracking_type AS tracking_type,
+         ws.weight_kg AS weight_kg,
+         ws.duration_seconds AS duration_seconds,
+         ws.assist_weight_kg AS assist_weight_kg,
+         ${WORKING_REPS_SQL} AS working_reps,
+         s.local_date AS local_date,
+         s.started_at AS started_at,
+         s.id AS session_id,
+         ws.set_index AS set_index,
+         ws.created_at AS created_at,
+         ws.id AS set_id
+       FROM workout_sets ws
+       JOIN workout_sessions s ON s.id = ws.session_id
+       JOIN exercises e ON e.id = ws.exercise_id
+       WHERE e.deleted_at IS NULL
+         AND ${WORKING_SET_FILTER_SQL}
+         AND s.deleted_at IS NULL
+     ),
+     ranked_max_weight AS (
+       SELECT
+         exercise_id, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date,
+         ROW_NUMBER() OVER (
+           PARTITION BY exercise_id
+           ORDER BY weight_kg DESC, (working_reps IS NULL) ASC, working_reps DESC,
+                    local_date ASC, COALESCE(started_at, '') ASC, session_id ASC,
+                    set_index ASC, COALESCE(created_at, '') ASC, set_id ASC
+         ) AS rn
+       FROM working_sets
+       WHERE tracking_type = 'weight_reps' AND weight_kg IS NOT NULL
+     ),
+     ranked_longest_set AS (
+       SELECT
+         exercise_id, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date,
+         ROW_NUMBER() OVER (
+           PARTITION BY exercise_id
+           ORDER BY duration_seconds DESC,
+                    local_date ASC, COALESCE(started_at, '') ASC, session_id ASC,
+                    set_index ASC, COALESCE(created_at, '') ASC, set_id ASC
+         ) AS rn
+       FROM working_sets
+       WHERE tracking_type = 'duration' AND duration_seconds IS NOT NULL
+     ),
+     ranked_min_assist AS (
+       SELECT
+         exercise_id, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date,
+         ROW_NUMBER() OVER (
+           PARTITION BY exercise_id
+           ORDER BY assist_weight_kg ASC, (working_reps IS NULL) ASC, working_reps DESC,
+                    local_date ASC, COALESCE(started_at, '') ASC, session_id ASC,
+                    set_index ASC, COALESCE(created_at, '') ASC, set_id ASC
+         ) AS rn
+       FROM working_sets
+       WHERE tracking_type = 'assist_reps' AND assist_weight_kg IS NOT NULL
+     ),
+     ranked_max_reps AS (
+       SELECT
+         exercise_id, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date,
+         ROW_NUMBER() OVER (
+           PARTITION BY exercise_id
+           ORDER BY working_reps DESC, (assist_weight_kg IS NULL) ASC, assist_weight_kg ASC,
+                    local_date ASC, COALESCE(started_at, '') ASC, session_id ASC,
+                    set_index ASC, COALESCE(created_at, '') ASC, set_id ASC
+         ) AS rn
+       FROM working_sets
+       WHERE tracking_type = 'assist_reps' AND working_reps IS NOT NULL
+     )
+     SELECT exercise_id, 'max_weight' AS pr_kind, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date
+       FROM ranked_max_weight WHERE rn = 1
+     UNION ALL
+     SELECT exercise_id, 'longest_set' AS pr_kind, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date
+       FROM ranked_longest_set WHERE rn = 1
+     UNION ALL
+     SELECT exercise_id, 'min_assist' AS pr_kind, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date
+       FROM ranked_min_assist WHERE rn = 1
+     UNION ALL
+     SELECT exercise_id, 'max_reps' AS pr_kind, weight_kg, working_reps, duration_seconds, assist_weight_kg, local_date
+       FROM ranked_max_reps WHERE rn = 1`
+  );
+
+  // 3) 会话聚合类 PR：maxVolume / maxSessionDuration
+  const sessionPRRows = await db.getAllAsync<SessionPRSqlRow>(
+    `WITH session_agg AS (
+       SELECT
+         ws.exercise_id AS exercise_id,
+         e.tracking_type AS tracking_type,
+         s.id AS session_id,
+         s.local_date AS local_date,
+         s.started_at AS started_at,
+         ROUND(SUM(${SET_VOLUME_SQL}), 2) AS total_volume_kg,
+         SUM(${SET_DURATION_SQL}) AS total_duration_seconds
+       FROM workout_sets ws
+       JOIN workout_sessions s ON s.id = ws.session_id
+       JOIN exercises e ON e.id = ws.exercise_id
+       WHERE e.deleted_at IS NULL
+         AND ${WORKING_SET_FILTER_SQL}
+         AND s.deleted_at IS NULL
+         AND e.tracking_type IN ('weight_reps', 'duration')
+       GROUP BY ws.exercise_id, e.tracking_type, s.id
+     ),
+     ranked_max_volume AS (
+       SELECT
+         exercise_id, session_id, local_date, total_volume_kg AS metric_value,
+         ROW_NUMBER() OVER (
+           PARTITION BY exercise_id
+           ORDER BY total_volume_kg DESC, local_date ASC, COALESCE(started_at, '') ASC, session_id ASC
+         ) AS rn
+       FROM session_agg
+       WHERE tracking_type = 'weight_reps'
+     ),
+     ranked_max_duration AS (
+       SELECT
+         exercise_id, session_id, local_date, total_duration_seconds AS metric_value,
+         ROW_NUMBER() OVER (
+           PARTITION BY exercise_id
+           ORDER BY total_duration_seconds DESC, local_date ASC, COALESCE(started_at, '') ASC, session_id ASC
+         ) AS rn
+       FROM session_agg
+       WHERE tracking_type = 'duration'
+     )
+     SELECT exercise_id, 'max_volume' AS pr_kind, session_id, local_date, metric_value
+       FROM ranked_max_volume WHERE rn = 1
+     UNION ALL
+     SELECT exercise_id, 'max_session_duration' AS pr_kind, session_id, local_date, metric_value
+       FROM ranked_max_duration WHERE rn = 1`
+  );
+
+  // 4) 同次数最大负重 PR：maxWeightByReps
+  const repMaxRows = await db.getAllAsync<RepMaxPRSqlRow>(
+    `WITH rep_sets AS (
+       SELECT
+         ws.exercise_id AS exercise_id,
+         ${WORKING_REPS_SQL} AS working_reps,
+         ws.weight_kg AS weight_kg,
+         s.local_date AS local_date,
+         ROW_NUMBER() OVER (
+           PARTITION BY ws.exercise_id, ${WORKING_REPS_SQL}
+           ORDER BY ws.weight_kg DESC, ${CHRONO_ORDER_SQL}
+         ) AS rn
+       FROM workout_sets ws
+       JOIN workout_sessions s ON s.id = ws.session_id
+       JOIN exercises e ON e.id = ws.exercise_id
+       WHERE e.deleted_at IS NULL
+         AND ${WORKING_SET_FILTER_SQL}
+         AND s.deleted_at IS NULL
+         AND e.tracking_type = 'weight_reps'
+         AND ws.weight_kg IS NOT NULL
+         AND ${WORKING_REPS_SQL} IS NOT NULL
+     )
+     SELECT exercise_id, working_reps AS reps, weight_kg, local_date
+     FROM rep_sets
+     WHERE rn = 1
+     ORDER BY exercise_id ASC, working_reps ASC`
+  );
+
+  const usageByExercise = new Map<string, ExerciseUsageSqlRow>();
+  for (const row of usageRows) {
+    usageByExercise.set(row.exercise_id, row);
+  }
+
+  const prsByExercise = new Map<string, ExercisePRs>();
+  const getOrCreatePRs = (exerciseId: string): ExercisePRs => {
+    let prs = prsByExercise.get(exerciseId);
+    if (!prs) {
+      prs = emptyExercisePRs();
+      prsByExercise.set(exerciseId, prs);
+    }
+    return prs;
+  };
+
+  for (const row of singleSetPRRows) {
+    const prs = getOrCreatePRs(row.exercise_id);
+    if (row.pr_kind === 'max_weight' && row.weight_kg != null) {
+      prs.maxWeight = {
+        weightKg: Number(row.weight_kg),
+        reps: row.working_reps == null ? null : Number(row.working_reps),
+        localDate: row.local_date,
+      };
+    } else if (row.pr_kind === 'longest_set' && row.duration_seconds != null) {
+      prs.longestSet = {
+        durationSeconds: Number(row.duration_seconds),
+        localDate: row.local_date,
+      };
+    } else if (row.pr_kind === 'min_assist' && row.assist_weight_kg != null) {
+      prs.minAssist = {
+        assistWeightKg: Number(row.assist_weight_kg),
+        reps: row.working_reps == null ? null : Number(row.working_reps),
+        localDate: row.local_date,
+      };
+    } else if (row.pr_kind === 'max_reps' && row.working_reps != null) {
+      prs.maxReps = {
+        reps: Number(row.working_reps),
+        assistWeightKg:
+          row.assist_weight_kg == null ? null : Number(row.assist_weight_kg),
+        localDate: row.local_date,
+      };
     }
   }
 
-  const result: ExerciseWithPRSummary[] = [];
-  for (const exerciseRow of exerciseRows) {
-    const exercise = mapExerciseRow(exerciseRow);
-    const rows = rowsByExercise.get(exercise.id) ?? [];
-    let workingSetCount = 0;
-    let lastTrainedLocalDate: string | null = null;
-    for (const row of rows) {
-      if (row.deletedAt != null || !row.isCompleted) {
-        continue;
-      }
-      if (!row.isWarmup) {
-        workingSetCount += 1;
-      }
-      if (lastTrainedLocalDate == null || row.localDate > lastTrainedLocalDate) {
-        lastTrainedLocalDate = row.localDate;
-      }
+  for (const row of sessionPRRows) {
+    const prs = getOrCreatePRs(row.exercise_id);
+    if (row.pr_kind === 'max_volume') {
+      prs.maxVolume = {
+        volumeKg: Number(row.metric_value ?? 0),
+        sessionId: row.session_id,
+        localDate: row.local_date,
+      };
+    } else if (row.pr_kind === 'max_session_duration') {
+      prs.maxSessionDuration = {
+        totalDurationSeconds: Number(row.metric_value ?? 0),
+        sessionId: row.session_id,
+        localDate: row.local_date,
+      };
     }
-    result.push({
-      exercise,
-      prs: computeExercisePRs(rows, exercise.trackingType, exercise.isUnilateral),
-      workingSetCount,
-      lastTrainedLocalDate,
+  }
+
+  const repMaxByExercise = new Map<string, RepMaxWeightPR[]>();
+  for (const row of repMaxRows) {
+    let list = repMaxByExercise.get(row.exercise_id);
+    if (!list) {
+      list = [];
+      repMaxByExercise.set(row.exercise_id, list);
+    }
+    list.push({
+      reps: Number(row.reps),
+      weightKg: Number(row.weight_kg),
+      localDate: row.local_date,
     });
   }
-  return result;
+  for (const [exerciseId, list] of repMaxByExercise.entries()) {
+    getOrCreatePRs(exerciseId).maxWeightByReps = list;
+  }
+
+  return exerciseRows.map((exerciseRow) => {
+    const exercise = mapExerciseRow(exerciseRow);
+    const usage = usageByExercise.get(exercise.id);
+    return {
+      exercise,
+      prs: prsByExercise.get(exercise.id) ?? emptyExercisePRs(),
+      workingSetCount: Number(usage?.working_set_count ?? 0),
+      lastTrainedLocalDate: usage?.last_trained_local_date ?? null,
+    };
+  });
 }

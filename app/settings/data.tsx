@@ -35,6 +35,7 @@ import {
   buildDiagnosticLogText,
   countDiagnosticLogs,
   listDiagnosticLogs,
+  logDiagnostic,
   type DiagnosticLogEntry,
 } from '../../src/services/logger';
 import {
@@ -156,9 +157,28 @@ async function loadLocalCounts(): Promise<LocalCounts> {
   };
 }
 
+const PRE_IMPORT_BACKUP_FILE_NAME = 'snapset-pre-import-backup.json';
+
+/** 导入前自动留底本地 JSON 快照，优先 document 目录，不可用时回退 cache；失败仅记日志不阻断导入 */
+async function savePreImportSafetyBackup(): Promise<void> {
+  try {
+    const snapshot = await exportFullBackup();
+    const json = JSON.stringify(snapshot);
+    const targetDir = Paths.document ?? Paths.cache;
+    const file = new File(targetDir, PRE_IMPORT_BACKUP_FILE_NAME);
+    file.create({ overwrite: true, intermediates: true });
+    await file.write(json);
+  } catch (error) {
+    void logDiagnostic(
+      'backup_pre_import_snapshot_failed',
+      { error: describeError(error) },
+      'warn'
+    );
+  }
+}
+
 async function reloadStore(): Promise<void> {
-  useWorkoutStore.setState({ initialized: false });
-  await useWorkoutStore.getState().bootstrap();
+  await useWorkoutStore.getState().reloadFromDatabase();
 }
 
 /**
@@ -397,6 +417,7 @@ export default function DataBackupScreen() {
     }
     setImporting(true);
     try {
+      await savePreImportSafetyBackup();
       const result = await importFullBackup(undefined, pendingImport.payload);
       setPendingImport(null);
       await reloadStore();

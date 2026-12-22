@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { Dimensions, Platform } from 'react-native';
 
-import { getDatabase } from '../db/database';
+import { getDatabase, runSerializedDbWrite } from '../db/database';
 import { nowIso } from '../db/ids';
 
 /**
@@ -126,7 +126,6 @@ export async function logDiagnostic(
   db?: SQLiteDatabase
 ): Promise<void> {
   try {
-    const database = db ?? (await getDatabase());
     const createdAt = nowIso();
     const safeEvent = sanitizeString(event, 80);
     const safeLevel: DiagnosticLogLevel =
@@ -141,7 +140,7 @@ export async function logDiagnostic(
       detailText = sanitizeString(serialized ?? 'null', MAX_DETAIL_LENGTH);
     }
 
-    const run = async (): Promise<void> => {
+    const writeRows = async (database: SQLiteDatabase): Promise<void> => {
       await database.runAsync(
         `INSERT INTO ${DIAGNOSTIC_LOG_TABLE} (created_at, level, event, message, detail)
          VALUES (?, ?, ?, ?, ?)`,
@@ -156,9 +155,13 @@ export async function logDiagnostic(
       );
     };
 
-    // 不开启事务：诊断日志可能与其他落盘事务并发触发，顺序执行两条语句即可，
-    // 避免在单连接上与主流程事务嵌套冲突；裁剪失败也不影响主流程。
-    await run();
+    // 生产单例连接走串行写队列，防止日志写入插队钻入主流程事务或造成乱序穿插；
+    // 测试显式传入 db 时直接复用传入连接，不破坏既有单测。
+    if (db) {
+      await writeRows(db);
+    } else {
+      await runSerializedDbWrite(writeRows);
+    }
   } catch {
     // 诊断日志绝不能影响记组 / 训练主流程
   }

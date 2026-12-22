@@ -10,7 +10,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDatabase } from '../../../src/db/database';
-import { getExerciseById } from '../../../src/db/repositories/exerciseRepo';
+import { getExerciseByIdIncludingDeleted } from '../../../src/db/repositories/exerciseRepo';
 import { getExerciseHistoryRows } from '../../../src/db/repositories/statsRepo';
 import {
   buildExerciseChartSeries,
@@ -427,7 +427,7 @@ export default function ExerciseStatsScreen() {
       try {
         const db = await getDatabase();
         const [foundExercise, history] = await Promise.all([
-          getExerciseById(exerciseId, db),
+          getExerciseByIdIncludingDeleted(exerciseId, db),
           getExerciseHistoryRows(db, exerciseId),
         ]);
         if (cancelled) {
@@ -620,6 +620,7 @@ export default function ExerciseStatsScreen() {
               <Tag label="单侧动作" tone="accent" />
             ) : null}
             {exercise.isArchived ? <Tag label="已归档" tone="warmup" /> : null}
+            {exercise.deletedAt != null ? <Tag label="已删除" tone="neutral" /> : null}
           </View>
         </View>
 

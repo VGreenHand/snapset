@@ -6,6 +6,17 @@ import { ensureSeedExercises } from './seedExercises';
 export const DATABASE_NAME = 'snapset.db';
 
 let databasePromise: Promise<SQLiteDatabase> | null = null;
+/** 单连接串行写队列：避免并发事务或无事务写入插队钻入主流程事务 */
+let writeQueue: Promise<void> = Promise.resolve();
+
+function enqueueDbWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(task, task);
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 async function openAndPrepare(): Promise<SQLiteDatabase> {
   const db = await openDatabaseAsync(DATABASE_NAME);
@@ -35,22 +46,40 @@ export async function getDatabase(): Promise<SQLiteDatabase> {
 }
 
 /**
+ * 在单连接串行写队列中执行无显式事务的写操作（如诊断日志写入与滚动裁剪），
+ * 与 `withTransactionAsync` 互斥排队，防止 SQL 语句钻入正在进行的主流程事务。
+ */
+export async function runSerializedDbWrite<T>(
+  task: (db: SQLiteDatabase) => Promise<T>
+): Promise<T> {
+  const db = await getDatabase();
+  return enqueueDbWrite(() => task(db));
+}
+
+/**
  * 在 SQLite 事务内执行任务并返回结果；回调抛错时整体回滚。
+ * 通过进程内串行写队列进入事务，确保单连接上绝不并发重叠两个事务。
  * 记组等写操作必须走这里，保证「事务内立即落盘」。
  */
 export async function withTransactionAsync<T>(
   task: (db: SQLiteDatabase) => Promise<T>
 ): Promise<T> {
   const db = await getDatabase();
-  let result: T | undefined;
-  await db.withTransactionAsync(async () => {
-    result = await task(db);
+  return enqueueDbWrite(async () => {
+    let result: T | undefined;
+    await db.withTransactionAsync(async () => {
+      result = await task(db);
+    });
+    return result as T;
   });
-  return result as T;
 }
 
-/** 关闭连接（主要用于开发调试与重置） */
+/** 关闭连接（主要用于开发调试与重置）；先等待串行写队列排空 */
 export async function closeDatabase(): Promise<void> {
+  const pendingQueue = writeQueue;
+  writeQueue = Promise.resolve();
+  await pendingQueue.catch(() => undefined);
+
   if (!databasePromise) {
     return;
   }

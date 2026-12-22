@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，已完成远端 Issue #1 全部 5 项真机反馈修复（倒计时内联进 L3 + 大屏降级纯看表、统计页动作曲线默认开启「仅看已练过」+ 7 大肌群分组默认折叠、通知栏休息提醒 `autoDismiss` + 按标记清理 + 前台不堆积、抽取共享 `ExercisePickerSheet` 支持训练中新建自定义动作）并补齐单测与 `CHANGELOG.md`，准备发布 `v0.3.11-m3`（来源：流水 26）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（`v0.3.11-m3` 待外层提交打标签触发云端打包并做真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 26）
-- 最近刷新：流水 26（来源：流水 26）
-- 最新基线：代码待外层提交（基于 `f5d31c6` + Issue #1 修复未提交改动）；本机 `npm run typecheck` 退出码 `0`、`npm test -- --runInBand` **23 套件 / 222 用例**全通过（`10.558s`）（来源：流水 26）
-- 下一步：由外层提交当前改动并打标签 `v0.3.11-m3` 推送至 `origin/main` 触发 GitHub Actions 云端打包 Release，随后真机覆盖安装复核 5 项修复；待 DuckDNS 子域名与高位端口（如 `:8443`）就绪后按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（亦可先做无需服务器的 M4 代码与单测；进入前保持先讨论确认再动手）（来源：流水 26）
-- 阻塞项 / 去向：无（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备，不阻塞真机复核或 M4 离线代码开发）（来源：流水 26）
+- 当前阶段 / 任务：M3 已验收，已完成第一、二、三批底层稳定性、数据库性能与模块化优化（任务 1–6，来源：流水 27–29）并统一提交推送、打标发布 `v0.3.12-m3` 真机测试包（来源：流水 30）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（`v0.3.12-m3` 含第一、二、三批改动，已推送远端并触发云端打包发布，待真机长期记录实测验收）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 30）
+- 最近刷新：流水 30（来源：流水 30）
+- 最新基线：基于 `d912391` 统一提交前三批改动与发版说明并打标 `v0.3.12-m3` 推送 `origin`；本机 `npm run typecheck` 退出码 `0`、并发 `npm test` **30 套件 / 250 用例**全通过（`16.269s`）（来源：流水 30）
+- 下一步：从 GitHub Release 下载安装 `v0.3.12-m3` 真机测试包，进行一段时间的真实训练记录实测并验收前三批优化；待工作流进一步稳定且 DuckDNS 子域名与服务器高位端口准备好后再启动 M4（来源：流水 30）
+- 阻塞项 / 去向：无（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备，且当前计划先通过真机实测稳定工作流再启动 M4）（来源：流水 30）
 
 ## 2. 里程碑任务清单
 
@@ -922,3 +922,166 @@
 ### 交接说明
 
 - 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`；外层确认后可一并提交代码改动与 `docs/PROGRESS.md` / `CHANGELOG.md`，并打 `v0.3.11-m3` 标签推送至 `origin/main` 触发远端自动打包发布。
+
+## 流水 27 — 2026-12-22 第一批稳定性与数据安全底座加固（任务 1 + 2 + 3）
+
+**类型**：实现方收尾（第一批 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+基于全仓深度体检与用户提供的真机诊断日志（`Android 16 / API 36`、`320dp`、`fontScale=1.3`、573 条事件），经用户确认后在不改变既有界面布局与操作习惯的前提下落地第一批（任务 1 + 2 + 3）：
+
+- **任务 1（SQLite 串行队列、通知队列防抖、全局唯一倒计时监听与 Store 防重原子化）**：
+  - `src/db/database.ts`：新增进程内 `writeQueue` 串行队列与 `runSerializedDbWrite`，`withTransactionAsync` 全量串行化，`closeDatabase` 先排空队列再关闭连接。
+  - `src/services/logger.ts`：`logDiagnostic` 未传外部 `db` 时统一走 `runSerializedDbWrite`，消除诊断日志钻入主流程事务与乱序穿插。
+  - `src/services/restTimer.ts`：抽出无锁 `cancelRestNotificationsUnlocked`，`cancelRestNotifications` 与 `cancelRestNotification` 全部收口入 `notificationQueue`；`scheduleRestNotification` 新增可选 `{ debounceMs }` 合并连点调时长（`cancel` 时同步撤销待发防抖）。
+  - `app/_layout.tsx`、`app/workout/[id].tsx`、`app/workout/exercise/[sessionExerciseId].tsx`：将 1s `setInterval` ticker 与 `AppState` 回前台对齐/日志/清理残留通知收口至 `RootLayout` 全局唯一实例，移除 L2/L3 重复监听器与双倍 `rest_foreground_resync` 日志。
+  - `src/store/workoutStore.ts`、`src/db/repositories/sessionRepo.ts`、`src/db/repositories/setRepo.ts`：`addSessionExercise` / `addSet` 支持复用外部 `db`；`startBlankWorkout` / `startSoloWorkout` / `startWorkoutFromPlan` 增加 `activeSession` + in-flight 防重锁并打包进单次事务；`completeSet` 增加 `completingSetIds` 并发防重；`adjustRest` / `setRestDuration` 启用 `debounceMs: 200`；`finishWorkout` / `discardWorkout` 原子化并补清 `inheritanceBySessionExercise`；新增静默 `reloadFromDatabase`。
+  - `src/__tests__/helpers/nodeSqliteAdapter.ts`：新增 `strictNoNestedTransactions` 选项用于仿真真机单连接并发事务崩溃。
+- **任务 2（备份剥离运行态、跨设备唯一键冲突合并、导入前留底与万组提速）**：
+  - `src/domain/backup.ts`：从 `APP_SETTINGS_EXPORT_WHITELIST` 剥离 `active_session_id` / `rest_end_timestamp` / `rest_start_timestamp` / `rest_session_id`（保留 `auto_open_rest_modal` 等持久化设置）；新增 `LEGACY_IGNORED_APP_SETTING_KEYS` 在导入校验时静默忽略旧备份运行态键；优化 `validateBackupRow` / `validateColumnValue` 热路径（预计算 `BACKUP_TABLE_COLUMN_ENTRIES`、延迟构造错误前缀、减少 `Object.keys` / `Object.entries` 分配）。
+  - `src/db/repositories/backupRepo.ts`：新增 `week_types.code` 跨设备冲突重映射（透明回填 `plan_exercise_targets`、`workout_sessions` 与 `app_settings`）及 `plan_exercise_targets` 活跃唯一对 `(plan_exercise_id, week_type_id)` LWW 合并（预览/导入共用同一套分类逻辑）；新增 `runBatchInserts` 多行批量 `INSERT`（生产路径走 `withTransactionAsync` 串行队列）。
+  - `app/settings/data.tsx`：导入确认前自动留底本地快照 `snapset-pre-import-backup.json`（优先 `Paths.document`、回退 `Paths.cache`）；导入后改用 `reloadFromDatabase()` 静默重载，不再产生虚假冷启动日志。
+- **任务 3（训练快照语义保护、重复动作隔离与孤儿数据清理）**：
+  - `src/db/repositories/settingsRepo.ts` & `src/store/workoutStore.ts`：新增仅本地运行态 `active_adhoc_exercise_ids`，在 `addExerciseToSession` 持久化手动临时加入的动作快照 id。
+  - `src/db/repositories/sessionRepo.ts`：`discardSession` 与 `softDeleteSession` 同事务级联软删 `session_exercises`；`switchSessionWeekType` 跳过计划外临时动作不清空/删组；`syncActiveSessionFromPlan` 步骤 `(d)` 保护 `active_adhoc_exercise_ids` 不误删手加动作；`findLastUnworkedExerciseIdsForPlan` 修正 `status = 'done'` 与 `COALESCE(week_type_id, plain) = ?`。
+  - `src/domain/workout.ts`：`computeFollowForwardUpdates` 在双方含 `sessionExerciseId` 时按动作快照隔离，防止同会话重复动作串改。
+  - `src/db/repositories/inheritanceRepo.ts`：`queryOtherWeekTypeHint` 支持显式 `input.exerciseId`。
+  - `src/db/repositories/planRepo.ts`：`addPlanExercise` 查询全部未删除 `week_types`（含自定义周类型）写入默认正交目标。
+
+### 证据指针
+
+- 基线提交：`d912391`（本条改动尚未提交）
+- 修改文件（17 个，另加本账本）：`app/_layout.tsx`、`app/settings/data.tsx`、`app/workout/[id].tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/__tests__/helpers/nodeSqliteAdapter.ts`、`src/db/database.ts`、`src/db/repositories/{backupRepo,inheritanceRepo,planRepo,sessionRepo,setRepo,settingsRepo}.ts`、`src/domain/{backup,workout}.ts`、`src/services/{logger,restTimer}.ts`、`src/store/workoutStore.ts`
+- 新增文件（1 个）：`src/__tests__/batch1.stability-and-semantics.test.ts`（12 条回归用例）
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 并发全量单测（与 CI 一致）：`npm test` → 退出码 `0`，**24 套件 / 234 用例全通过**（`16.751s`，含 `backup.test.ts` 10,000 组导入 ≤ 5s 基准）
+- 串行全量单测：`npm test -- --runInBand` → 退出码 `0`，**24 套件 / 234 用例全通过**（`7.859s`）
+- 术语扫描：`app/` 与 `src/`（排除 `__tests__`）无 `GLOSSARY.md` `_Avoid_` 禁用词违规
+- 未验证项：
+  1. Android 真机覆盖安装后复核全局单倒计时监听（切前后台不再重复两条 `rest_foreground_resync`）、连点 `+30s / -30s` 防抖手感、以及训练中临时加动作切换周类型/同步计划的真实交互；
+  2. GitHub Actions 云端 CI 并发 `npm test` 与 APK 打包待外层提交推送后复核。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`；待外层确认验收后统一提交。后续可按既定路线在合适时机进入第二批（任务 4 单库逻辑冷热分层与 Schema v5 索引 + 任务 6 UI 交互自动测试护城河）。
+
+## 流水 28 — 2026-12-22 第二批数据库冷热分层、Schema v5 索引与高风险 UI 交互测试护城河（任务 4 + 6）
+
+**类型**：实现方收尾（第二批 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+经用户确认「管后不毁前」软删除口径、同意安装仅开发期 UI 测试依赖包，并基于当前工作区（含流水 27 第一批未提交改动）分块落地并验证第二批（任务 4 + 任务 6）：
+
+- **任务 4（单库逻辑冷热分层、Schema v5 索引、N+1 消除与软删除口径统一）**：
+  - `src/db/schema.ts`、`src/db/migrations.ts`：新增幂等 `V5_MIGRATION_SQL`，创建两条非部分复合索引 `ix_session_exercises_exercise`（`exercise_id, deleted_at, session_id`）与 `ix_sets_session_exercise`（`session_exercise_id, deleted_at, set_index`）；注册 v5 迁移（`LATEST_SCHEMA_VERSION === 5`）。
+  - `src/db/repositories/exerciseRepo.ts`、`src/db/repositories/sessionRepo.ts`、`src/db/repositories/planRepo.ts`：新增 `getExerciseByIdIncludingDeleted` 与 500 分片批量查询 `listExercisesByIds`；将 `getSessionReview`（`includeDeleted: true`）与 `getPlanWithDetails`（`includeDeleted: false`）从循环单查改为批量一次查询，消除 N+1 并保持原有顺序与契约。
+  - `src/db/repositories/statsRepo.ts`：`listExercisesWithPRSummary` 改造成 SQLite 侧 4 条紧凑聚合 / 窗口函数查询（热路径），不再将全库原始 `workout_sets` 拉进 JS 内存；完整对齐 `WORKING_REPS_SQL`、`CHRONO_ORDER_SQL`、热身组排除 / 最近日期包含已完成热身组、0kg 有效及并列取更早等规则；`getExerciseHistoryRows` 保留为单动作详情页按需读取的冷明细查询。
+  - 统一软删除「管后不毁前」口径：`statsRepo.ts` 的 `getMonthlyCalendar` 与 `getDaySessionSummaries` 移除肌群 / 动作名关联处的 `AND e.deleted_at IS NULL`（软删会话与软删组仍排除，与组数 / 容量 / 时长口径一致）；`app/stats/exercise/[id].tsx` 改用 `getExerciseByIdIncludingDeleted`，并在 `exercise.deletedAt != null` 时显示中性 `已删除` 标签。
+  - 测试：`src/__tests__/migrations.test.ts` 升级至 v5 并验证 `v4 -> v5`、索引存在与幂等；`src/__tests__/stats.test.ts` 同步更新为「管后不毁前」断言（`['胸', '背', '肩', '腿']`）；新增 `src/__tests__/batch2.scalability-and-parity.test.ts`（规避 `.gitignore` 的 `*.db-*` 规则），在 10,000 组数据集上验证 `EXPLAIN QUERY PLAN` 命中两条 v5 索引、SQLite 下推与旧 JS `computeExercisePRs` 逐字段 100% 对拍一致、N+1 查询次数恒定与软删除口径统一。
+- **任务 6（高风险 UI 交互与状态流集成测试护城河）**：
+  - `package.json`、`package-lock.json`：仅在 `devDependencies` 安装 `@testing-library/react-native@^14.1.1` 与 `react-test-renderer@^19.3.1`（`dependencies` 未变动，不影响 APK 体积）。
+  - `src/__tests__/helpers/uiTestHelper.ts`：提供 React 19 `IS_REACT_ACT_ENVIRONMENT` 标记、并发冷启动 `jest.setTimeout(15000)`、Zustand `resetWorkoutStore` 及实体工厂。
+  - 新增 5 套 UI 回归测试（全部适配 RNTL v14 异步 API，并通过 `--detectOpenHandles` 零句柄泄漏校验）：
+    - `src/__tests__/ui.numberField.test.tsx`（`NumberField` 聚焦草稿保护、`integerOnly` 过滤与失焦回写对齐）；
+    - `src/__tests__/ui.setRow.test.tsx`（自重 / 负重切换、计时走表暂停结算、完成前先写回时长、收起自动结算；假时钟无 `waitFor` 挂起）；
+    - `src/__tests__/ui.exercisePickerSheet.test.tsx`（关键词 + 肌群筛选清空恢复、新建自定义动作预填关键词与同名拦截、计时强制关闭单侧动作）；
+    - `src/__tests__/ui.exerciseAccordion.test.tsx`（首进默认展开首个未完成组、手风琴互斥切换、完成自动切下一组直至全完成收起返回）；
+    - `src/__tests__/ui.workoutZeroSetDiscard.test.tsx`（0 组完成时顶部返回与 `usePreventRemove` 系统返回均静默放弃且不弹 `Alert`；≥ 1 组完成时保留进行中训练）。
+
+### 证据指针
+
+- 基线提交：`d912391`（含流水 27 第一批改动与本流水第二批改动，均未提交）
+- 第二批修改文件：`package.json`、`package-lock.json`、`src/db/schema.ts`、`src/db/migrations.ts`、`src/db/repositories/{exerciseRepo,sessionRepo,planRepo,statsRepo}.ts`、`app/stats/exercise/[id].tsx`、`src/__tests__/{migrations,stats}.test.ts`（另加本账本 `docs/PROGRESS.md`）
+- 第二批新增文件：`src/__tests__/batch2.scalability-and-parity.test.ts`、`src/__tests__/helpers/uiTestHelper.ts`、`src/__tests__/ui.{numberField,setRow,exercisePickerSheet,exerciseAccordion,workoutZeroSetDiscard}.test.tsx`
+- `git fetch`（经 `127.0.0.1:7897` 代理）：退出码 `0`，与 `origin/main` 一致（`0	0`）
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- UI 专项零句柄检查：`npx jest src/__tests__/ui.*.test.tsx --runInBand --detectOpenHandles` → 退出码 `0`，**5 套件 / 12 用例全通过**（`3.042s`，零警告、零未关闭句柄）
+- 并发全量单测（连续 2 次，与 CI 一致）：`npm test` → 退出码 `0`，**30 套件 / 250 用例全通过**（`16.085s` / `16.016s`）
+- 串行全量单测：`npm test -- --runInBand` → 退出码 `0`，**30 套件 / 250 用例全通过**（`20.47s`）
+- 命名规避 `.gitignore` 验证：原 `batch2.db-scalability.test.ts` 命中 `.gitignore:69`（`*.db-*`），已重命名为 `batch2.scalability-and-parity.test.ts` 并单独复测通过（3/3，`2.744s`），`git status --short src/__tests__/` 确认可见
+- 术语扫描：`app/` 与 `src/`（排除 `__tests__`）无 `GLOSSARY.md` `_Avoid_` 禁用词违规（仅命中既有注释 `src/ui/format.ts:24`）
+- 未验证项：
+  1. Android 真机覆盖安装后复核 Schema v4 → v5 平滑升级、已删除动作详情页显示「已删除」标签及统计页曲线列表加载手感；
+  2. GitHub Actions 云端 CI 并发 `npm test` 与 APK 打包待外层提交推送后复核。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`；外层确认后可统一提交第一批与第二批改动。下一步可在第二批 UI 交互测试护城河保护下推进第三批（任务 5：超大文件模块化拆解与历史死代码清理）。
+
+## 流水 29 — 2026-12-22 第三批超大文件模块化拆解与历史死代码清理（任务 5）
+
+**类型**：实现方收尾（第三批 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+在第二批 5 套 UI 回归测试护城河保护下，完成**零行为/零界面改动**的纯结构拆解与死代码清理（分 4 块依次落地并逐块验证）：
+
+- **块 1 — 清理历史死代码**：
+  - 删除 0 处生产引用的遗留文件 `src/ui/ExerciseCard.tsx`（663 行，已由 `ExerciseSummaryCard` + 三级动作记录页替代）；
+  - 更新 `src/__tests__/m2.user-feedback.test.ts:138` 过时注释为「动作记录页」。
+- **块 2 — 拆解 `src/store/workoutStore.ts`（`1,930 → 762` 行，`-60.5%`）**：
+  - `src/store/workoutStoreTypes.ts`（217 行）：抽离 `WorkoutStoreState`、`WorkoutStoreActions`、`WorkoutStore`、`WorkoutStoreSet`、`WorkoutStoreGet`；
+  - `src/store/workoutStoreHelpers.ts`（355 行）：抽离 `readStoreSnapshotFromDatabase`、`manuallyEditedFieldsBySetId` 及其辅助函数、集合更新工具、周期下标/生效周推导及重量继承上下文加载；
+  - `src/store/slices/restTimerSlice.ts`（205 行）：`extendRest`、`adjustRest`、`setRestDuration`、`skipRest`、`tickRestTimer`（保留 200ms 防抖与通知取消语义）；
+  - `src/store/slices/cycleAndPlanSlice.ts`（241 行）：周期模式、自定义循环预设、训练阶段、训练计划 CRUD 与 `autoOpenRestModal` 兼容开关；
+  - `src/store/slices/planSessionSyncSlice.ts`（317 行）：`startWorkoutFromPlan`（通过注入的 `runExclusiveWorkoutStart` 与 `startBlankWorkout` / `startSoloWorkout` 共享**同一把** in-flight 互斥锁）、`updateTodayExerciseTargets`、`updateTodayExerciseRestSeconds`、`checkPlanUpdatedForActiveSession`、`syncActiveSessionFromPlan`、`switchActiveSessionWeekType`；
+  - `src/store/workoutStore.ts` 原样重新导出 `WorkoutStore` / `WorkoutStoreState` / `WorkoutStoreActions` / `useWorkoutStore`，所有外部导入与 `jest.resetModules()` 隔离完全兼容。
+- **块 3 — 拆解 `app/workout/[id].tsx`（`1,709 → 1,270` 行，`-25.7%`）**：
+  - 新增 `src/ui/WorkoutHistoryReview.tsx`（550 行），抽离 `HistoryExerciseGroup`、`formatHistoryReps`、`formatHistorySetValue`、`buildHistoryGroups` 以及整块 `historyMode` 只读复盘视图与局部样式；进行中训练主流程、`usePreventRemove` 0 组静默放弃与弹窗保持原样。
+- **块 4 — 拆解 `app/plans/index.tsx`（`2,493 → 988` 行，`-60.4%`）**：
+  - 新增 `src/ui/plans/CycleSettingsSheet.tsx`（1,173 行）：抽离周期/阶段常量与纯函数、`ChoiceCard`、`RadioCard` 及「周期设置」弹窗完整状态与局部样式；
+  - 新增 `src/ui/plans/CreatePlanSheet.tsx`（127 行）：抽离「新建训练计划」弹窗；
+  - 新增 `src/ui/plans/ImportTemplateSheet.tsx`（462 行）：抽离「导入训练计划模板 / 导入预览」弹窗；
+  - `app/plans/index.tsx` 保持 `PlansIndexScreenContent` 与默认导出不变（`app/(tabs)/plans.tsx` 零改动）。
+
+### 证据指针
+
+- 基线提交：`d912391`（含流水 27、流水 28 及本流水未提交改动）
+- 删除文件（1 个）：`src/ui/ExerciseCard.tsx`
+- 修改文件（4 个，另加本账本 `docs/PROGRESS.md`）：`src/store/workoutStore.ts`、`app/workout/[id].tsx`、`app/plans/index.tsx`、`src/__tests__/m2.user-feedback.test.ts`
+- 新增文件（9 个）：`src/store/workoutStoreTypes.ts`、`src/store/workoutStoreHelpers.ts`、`src/store/slices/{restTimerSlice,cycleAndPlanSlice,planSessionSyncSlice}.ts`、`src/ui/WorkoutHistoryReview.tsx`、`src/ui/plans/{CycleSettingsSheet,CreatePlanSheet,ImportTemplateSheet}.tsx`
+- 分块验证：
+  - 块 1：`npm run typecheck && npx jest src/__tests__/m2.user-feedback.test.ts --runInBand` → 退出码 `0`（3/3）
+  - 块 2：`npm run typecheck && npx jest batch1 / restTimer.store-regression / m2.plan-matrix / m2.round2-fixes / skipped-exercises / experience-fixes --runInBand` → 退出码 `0`（6 套件 / 43 用例）
+  - 块 3：`npm run typecheck && npx jest src/__tests__/ui.workoutZeroSetDiscard.test.tsx --runInBand` → 退出码 `0`（3/3）
+- 全量验证：
+  - `npm run typecheck` → 退出码 `0`
+  - 默认并发 `npm test`（连续 2 次，与 CI 一致）→ 退出码 `0`，**30 套件 / 250 用例全通过**（`15.922s` / `16.579s`）
+  - 串行 `npm test -- --runInBand` → 退出码 `0`，**30 套件 / 250 用例全通过**（`10.112s`）
+- 死代码与术语核对：`src/ui/ExerciseCard.tsx` 已删除且全仓零引用；`GLOSSARY.md` 禁用词扫描零违规（仅既有注释 `src/ui/format.ts:24`）
+- 未验证项：
+  1. Android 真机覆盖安装后的交互抽检（训练计划列表、周期设置弹窗、新建/导入模板弹窗、历史只读复盘视图）；
+  2. GitHub Actions 云端 CI 并发 `npm test` 与 APK 打包待外层提交推送后复核。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`；前三批（任务 1 + 2 + 3 + 4 + 6 + 5）代码与账本均已就绪，待外层审阅验收后统一提交。
+
+## 流水 30 — 2026-12-22 统一提交前三批优化并打标发布 v0.3.12-m3
+
+**类型**：流程 / 发版收尾（前三批与 `v0.3.12-m3` 保持 `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+经用户明确授权，补充 `CHANGELOG.md` 的 `v0.3.12-m3` 版本说明，复跑全量 `npm run typecheck` 与 `npm test`，将流水 27–29 的全部代码与账本改动统一提交至 `main`，打标 `v0.3.12-m3`（不覆盖已发布的 `v0.3.11-m3`）并经本地代理 `http://127.0.0.1:7897` 推送至 `origin`，触发 GitHub Actions 云端打包并发布 GitHub Release，供后续一段时间真机记录测试与验收。
+
+### 证据指针
+
+- 基线提交：`d912391`
+- 发版标签：`v0.3.12-m3`（新建标签，保留 `v0.3.11-m3` 指向 `d912391`）
+- 修改文件：`CHANGELOG.md`、`docs/PROGRESS.md`（并随同流水 27–29 全部改动一并提交）
+- 本地验证：
+  - `npm run typecheck` → 退出码 `0`
+  - 并发 `npm test`（与 CI 一致）→ 退出码 `0`，**30 套件 / 250 用例全通过**（`16.269s`）
+- 未验证项：
+  1. Android 真机覆盖安装与长期真实训练记录实测验收（待用户实测后反馈或置 `✅ 已验收`）。
+
+### 交接说明
+
+- 本次提交与推送已获用户明确指令授权；推送后监控 `release-apk.yml` 云端构建并交付 GitHub Release 下载链接。

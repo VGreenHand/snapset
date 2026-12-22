@@ -29,6 +29,21 @@ let permissionPromise: Promise<boolean> | null = null;
 
 /** 串行化通知操作，避免「先取消旧通知、再调度新通知」被并发打乱 */
 let notificationQueue: Promise<void> = Promise.resolve();
+/** 待触发的防抖调度定时器与 resolver（用于连点 +30s / -30s 合并系统闹钟调用） */
+let pendingDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDebounceResolve: (() => void) | null = null;
+
+function clearPendingDebounce(): void {
+  if (pendingDebounceTimer != null) {
+    clearTimeout(pendingDebounceTimer);
+    pendingDebounceTimer = null;
+  }
+  if (pendingDebounceResolve != null) {
+    const resolve = pendingDebounceResolve;
+    pendingDebounceResolve = null;
+    resolve();
+  }
+}
 
 function enqueue(task: () => Promise<void>): Promise<void> {
   const run = notificationQueue.then(task, task);
@@ -230,10 +245,10 @@ export async function dismissPresentedRestNotifications(): Promise<void> {
 }
 
 /**
- * 取消当前进程记录的通知 + 清理所有带休息标记的遗留通知。
- * 杀进程后内存里的 id 会丢失，因此必须回查系统里已调度的通知。
+ * 无锁内部实现：取消当前进程记录的通知 + 清理所有带休息标记的遗留通知。
+ * 只能在 `enqueue(...)` 队列内调用。
  */
-export async function cancelRestNotifications(): Promise<void> {
+async function cancelRestNotificationsUnlocked(): Promise<void> {
   const pending: Promise<void>[] = [];
   let cancelledCount = 0;
 
@@ -268,96 +283,132 @@ export async function cancelRestNotifications(): Promise<void> {
 }
 
 /**
+ * 取消当前进程记录的通知 + 清理所有带休息标记的遗留通知。
+ * 先撤销待触发的防抖调度，再通过串行队列执行，避免与 `scheduleRestNotification` 并发误杀新通知。
+ */
+export async function cancelRestNotifications(): Promise<void> {
+  clearPendingDebounce();
+  return enqueue(cancelRestNotificationsUnlocked);
+}
+
+export interface ScheduleRestNotificationOptions {
+  /** 可选防抖时长（毫秒）；连续调整休息时长时仅保留最后一次闹钟调度 */
+  debounceMs?: number;
+}
+
+async function scheduleRestNotificationUnlocked(
+  restEndTimestampMs: number
+): Promise<void> {
+  try {
+    await cancelRestNotificationsUnlocked();
+  } catch (error: unknown) {
+    // 取消失败不阻断后续调度
+    void logDiagnostic(
+      'rest_cancel_failed',
+      { error: error instanceof Error ? error.message : String(error) },
+      'warn'
+    );
+  }
+
+  // 取消 / 请求权限期间可能已经到点，不再补发过期提醒
+  if (restEndTimestampMs <= Date.now()) {
+    void logDiagnostic('rest_schedule_skipped', {
+      reason: 'already_expired',
+      restEndTimestampMs,
+    });
+    return;
+  }
+
+  const secondsUntil = Math.max(
+    0,
+    Math.round((restEndTimestampMs - Date.now()) / 1000)
+  );
+  void logDiagnostic('rest_schedule', {
+    restEndTimestampMs,
+    secondsUntil,
+    channelId: Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
+  });
+
+  try {
+    await ensureAndroidChannel();
+    const granted = await ensurePermission();
+    if (!granted || restEndTimestampMs <= Date.now()) {
+      void logDiagnostic(
+        'rest_schedule_skipped',
+        {
+          reason: granted ? 'expired_during_permission' : 'permission_not_granted',
+          restEndTimestampMs,
+        },
+        'warn'
+      );
+      return;
+    }
+
+    scheduledNotificationId = await Notifications.scheduleNotificationAsync({
+      content: {
+        title: '组间休息结束',
+        body: '下一组就绪，开始吧。',
+        sound: 'default',
+        autoDismiss: true,
+        data: { [REST_TIMER_PAYLOAD_KEY]: REST_TIMER_PAYLOAD_VALUE },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: restEndTimestampMs,
+        channelId:
+          Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
+        // Android 走 AlarmManager.setAlarmClock()，避免 Doze / 厂商省电延迟
+        delivery: 'alarmClock',
+      },
+    });
+    void logDiagnostic('rest_scheduled', {
+      notificationId: scheduledNotificationId,
+      restEndTimestampMs,
+      channelId: Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
+    });
+  } catch (error: unknown) {
+    scheduledNotificationId = null;
+    void logDiagnostic(
+      'rest_schedule_failed',
+      {
+        restEndTimestampMs,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      'warn'
+    );
+  }
+}
+
+/**
  * 先取消旧定时通知，再按 `restEndTimestampMs` 调度新通知。
- * 已过期、权限被拒或调度失败时静默返回，不抛错。
+ * 支持 `debounceMs` 合并连续调整（如连点 +30s / -30s）；已过期、权限被拒或调度失败时静默返回。
  */
 export async function scheduleRestNotification(
-  restEndTimestampMs: number
+  restEndTimestampMs: number,
+  options?: ScheduleRestNotificationOptions
 ): Promise<void> {
   if (!Number.isFinite(restEndTimestampMs)) {
     return;
   }
 
-  return enqueue(async () => {
-    try {
-      await cancelRestNotifications();
-    } catch (error: unknown) {
-      // 取消失败不阻断后续调度
-      void logDiagnostic(
-        'rest_cancel_failed',
-        { error: error instanceof Error ? error.message : String(error) },
-        'warn'
-      );
-    }
+  clearPendingDebounce();
 
-    // 取消 / 请求权限期间可能已经到点，不再补发过期提醒
-    if (restEndTimestampMs <= Date.now()) {
-      void logDiagnostic('rest_schedule_skipped', {
-        reason: 'already_expired',
-        restEndTimestampMs,
-      });
-      return;
-    }
-
-    const secondsUntil = Math.max(
-      0,
-      Math.round((restEndTimestampMs - Date.now()) / 1000)
-    );
-    void logDiagnostic('rest_schedule', {
-      restEndTimestampMs,
-      secondsUntil,
-      channelId: Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
-    });
-
-    try {
-      await ensureAndroidChannel();
-      const granted = await ensurePermission();
-      if (!granted || restEndTimestampMs <= Date.now()) {
-        void logDiagnostic(
-          'rest_schedule_skipped',
-          {
-            reason: granted ? 'expired_during_permission' : 'permission_not_granted',
-            restEndTimestampMs,
-          },
-          'warn'
+  const debounceMs = options?.debounceMs ?? 0;
+  if (debounceMs > 0) {
+    return new Promise<void>((resolve) => {
+      pendingDebounceResolve = resolve;
+      pendingDebounceTimer = setTimeout(() => {
+        pendingDebounceTimer = null;
+        const done = pendingDebounceResolve;
+        pendingDebounceResolve = null;
+        void enqueue(() => scheduleRestNotificationUnlocked(restEndTimestampMs)).finally(
+          () => done?.()
         );
-        return;
-      }
+      }, debounceMs);
+    });
+  }
 
-      scheduledNotificationId = await Notifications.scheduleNotificationAsync({
-        content: {
-          title: '组间休息结束',
-          body: '下一组就绪，开始吧。',
-          sound: 'default',
-          autoDismiss: true,
-          data: { [REST_TIMER_PAYLOAD_KEY]: REST_TIMER_PAYLOAD_VALUE },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: restEndTimestampMs,
-          channelId:
-            Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
-          // Android 走 AlarmManager.setAlarmClock()，避免 Doze / 厂商省电延迟
-          delivery: 'alarmClock',
-        },
-      });
-      void logDiagnostic('rest_scheduled', {
-        notificationId: scheduledNotificationId,
-        restEndTimestampMs,
-        channelId: Platform.OS === 'android' ? REST_TIMER_CHANNEL_ID : undefined,
-      });
-    } catch (error: unknown) {
-      scheduledNotificationId = null;
-      void logDiagnostic(
-        'rest_schedule_failed',
-        {
-          restEndTimestampMs,
-          error: error instanceof Error ? error.message : String(error),
-        },
-        'warn'
-      );
-    }
-  });
+  return enqueue(() => scheduleRestNotificationUnlocked(restEndTimestampMs));
 }
 
 /** Android 精确闹钟权限状态（未知用于非 Android / 原生能力缺失 / 测试 mock 缺失兜底） */
@@ -435,9 +486,10 @@ export async function requestExactAlarmPermissionState(): Promise<ExactAlarmPerm
 
 /** 取消休息提醒；失败静默 */
 export async function cancelRestNotification(): Promise<void> {
+  clearPendingDebounce();
   return enqueue(async () => {
     try {
-      await cancelRestNotifications();
+      await cancelRestNotificationsUnlocked();
     } catch (error: unknown) {
       // 静默降级
       void logDiagnostic(

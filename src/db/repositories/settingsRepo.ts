@@ -28,6 +28,8 @@ export const SETTING_KEYS = {
   activeSessionId: 'active_session_id',
   /** 进行中训练日志里「本次不做」的动作快照 id（仅本地运行态，不参与导出） */
   ACTIVE_SKIPPED_EXERCISE_IDS: 'active_skipped_exercise_ids',
+  /** 进行中训练日志里用户手动临时加入的动作快照 id（仅本地运行态，不参与导出） */
+  ACTIVE_ADHOC_EXERCISE_IDS: 'active_adhoc_exercise_ids',
   restEndTimestamp: 'rest_end_timestamp',
   restStartTimestamp: 'rest_start_timestamp',
   restSessionId: 'rest_session_id',
@@ -258,6 +260,33 @@ export async function setActiveSkippedExerciseIds(
   }
   await setSetting(
     SETTING_KEYS.ACTIVE_SKIPPED_EXERCISE_IDS,
+    JSON.stringify(normalized),
+    db
+  );
+}
+
+/** 读取进行中训练日志里用户手动临时加入的动作快照 id 列表 */
+export async function getActiveAdhocExerciseIds(
+  db?: SQLiteDatabase
+): Promise<string[]> {
+  const raw = await getSetting(SETTING_KEYS.ACTIVE_ADHOC_EXERCISE_IDS, db);
+  return parseSkippedExerciseIds(raw);
+}
+
+/** 持久化进行中训练日志里用户手动临时加入的动作快照 id 列表；空列表时删除该键 */
+export async function setActiveAdhocExerciseIds(
+  ids: readonly string[],
+  db?: SQLiteDatabase
+): Promise<void> {
+  const normalized = Array.from(
+    new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))
+  );
+  if (normalized.length === 0) {
+    await deleteSetting(SETTING_KEYS.ACTIVE_ADHOC_EXERCISE_IDS, db);
+    return;
+  }
+  await setSetting(
+    SETTING_KEYS.ACTIVE_ADHOC_EXERCISE_IDS,
     JSON.stringify(normalized),
     db
   );

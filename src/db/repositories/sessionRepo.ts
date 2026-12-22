@@ -14,6 +14,7 @@ import { WEEK_TYPE_IDS } from '../schema';
 import { getWeekTypeById } from './cycleRepo';
 import {
   getExerciseById,
+  listExercisesByIds,
   mapExerciseRow,
   type ExerciseRow,
 } from './exerciseRepo';
@@ -26,6 +27,7 @@ import {
 } from './setRepo';
 import {
   clearRestTimerState,
+  getActiveAdhocExerciseIds,
   getActivePhaseId,
   getSetting,
   setActiveSessionId,
@@ -227,15 +229,20 @@ export async function getSessionReview(
     exerciseIds.push(set.exerciseId);
   }
 
+  // 历史日志可能引用已归档 / 已软删除的动作，复盘仍应展示当时的动作名称。
+  const fetchedExercises = await listExercisesByIds(
+    exerciseIds,
+    { includeDeleted: true },
+    database
+  );
+  const exerciseById = new Map(
+    fetchedExercises.map((exercise) => [exercise.id, exercise])
+  );
   const exercises: Exercise[] = [];
   for (const exerciseId of exerciseIds) {
-    // 历史日志可能引用已归档 / 已软删除的动作，复盘仍应展示当时的动作名称。
-    const row = await database.getFirstAsync<ExerciseRow>(
-      'SELECT * FROM exercises WHERE id = ?',
-      [exerciseId]
-    );
-    if (row) {
-      exercises.push(mapExerciseRow(row));
+    const exercise = exerciseById.get(exerciseId);
+    if (exercise) {
+      exercises.push(exercise);
     }
   }
 
@@ -343,6 +350,12 @@ export async function discardSession(
        WHERE session_id = ? AND deleted_at IS NULL`,
       [timestamp, timestamp, sessionId]
     );
+    await database.runAsync(
+      `UPDATE session_exercises
+       SET deleted_at = ?, updated_at = ?
+       WHERE session_id = ? AND deleted_at IS NULL`,
+      [timestamp, timestamp, sessionId]
+    );
     await setActiveSessionId(null, database);
     await clearRestTimerState(database);
   };
@@ -373,6 +386,12 @@ export async function softDeleteSession(
     );
     await database.runAsync(
       `UPDATE workout_sets
+       SET deleted_at = ?, updated_at = ?
+       WHERE session_id = ? AND deleted_at IS NULL`,
+      [timestamp, timestamp, sessionId]
+    );
+    await database.runAsync(
+      `UPDATE session_exercises
        SET deleted_at = ?, updated_at = ?
        WHERE session_id = ? AND deleted_at IS NULL`,
       [timestamp, timestamp, sessionId]
@@ -444,6 +463,10 @@ export async function switchSessionWeekType(
       );
 
       for (const sessionExercise of sessionExerciseRows) {
+        // 训练中临时添加的计划外动作保持原样，不清空目标也不软删未完成组
+        if (!targetByExerciseId.has(sessionExercise.exercise_id)) {
+          continue;
+        }
         const target = targetByExerciseId.get(sessionExercise.exercise_id);
         const targetSets = target?.targetSets ?? null;
         const targetReps = target?.targetReps ?? null;
@@ -550,15 +573,16 @@ export async function listSessionsByDate(
   return rows.map(mapSessionRow);
 }
 
-/** 当天快照：开练时从训练计划 + 训练周类型写入，位置默认追加到末尾 */
+/** 当天快照：开练时从训练计划 + 训练周类型写入，位置默认追加到末尾；传入 db 时复用调用方事务 */
 export async function addSessionExercise(
-  input: AddSessionExerciseInput
+  input: AddSessionExerciseInput,
+  db?: SQLiteDatabase
 ): Promise<SessionExercise> {
-  return withTransactionAsync(async (db) => {
+  const run = async (database: SQLiteDatabase): Promise<SessionExercise> => {
     const timestamp = nowIso();
     let position = input.position;
     if (position == null) {
-      const row = await db.getFirstAsync<{ next_position: number }>(
+      const row = await database.getFirstAsync<{ next_position: number }>(
         `SELECT COALESCE(MAX(position), 0) + 1 AS next_position
          FROM session_exercises
          WHERE session_id = ? AND deleted_at IS NULL`,
@@ -581,7 +605,7 @@ export async function addSessionExercise(
       serverSeq: 0,
     };
 
-    await db.runAsync(
+    await database.runAsync(
       `INSERT INTO session_exercises (
          id, session_id, exercise_id, position, target_sets, target_reps, rest_seconds,
          created_at, updated_at, deleted_at, server_seq
@@ -600,7 +624,12 @@ export async function addSessionExercise(
     );
 
     return sessionExercise;
-  });
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
 }
 
 export async function listSessionExercises(
@@ -1200,9 +1229,15 @@ export async function syncActiveSessionFromPlan(
       }
     }
 
-    // (d) 计划已删动作：0 组完成则软删移除；已有完成组则保留
+    // (d) 计划已删动作：跳过用户手动临时加的动作；其余若 0 组完成则软删移除，已有完成组则保留
+    const adhocExerciseIdSet = new Set(
+      await getActiveAdhocExerciseIds(database)
+    );
     for (const sessionExercise of activeSessionExerciseRows) {
       if (pairedSessionExerciseIds.has(sessionExercise.id)) {
+        continue;
+      }
+      if (adhocExerciseIdSet.has(sessionExercise.id)) {
         continue;
       }
       const completedRow = await database.getFirstAsync<{ count: number }>(
@@ -1313,12 +1348,12 @@ async function findLastUnworkedExerciseIdsForPlan(
   const lastSessionRow = await database.getFirstAsync<{ id: string }>(
     `SELECT id FROM workout_sessions
      WHERE plan_id = ?
-       AND week_type_id = ?
-       AND status IN ('done', 'completed')
+       AND COALESCE(week_type_id, ?) = ?
+       AND status = 'done'
        AND deleted_at IS NULL
      ORDER BY COALESCE(ended_at, started_at) DESC, started_at DESC
      LIMIT 1`,
-    [planId, weekTypeId]
+    [planId, WEEK_TYPE_IDS.plain, weekTypeId]
   );
   if (!lastSessionRow) {
     return new Set();

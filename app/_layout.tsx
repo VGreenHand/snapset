@@ -5,7 +5,10 @@ import { AppState } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { logUncaughtError } from '../src/services/logger';
-import { dismissPresentedRestNotifications } from '../src/services/restTimer';
+import {
+  dismissPresentedRestNotifications,
+  logRestForegroundResync,
+} from '../src/services/restTimer';
 import { useWorkoutStore } from '../src/store/workoutStore';
 import { colors } from '../src/ui/theme';
 
@@ -55,20 +58,50 @@ installGlobalErrorLogger();
  * 页面自带顶部栏，Stack 不再重复渲染系统 header。
  */
 export default function RootLayout() {
+  const remainingRestSeconds = useWorkoutStore(
+    (state) => state.remainingRestSeconds
+  );
+  const tickRestTimer = useWorkoutStore((state) => state.tickRestTimer);
+  const restActive = remainingRestSeconds > 0;
+
+  // 全 App 唯一一份组间倒计时 ticker：只按时间戳重算，不写库
+  useEffect(() => {
+    if (!restActive) {
+      return;
+    }
+    const interval = setInterval(() => tickRestTimer(), 1000);
+    return () => clearInterval(interval);
+  }, [restActive, tickRestTimer]);
+
+  // 全 App 唯一一份回前台监听：统一对齐倒计时、记偏差日志并清理残留休息提醒
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
         return;
       }
-      const restEndTimestampMs = useWorkoutStore.getState().restEndTimestampMs;
-      if (restEndTimestampMs == null || restEndTimestampMs <= Date.now()) {
+      const before = useWorkoutStore.getState();
+      const endTimestamp = before.restEndTimestampMs;
+      const remainingBefore = before.remainingRestSeconds;
+      tickRestTimer();
+      const after = useWorkoutStore.getState();
+      if (endTimestamp != null) {
+        void logRestForegroundResync({
+          restEndTimestampMs: endTimestamp,
+          remainingBefore,
+          remainingAfter: after.remainingRestSeconds,
+        });
+      }
+      if (
+        after.restEndTimestampMs == null ||
+        after.restEndTimestampMs <= Date.now()
+      ) {
         void dismissPresentedRestNotifications();
       }
     });
     return () => {
       subscription.remove();
     };
-  }, []);
+  }, [tickRestTimer]);
 
   return (
     <SafeAreaProvider>

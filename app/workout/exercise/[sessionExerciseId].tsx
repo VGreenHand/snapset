@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,7 +16,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { evaluateProgressionHint } from '../../../src/domain/plan';
 import { findNextUncompletedSetForExercise } from '../../../src/domain/workout';
-import { logRestForegroundResync } from '../../../src/services/restTimer';
 import { useWorkoutStore } from '../../../src/store/workoutStore';
 import type { Exercise, WorkoutSet } from '../../../src/types/domain';
 import { RestCountdownBar } from '../../../src/ui/RestCountdownBar';
@@ -278,52 +276,13 @@ export default function SessionExerciseScreen() {
     }
   }, [restActive, restModalVisible]);
 
-  // 前台 ticker：每 1s 只按时间戳重算，不写库
-  useEffect(() => {
-    if (!restActive) {
-      return;
-    }
-    const interval = setInterval(() => tickRestTimer(), 1000);
-    return () => clearInterval(interval);
-  }, [restActive, tickRestTimer]);
-
-  // 回到前台 / 重新聚焦时按时间戳对齐，避免后台期间显示冻结
+  // 倒计时 ticker 与 AppState 回前台监听已收口至 RootLayout 全局唯一实例；
+  // 页面重新聚焦时仅做轻量时间戳对齐，不重复记 rest_foreground_resync 日志。
   useFocusEffect(
     useCallback(() => {
-      const before = useWorkoutStore.getState();
-      const endTimestamp = before.restEndTimestampMs;
-      const remainingBefore = before.remainingRestSeconds;
       tickRestTimer();
-      if (endTimestamp != null) {
-        const after = useWorkoutStore.getState();
-        void logRestForegroundResync({
-          restEndTimestampMs: endTimestamp,
-          remainingBefore,
-          remainingAfter: after.remainingRestSeconds,
-        });
-      }
     }, [tickRestTimer])
   );
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        const before = useWorkoutStore.getState();
-        const endTimestamp = before.restEndTimestampMs;
-        const remainingBefore = before.remainingRestSeconds;
-        tickRestTimer();
-        if (endTimestamp != null) {
-          const after = useWorkoutStore.getState();
-          void logRestForegroundResync({
-            restEndTimestampMs: endTimestamp,
-            remainingBefore,
-            remainingAfter: after.remainingRestSeconds,
-          });
-        }
-      }
-    });
-    return () => subscription.remove();
-  }, [tickRestTimer]);
 
   // 大屏「下一组」严格限定在当前动作内
   const nextSet = useMemo(() => {

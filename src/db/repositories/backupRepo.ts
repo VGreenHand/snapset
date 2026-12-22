@@ -4,6 +4,7 @@ import {
   BACKUP_TABLE_COLUMNS,
   BACKUP_TABLE_PRIMARY_KEYS,
   FULL_BACKUP_TABLES,
+  compareIsoTimestamps,
   decideBackupEntityAction,
   decideBackupSettingAction,
   isExportableSettingKey,
@@ -18,7 +19,7 @@ import {
   type FullBackupTableName,
 } from '../../domain/backup';
 import { CURRENT_SCHEMA_VERSION } from '../migrations';
-import { getDatabase } from '../database';
+import { getDatabase, withTransactionAsync } from '../database';
 import { nowIso } from '../ids';
 
 export { parseAndValidateBackup, validateBackupPayload };
@@ -172,17 +173,175 @@ async function loadLocalSettingValues(
   return map;
 }
 
+interface LocalWeekTypeState extends BackupLocalEntityState {
+  id: string;
+  code: string;
+}
+
+interface LocalTargetActiveState {
+  id: string;
+  updatedAt: string;
+}
+
+interface TargetSoftDelete {
+  id: string;
+  deletedAt: string;
+  updatedAt: string;
+}
+
+async function loadLocalWeekTypeStates(
+  database: SQLiteDatabase
+): Promise<{
+  byId: Map<string, BackupLocalEntityState>;
+  byCode: Map<string, LocalWeekTypeState>;
+}> {
+  const rows = await database.getAllAsync<{
+    id: string;
+    code: string;
+    updated_at: string;
+    deleted_at: string | null;
+  }>('SELECT id, code, updated_at, deleted_at FROM week_types');
+  const byId = new Map<string, BackupLocalEntityState>();
+  const byCode = new Map<string, LocalWeekTypeState>();
+  for (const row of rows) {
+    const state: LocalWeekTypeState = {
+      id: row.id,
+      code: row.code,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at ?? null,
+    };
+    byId.set(row.id, state);
+    byCode.set(row.code, state);
+  }
+  return { byId, byCode };
+}
+
+function targetPairKey(planExerciseId: BackupValue, weekTypeId: BackupValue): string {
+  return `${String(planExerciseId)}\u0000${String(weekTypeId)}`;
+}
+
+async function loadLocalTargetStates(
+  database: SQLiteDatabase
+): Promise<{
+  byId: Map<string, BackupLocalEntityState>;
+  activeByPair: Map<string, LocalTargetActiveState>;
+}> {
+  const rows = await database.getAllAsync<{
+    id: string;
+    plan_exercise_id: string;
+    week_type_id: string;
+    updated_at: string;
+    deleted_at: string | null;
+  }>(
+    'SELECT id, plan_exercise_id, week_type_id, updated_at, deleted_at FROM plan_exercise_targets'
+  );
+  const byId = new Map<string, BackupLocalEntityState>();
+  const activeByPair = new Map<string, LocalTargetActiveState>();
+  for (const row of rows) {
+    byId.set(row.id, {
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at ?? null,
+    });
+    if (row.deleted_at == null) {
+      activeByPair.set(targetPairKey(row.plan_exercise_id, row.week_type_id), {
+        id: row.id,
+        updatedAt: row.updated_at,
+      });
+    }
+  }
+  return { byId, activeByPair };
+}
+
+function remapWeekTypeId(
+  value: BackupValue,
+  remap: ReadonlyMap<string, string>
+): BackupValue {
+  if (typeof value !== 'string' || remap.size === 0) {
+    return value;
+  }
+  return remap.get(value) ?? value;
+}
+
+function remapSettingValue(
+  key: string,
+  value: BackupValue,
+  remap: ReadonlyMap<string, string>
+): BackupValue {
+  if (typeof value !== 'string' || remap.size === 0) {
+    return value;
+  }
+  if (key === 'current_week_type_id') {
+    return remap.get(value) ?? value;
+  }
+  if (key === 'cycle_sequence') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return JSON.stringify(
+            parsed.map((item) =>
+              typeof item === 'string' ? (remap.get(item) ?? item) : item
+            )
+          );
+        }
+      } catch {
+        // 非合法 JSON 时按逗号分隔处理
+      }
+    }
+    if (trimmed.length === 0) {
+      return value;
+    }
+    return trimmed
+      .split(',')
+      .map((part) => {
+        const id = part.trim();
+        return remap.get(id) ?? id;
+      })
+      .join(',');
+  }
+  if (key === 'custom_cycle_presets') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return JSON.stringify(
+          parsed.map((item) => {
+            if (item != null && typeof item === 'object' && Array.isArray((item as Record<string, unknown>).sequence)) {
+              const record = item as Record<string, unknown>;
+              return {
+                ...record,
+                sequence: (record.sequence as unknown[]).map((entry) =>
+                  typeof entry === 'string' ? (remap.get(entry) ?? entry) : entry
+                ),
+              };
+            }
+            return item;
+          })
+        );
+      }
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
 interface TableClassification {
   preview: BackupTablePreview;
   inserts: BackupRow[];
   updates: BackupRow[];
+  targetSoftDeletes: TargetSoftDelete[];
 }
 
-function buildInsertSql(table: FullBackupTableName): string {
+const SQLITE_MAX_BIND_PARAMS = 900;
+
+function buildBatchInsertSql(table: FullBackupTableName, rowCount: number): string {
   const columns = BACKUP_TABLE_COLUMNS[table];
-  return `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns
-    .map(() => '?')
-    .join(', ')})`;
+  const tuplePlaceholder = `(${columns.map(() => '?').join(', ')})`;
+  return `INSERT INTO ${table} (${columns.join(', ')}) VALUES ${Array.from(
+    { length: rowCount },
+    () => tuplePlaceholder
+  ).join(', ')}`;
 }
 
 function buildUpdateSql(table: FullBackupTableName): string {
@@ -196,6 +355,33 @@ function buildUpdateSql(table: FullBackupTableName): string {
 
 function rowParams(row: BackupRow, columns: readonly string[]): BackupValue[] {
   return columns.map((column) => row[column] ?? null);
+}
+
+async function runBatchInserts(
+  database: SQLiteDatabase,
+  table: FullBackupTableName,
+  rows: readonly BackupRow[]
+): Promise<void> {
+  if (rows.length === 0) {
+    return;
+  }
+  const columns = BACKUP_TABLE_COLUMNS[table];
+  const batchSize = Math.max(1, Math.floor(SQLITE_MAX_BIND_PARAMS / columns.length));
+  let fullBatchSql: string | null = null;
+  for (let offset = 0; offset < rows.length; offset += batchSize) {
+    const chunk = rows.slice(offset, offset + batchSize);
+    const sql =
+      chunk.length === batchSize
+        ? (fullBatchSql ??= buildBatchInsertSql(table, batchSize))
+        : buildBatchInsertSql(table, chunk.length);
+    const params: BackupValue[] = [];
+    for (const row of chunk) {
+      for (const column of columns) {
+        params.push(row[column] ?? null);
+      }
+    }
+    await database.runAsync(sql, params);
+  }
 }
 
 function classifyEntityTable(
@@ -233,19 +419,166 @@ function classifyEntityTable(
     },
     inserts,
     updates,
+    targetSoftDeletes: [],
   };
 }
 
-function classifyAppSettingsTable(
+/**
+ * week_types 跨设备合并：按 id 未命中但按唯一 code 命中本地行时，
+ * 建立 incomingId -> localId 重映射，并按 LWW 判定是否覆盖本地行（保持 localId 与 code）。
+ */
+function classifyWeekTypesTable(
   incomingRows: readonly BackupRow[],
-  localValues: ReadonlyMap<string, string | null>
+  localById: ReadonlyMap<string, BackupLocalEntityState>,
+  localByCode: ReadonlyMap<string, LocalWeekTypeState>,
+  weekTypeIdRemap: Map<string, string>
 ): TableClassification {
   const inserts: BackupRow[] = [];
   const updates: BackupRow[] = [];
   let skipCount = 0;
 
   for (const row of incomingRows) {
-    const key = String(row.key);
+    const id = String(row.id);
+    const localByIdState = localById.get(id);
+    if (localByIdState) {
+      const action = decideBackupEntityAction(localByIdState, {
+        updated_at: String(row.updated_at),
+        deleted_at: row.deleted_at == null ? null : String(row.deleted_at),
+      });
+      if (action === 'update') {
+        updates.push(row);
+      } else {
+        skipCount += 1;
+      }
+      continue;
+    }
+
+    const code = String(row.code);
+    const localByCodeState = localByCode.get(code);
+    if (localByCodeState) {
+      weekTypeIdRemap.set(id, localByCodeState.id);
+      const action = decideBackupEntityAction(localByCodeState, {
+        updated_at: String(row.updated_at),
+        deleted_at: row.deleted_at == null ? null : String(row.deleted_at),
+      });
+      if (action === 'update') {
+        updates.push({ ...row, id: localByCodeState.id });
+      } else {
+        skipCount += 1;
+      }
+      continue;
+    }
+
+    inserts.push(row);
+  }
+
+  return {
+    preview: {
+      table: 'week_types',
+      incomingCount: incomingRows.length,
+      localCount: localById.size,
+      insertCount: inserts.length,
+      updateCount: updates.length,
+      skipCount,
+    },
+    inserts,
+    updates,
+    targetSoftDeletes: [],
+  };
+}
+
+/**
+ * plan_exercise_targets 跨设备合并：
+ * 当导入行 id 不存在、自身未软删除、但 (plan_exercise_id, week_type_id) 命中本地活跃行时，
+ * 按 updated_at LWW 裁决：导入更新则先软删本地旧行再插入新行，否则跳过保留本地行。
+ */
+function classifyPlanExerciseTargetsTable(
+  incomingRows: readonly BackupRow[],
+  localById: ReadonlyMap<string, BackupLocalEntityState>,
+  localActiveByPair: Map<string, LocalTargetActiveState>,
+  weekTypeIdRemap: ReadonlyMap<string, string>
+): TableClassification {
+  const inserts: BackupRow[] = [];
+  const updates: BackupRow[] = [];
+  const targetSoftDeletes: TargetSoftDelete[] = [];
+  let skipCount = 0;
+
+  for (const rawRow of incomingRows) {
+    const row: BackupRow =
+      weekTypeIdRemap.size > 0
+        ? {
+            ...rawRow,
+            week_type_id: remapWeekTypeId(rawRow.week_type_id, weekTypeIdRemap),
+          }
+        : rawRow;
+    const id = String(row.id);
+    const localByIdState = localById.get(id);
+    if (localByIdState) {
+      const action = decideBackupEntityAction(localByIdState, {
+        updated_at: String(row.updated_at),
+        deleted_at: row.deleted_at == null ? null : String(row.deleted_at),
+      });
+      if (action === 'update') {
+        updates.push(row);
+      } else {
+        skipCount += 1;
+      }
+      continue;
+    }
+
+    if (row.deleted_at == null) {
+      const pair = targetPairKey(row.plan_exercise_id, row.week_type_id);
+      const localActive = localActiveByPair.get(pair);
+      if (localActive && localActive.id !== id) {
+        if (compareIsoTimestamps(String(row.updated_at), localActive.updatedAt) > 0) {
+          const ts = String(row.updated_at);
+          targetSoftDeletes.push({
+            id: localActive.id,
+            deletedAt: ts,
+            updatedAt: ts,
+          });
+          inserts.push(row);
+          localActiveByPair.set(pair, { id, updatedAt: ts });
+        } else {
+          skipCount += 1;
+        }
+        continue;
+      }
+      localActiveByPair.set(pair, { id, updatedAt: String(row.updated_at) });
+    }
+
+    inserts.push(row);
+  }
+
+  return {
+    preview: {
+      table: 'plan_exercise_targets',
+      incomingCount: incomingRows.length,
+      localCount: localById.size,
+      insertCount: inserts.length,
+      updateCount: updates.length,
+      skipCount,
+    },
+    inserts,
+    updates,
+    targetSoftDeletes,
+  };
+}
+
+function classifyAppSettingsTable(
+  incomingRows: readonly BackupRow[],
+  localValues: ReadonlyMap<string, string | null>,
+  weekTypeIdRemap: ReadonlyMap<string, string>
+): TableClassification {
+  const inserts: BackupRow[] = [];
+  const updates: BackupRow[] = [];
+  let skipCount = 0;
+
+  for (const rawRow of incomingRows) {
+    const key = String(rawRow.key);
+    const remappedValue = remapSettingValue(key, rawRow.value ?? null, weekTypeIdRemap);
+    const row: BackupRow =
+      remappedValue === rawRow.value ? rawRow : { ...rawRow, value: remappedValue };
     const incomingValue = row.value == null ? null : String(row.value);
     const action = decideBackupSettingAction(localValues.get(key), incomingValue);
     if (action === 'insert') {
@@ -268,11 +601,46 @@ function classifyAppSettingsTable(
     },
     inserts,
     updates,
+    targetSoftDeletes: [],
   };
 }
 
+async function classifyTable(
+  database: SQLiteDatabase,
+  table: FullBackupTableName,
+  incomingRows: readonly BackupRow[],
+  weekTypeIdRemap: Map<string, string>
+): Promise<TableClassification> {
+  if (table === 'app_settings') {
+    const localValues = await loadLocalSettingValues(database);
+    return classifyAppSettingsTable(incomingRows, localValues, weekTypeIdRemap);
+  }
+  if (table === 'week_types') {
+    const { byId, byCode } = await loadLocalWeekTypeStates(database);
+    return classifyWeekTypesTable(incomingRows, byId, byCode, weekTypeIdRemap);
+  }
+  if (table === 'plan_exercise_targets') {
+    const { byId, activeByPair } = await loadLocalTargetStates(database);
+    return classifyPlanExerciseTargetsTable(
+      incomingRows,
+      byId,
+      activeByPair,
+      weekTypeIdRemap
+    );
+  }
+  const remappedRows =
+    table === 'workout_sessions' && weekTypeIdRemap.size > 0
+      ? incomingRows.map((row) => ({
+          ...row,
+          week_type_id: remapWeekTypeId(row.week_type_id, weekTypeIdRemap),
+        }))
+      : incomingRows;
+  const localStates = await loadLocalEntityStates(database, table);
+  return classifyEntityTable(table, remappedRows, localStates);
+}
+
 /**
- * 预览导入：统计各表条数并与本地对比估算新增 / 更新 / 跳过数量。
+ * 预览导入：统计各表条数并与本地对比估算新增 / 更新 / 跳过数量（含跨设备唯一键冲突消解）。
  * 校验失败时直接抛错，不读取也不写入数据库本地数据。
  */
 export async function previewBackupImport(
@@ -282,17 +650,15 @@ export async function previewBackupImport(
   const validated = resolvePayload(payload);
   const database = db ?? (await getDatabase());
 
+  const weekTypeIdRemap = new Map<string, string>();
   const tables: BackupTablePreview[] = [];
   for (const table of FULL_BACKUP_TABLES) {
-    const incomingRows = validated.tables[table];
-    let classification: TableClassification;
-    if (table === 'app_settings') {
-      const localValues = await loadLocalSettingValues(database);
-      classification = classifyAppSettingsTable(incomingRows, localValues);
-    } else {
-      const localStates = await loadLocalEntityStates(database, table);
-      classification = classifyEntityTable(table, incomingRows, localStates);
-    }
+    const classification = await classifyTable(
+      database,
+      table,
+      validated.tables[table],
+      weekTypeIdRemap
+    );
     tables.push(classification.preview);
   }
 
@@ -312,8 +678,9 @@ export async function previewBackupImport(
 /**
  * 事务导入全量备份：
  * - 入口先完整校验 payload（非法输入不触碰数据库）；
- * - 单个 withTransactionAsync 事务内按外键顺序写入，任何异常整体回滚；
- * - 每表只做一次全表状态查询建内存 Map，再仅对需新增 / 更新的行执行 INSERT / UPDATE；
+ * - 单个事务内按外键顺序写入，任何异常整体回滚；
+ * - 每表只做一次状态查询建内存 Map，新增行按多行批量 INSERT 提速；
+ * - 跨设备唯一键（week_types.code / plan_exercise_targets 活跃对）按 LWW 安全合并；
  * - 冲突策略：同 id 按 updated_at LWW，本地 deleted_at 非空绝不复活，导入墓碑按 LWW 覆盖或保持软删除。
  */
 export async function importFullBackup(
@@ -321,24 +688,21 @@ export async function importFullBackup(
   payload: unknown
 ): Promise<BackupImportResult> {
   const validated = resolvePayload(payload);
-  const database = db ?? (await getDatabase());
 
-  let result: BackupImportResult | undefined;
-  await database.withTransactionAsync(async () => {
+  const run = async (database: SQLiteDatabase): Promise<BackupImportResult> => {
+    const weekTypeIdRemap = new Map<string, string>();
     const tableResults: BackupImportTableResult[] = [];
 
     for (const table of FULL_BACKUP_TABLES) {
-      const incomingRows = validated.tables[table];
+      const classification = await classifyTable(
+        database,
+        table,
+        validated.tables[table],
+        weekTypeIdRemap
+      );
 
       if (table === 'app_settings') {
-        const localValues = await loadLocalSettingValues(database);
-        const classification = classifyAppSettingsTable(incomingRows, localValues);
-        for (const row of classification.inserts) {
-          await database.runAsync(
-            'INSERT INTO app_settings (key, value) VALUES (?, ?)',
-            [String(row.key), row.value == null ? null : String(row.value)]
-          );
-        }
+        await runBatchInserts(database, table, classification.inserts);
         for (const row of classification.updates) {
           await database.runAsync(
             'UPDATE app_settings SET value = ? WHERE key = ?',
@@ -354,22 +718,25 @@ export async function importFullBackup(
         continue;
       }
 
-      const localStates = await loadLocalEntityStates(database, table);
-      const classification = classifyEntityTable(table, incomingRows, localStates);
+      // 先软删被更新替换的本地活跃唯一对，避免插入时撞 ux_targets
+      for (const softDelete of classification.targetSoftDeletes) {
+        await database.runAsync(
+          `UPDATE plan_exercise_targets
+           SET deleted_at = ?, updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+          [softDelete.deletedAt, softDelete.updatedAt, softDelete.id]
+        );
+      }
+
       const columns = BACKUP_TABLE_COLUMNS[table];
       const primaryKey = BACKUP_TABLE_PRIMARY_KEYS[table];
-      const insertSql = buildInsertSql(table);
+      const updateColumns = columns.filter((column) => column !== primaryKey);
       const updateSql = buildUpdateSql(table);
 
-      for (const row of classification.inserts) {
-        await database.runAsync(insertSql, rowParams(row, columns));
-      }
+      await runBatchInserts(database, table, classification.inserts);
       for (const row of classification.updates) {
         const updateParams = [
-          ...rowParams(
-            row,
-            columns.filter((column) => column !== primaryKey)
-          ),
+          ...rowParams(row, updateColumns),
           row[primaryKey] ?? null,
         ];
         await database.runAsync(updateSql, updateParams);
@@ -383,7 +750,7 @@ export async function importFullBackup(
       });
     }
 
-    result = {
+    return {
       schemaVersion: validated.schema_version,
       exportedAt: validated.exported_at,
       inserted: tableResults.reduce((sum, item) => sum + item.inserted, 0),
@@ -391,12 +758,20 @@ export async function importFullBackup(
       skipped: tableResults.reduce((sum, item) => sum + item.skipped, 0),
       tables: tableResults,
     };
-  });
+  };
 
-  if (!result) {
-    throw new Error('备份导入事务未产生结果');
+  if (db) {
+    let result: BackupImportResult | undefined;
+    await db.withTransactionAsync(async () => {
+      result = await run(db);
+    });
+    if (!result) {
+      throw new Error('备份导入事务未产生结果');
+    }
+    return result;
   }
-  return result;
+
+  return withTransactionAsync(run);
 }
 
 /** 清库顺序：外键子表在前、父表在后 */

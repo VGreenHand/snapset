@@ -3,6 +3,7 @@ import {
   V2_MIGRATION_SQL,
   V3_MIGRATION_SQL,
   V4_MIGRATION_SQL,
+  V5_MIGRATION_SQL,
 } from './schema';
 
 /** 迁移所需的最小数据库能力，便于不依赖原生模块做单元测试 */
@@ -39,6 +40,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: 'v4_local_diagnostic_logs',
     sql: V4_MIGRATION_SQL,
   },
+  {
+    version: 5,
+    name: 'v5_session_exercise_and_set_indexes',
+    sql: V5_MIGRATION_SQL,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(
@@ -74,7 +80,7 @@ export function getPendingMigrations(currentVersion: number): Migration[] {
 }
 
 /**
- * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v4）。
+ * 幂等迁移：v0 -> LATEST_SCHEMA_VERSION（当前 v5）。
  * 每个版本一个事务，迁移 SQL 与 `PRAGMA user_version` 同事务提交；
  * 版本已是最新时不写任何 SQL，可安全重复调用。
  */

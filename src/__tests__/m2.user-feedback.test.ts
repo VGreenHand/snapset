@@ -135,7 +135,7 @@ describe('M2 用户手测反馈修复：训练周类型同步 / 灰字参考 / �
     expect(enduranceExercise?.targetSets).toBe(4);
     expect(enduranceExercise?.targetReps).toBe(12);
 
-    // 3) 同周同次数无继承重量，灰字参考带出力量周最近记录（ExerciseCard 无继承重量时展示该文案）
+    // 3) 同周同次数无继承重量，灰字参考带出力量周最近记录（动作记录页无继承重量时展示该文案）
     const context = state.inheritanceBySessionExercise[enduranceExercise!.id];
     expect(context).toBeDefined();
     expect(context.weekTypeId).toBe(WEEK_TYPE_IDS.endurance);

@@ -201,6 +201,11 @@ export interface CreateTestSqliteDbOptions {
    * 个别只需要裸适配器的单测可传 false。
    */
   readonly fallbackExpoCrypto?: boolean;
+  /**
+   * 严格禁止嵌套 / 重叠事务：为 true 时，若已处于事务中再次调用 `withTransactionAsync`，
+   * 直接抛错模拟真机 `expo-sqlite` 单连接冲突（用于验证串行写队列）。
+   */
+  readonly strictNoNestedTransactions?: boolean;
 }
 
 /** 懒加载 expo-crypto 并兜底 randomUUID（不改动模块本身，只在缺失/抛错时赋值） */
@@ -270,17 +275,24 @@ export function createTestSqliteDb(options: CreateTestSqliteDbOptions = {}): Nod
     },
 
     async withTransactionAsync(task: () => Promise<void>): Promise<void> {
-      if (!isInTransaction()) {
+      if (isInTransaction()) {
+        if (options.strictNoNestedTransactions) {
+          throw new Error('SQLITE_ERROR: cannot start a transaction within a transaction');
+        }
+        // 已在事务中（或由外部显式 BEGIN）：用 SAVEPOINT 避免嵌套事务报错
+        savepointCounter += 1;
+        const savepointName = `sp_${savepointCounter}`;
         depth += 1;
-        database.exec('BEGIN');
+        database.exec(`SAVEPOINT ${savepointName}`);
         try {
           await task();
-          database.exec('COMMIT');
+          database.exec(`RELEASE SAVEPOINT ${savepointName}`);
         } catch (error) {
           try {
-            database.exec('ROLLBACK');
+            database.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+            database.exec(`RELEASE SAVEPOINT ${savepointName}`);
           } catch {
-            // 事务已被 SQLite 自动回滚（如 SQL 错误）时忽略二次回滚错误
+            // 忽略回滚失败，抛出原始错误
           }
           throw error;
         } finally {
@@ -289,20 +301,16 @@ export function createTestSqliteDb(options: CreateTestSqliteDbOptions = {}): Nod
         return;
       }
 
-      // 已在事务中（或由外部显式 BEGIN）：用 SAVEPOINT 避免嵌套事务报错
-      savepointCounter += 1;
-      const savepointName = `sp_${savepointCounter}`;
       depth += 1;
-      database.exec(`SAVEPOINT ${savepointName}`);
+      database.exec('BEGIN');
       try {
         await task();
-        database.exec(`RELEASE SAVEPOINT ${savepointName}`);
+        database.exec('COMMIT');
       } catch (error) {
         try {
-          database.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
-          database.exec(`RELEASE SAVEPOINT ${savepointName}`);
+          database.exec('ROLLBACK');
         } catch {
-          // 忽略回滚失败，抛出原始错误
+          // 事务已被 SQLite 自动回滚（如 SQL 错误）时忽略二次回滚错误
         }
         throw error;
       } finally {

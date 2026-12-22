@@ -43,7 +43,8 @@ export const SENSITIVE_SETTING_KEY_PATTERN =
 
 /**
  * app_settings 的白名单导出键（与 src/db/repositories/settingsRepo.ts 的 SETTING_KEYS 保持一致）。
- * 仅导出这些非敏感的本地设置项，绝不包括 sync_state 或任何凭据类键。
+ * 仅导出这些非敏感且跨设备有意义的持久化设置项；
+ * 绝不包括 sync_state、任何凭据类键，以及仅限当前设备的临时运行态（进行中会话 / 倒计时等）。
  */
 export const APP_SETTINGS_EXPORT_WHITELIST = [
   'cycle_mode_enabled',
@@ -54,15 +55,30 @@ export const APP_SETTINGS_EXPORT_WHITELIST = [
   'cycle_index',
   'custom_cycle_presets',
   'active_phase_id',
+  'auto_open_rest_modal',
+] as const;
+
+/**
+ * 旧版备份可能携带的纯本地运行态键：导入时静默跳过，
+ * 确保历史 JSON 备份仍可平滑恢复，同时不会把过期的倒计时或进行中会话串入目标设备。
+ */
+export const LEGACY_IGNORED_APP_SETTING_KEYS = [
   'active_session_id',
   'rest_end_timestamp',
   'rest_start_timestamp',
   'rest_session_id',
-  'auto_open_rest_modal',
+  'rest_session_exercise_id',
+  'active_skipped_exercise_ids',
+  'active_adhoc_exercise_ids',
+  'plan_sync_state',
 ] as const;
 
 const APP_SETTINGS_EXPORT_WHITELIST_SET: ReadonlySet<string> = new Set<string>(
   APP_SETTINGS_EXPORT_WHITELIST
+);
+
+const LEGACY_IGNORED_APP_SETTING_KEYS_SET: ReadonlySet<string> = new Set<string>(
+  LEGACY_IGNORED_APP_SETTING_KEYS
 );
 
 export function isSensitiveSettingKey(key: string): boolean {
@@ -363,6 +379,33 @@ function describeJsonError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 各表预计算的 [列名, 规范] 数组，避免导入万级行时重复分配 Object.entries */
+const BACKUP_TABLE_COLUMN_ENTRIES: Record<
+  FullBackupTableName,
+  readonly (readonly [string, BackupColumnSpec])[]
+> = {
+  exercises: Object.entries(BACKUP_TABLE_SPECS.exercises.columns),
+  plans: Object.entries(BACKUP_TABLE_SPECS.plans.columns),
+  week_types: Object.entries(BACKUP_TABLE_SPECS.week_types.columns),
+  plan_exercises: Object.entries(BACKUP_TABLE_SPECS.plan_exercises.columns),
+  plan_exercise_targets: Object.entries(BACKUP_TABLE_SPECS.plan_exercise_targets.columns),
+  training_phases: Object.entries(BACKUP_TABLE_SPECS.training_phases.columns),
+  workout_sessions: Object.entries(BACKUP_TABLE_SPECS.workout_sessions.columns),
+  session_exercises: Object.entries(BACKUP_TABLE_SPECS.session_exercises.columns),
+  workout_sets: Object.entries(BACKUP_TABLE_SPECS.workout_sets.columns),
+  app_settings: Object.entries(BACKUP_TABLE_SPECS.app_settings.columns),
+};
+
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
+function fieldErrorPrefix(
+  table: FullBackupTableName,
+  rowNumber: number,
+  column: string
+): string {
+  return `备份表 ${table} 第 ${rowNumber} 行字段 ${column}`;
+}
+
 function validateColumnValue(
   table: FullBackupTableName,
   rowNumber: number,
@@ -370,34 +413,32 @@ function validateColumnValue(
   rawValue: unknown,
   spec: BackupColumnSpec
 ): BackupValue {
-  const prefix = `备份表 ${table} 第 ${rowNumber} 行字段 ${column}`;
-
   if (rawValue === null || rawValue === undefined) {
     if (spec.nullable) {
       return null;
     }
-    throw new Error(`${prefix} 不能为空`);
+    throw new Error(`${fieldErrorPrefix(table, rowNumber, column)} 不能为空`);
   }
 
   switch (spec.kind) {
     case 'string': {
       if (typeof rawValue !== 'string') {
-        throw new Error(`${prefix} 必须是字符串`);
+        throw new Error(`${fieldErrorPrefix(table, rowNumber, column)} 必须是字符串`);
       }
       if (spec.nonEmpty && rawValue.trim() === '') {
-        throw new Error(`${prefix} 不能是空字符串`);
+        throw new Error(`${fieldErrorPrefix(table, rowNumber, column)} 不能是空字符串`);
       }
       return rawValue;
     }
     case 'integer': {
       if (typeof rawValue !== 'number' || !Number.isInteger(rawValue)) {
-        throw new Error(`${prefix} 必须是整数`);
+        throw new Error(`${fieldErrorPrefix(table, rowNumber, column)} 必须是整数`);
       }
       return rawValue;
     }
     case 'number': {
       if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
-        throw new Error(`${prefix} 必须是有限数字`);
+        throw new Error(`${fieldErrorPrefix(table, rowNumber, column)} 必须是有限数字`);
       }
       return rawValue;
     }
@@ -408,18 +449,20 @@ function validateColumnValue(
       if (rawValue === false || rawValue === 0) {
         return 0;
       }
-      throw new Error(`${prefix} 必须是 0 / 1 或布尔值`);
+      throw new Error(
+        `${fieldErrorPrefix(table, rowNumber, column)} 必须是 0 / 1 或布尔值`
+      );
     }
     case 'enum': {
       if (typeof rawValue !== 'string' || !spec.enumValues?.includes(rawValue)) {
         throw new Error(
-          `${prefix} 取值非法（允许：${(spec.enumValues ?? []).join(' / ')}）`
+          `${fieldErrorPrefix(table, rowNumber, column)} 取值非法（允许：${(spec.enumValues ?? []).join(' / ')}）`
         );
       }
       return rawValue;
     }
   }
-  throw new Error(`${prefix} 类型不受支持`);
+  throw new Error(`${fieldErrorPrefix(table, rowNumber, column)} 类型不受支持`);
 }
 
 function validateBackupRow(
@@ -431,17 +474,20 @@ function validateBackupRow(
     throw new Error(`备份表 ${table} 第 ${rowNumber} 行必须是对象`);
   }
 
-  const tableSpec = BACKUP_TABLE_SPECS[table];
-  for (const key of Object.keys(rawRow)) {
-    if (!Object.prototype.hasOwnProperty.call(tableSpec.columns, key)) {
+  const columnsSpec = BACKUP_TABLE_SPECS[table].columns;
+  for (const key in rawRow) {
+    if (HAS_OWN.call(rawRow, key) && !HAS_OWN.call(columnsSpec, key)) {
       throw new Error(`备份表 ${table} 第 ${rowNumber} 行包含未知字段：${key}`);
     }
   }
 
   const normalized: BackupRow = {};
-  for (const [column, columnSpec] of Object.entries(tableSpec.columns)) {
-    const hasValue = Object.prototype.hasOwnProperty.call(rawRow, column);
-    if (!hasValue) {
+  const entries = BACKUP_TABLE_COLUMN_ENTRIES[table];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const column = entry[0];
+    const columnSpec = entry[1];
+    if (!HAS_OWN.call(rawRow, column)) {
       if (columnSpec.required) {
         throw new Error(`备份表 ${table} 第 ${rowNumber} 行缺少必填字段：${column}`);
       }
@@ -483,6 +529,9 @@ function validateTableRows(
       const settingKey = String(row.key);
       if (isSensitiveSettingKey(settingKey)) {
         throw new Error(`备份文件包含敏感设置项，已拒绝：${settingKey}`);
+      }
+      if (LEGACY_IGNORED_APP_SETTING_KEYS_SET.has(settingKey)) {
+        continue;
       }
       if (!APP_SETTINGS_EXPORT_WHITELIST_SET.has(settingKey)) {
         throw new Error(`备份文件包含未知设置项：${settingKey}`);

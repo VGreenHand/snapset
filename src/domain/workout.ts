@@ -183,6 +183,7 @@ export function countUncompletedSetsInStartedExercises(
 /** 重量向后跟进判定所需的最小组信息 */
 export interface WeightFollowForwardSet {
   id: string;
+  sessionExerciseId?: string | null;
   exerciseId: string;
   setIndex: number;
   setType: SetType;
@@ -366,7 +367,14 @@ export function computeFollowForwardUpdates(
     if (set.id === completedSet.id) {
       continue;
     }
-    if (set.exerciseId !== completedSet.exerciseId) {
+    if (
+      completedSet.sessionExerciseId != null &&
+      set.sessionExerciseId != null
+    ) {
+      if (set.sessionExerciseId !== completedSet.sessionExerciseId) {
+        continue;
+      }
+    } else if (set.exerciseId !== completedSet.exerciseId) {
       continue;
     }
     if (set.deletedAt != null || set.setType !== 'normal' || set.isCompleted) {

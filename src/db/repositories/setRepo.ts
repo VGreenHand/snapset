@@ -99,15 +99,19 @@ const SET_UPDATE_COLUMNS: Record<keyof SetUpdate, string> = {
 /**
  * 记一组：事务内立即落盘，提交后才返回，保证强杀不丢。
  * setIndex 省略时按「同一训练日志 + 同一动作」取 MAX + 1。
+ * 传入 db 时直接复用调用方事务，不再重入 withTransactionAsync。
  */
-export async function addSet(input: AddSetInput): Promise<WorkoutSet> {
-  return withTransactionAsync(async (db) => {
+export async function addSet(
+  input: AddSetInput,
+  db?: SQLiteDatabase
+): Promise<WorkoutSet> {
+  const run = async (database: SQLiteDatabase): Promise<WorkoutSet> => {
     const timestamp = nowIso();
     const isCompleted = input.isCompleted ?? false;
 
     let setIndex = input.setIndex;
     if (setIndex == null) {
-      const row = await db.getFirstAsync<{ next_index: number }>(
+      const row = await database.getFirstAsync<{ next_index: number }>(
         `SELECT COALESCE(MAX(set_index), 0) + 1 AS next_index
          FROM workout_sets
          WHERE session_id = ? AND exercise_id = ? AND deleted_at IS NULL`,
@@ -138,7 +142,7 @@ export async function addSet(input: AddSetInput): Promise<WorkoutSet> {
       serverSeq: 0,
     };
 
-    await db.runAsync(
+    await database.runAsync(
       `INSERT INTO workout_sets (
          id, session_id, session_exercise_id, exercise_id, set_index, set_type,
          target_reps, weight_kg, reps, duration_seconds, assist_weight_kg,
@@ -167,7 +171,12 @@ export async function addSet(input: AddSetInput): Promise<WorkoutSet> {
     );
 
     return set;
-  });
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
 }
 
 export async function getSetById(

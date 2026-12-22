@@ -15,7 +15,7 @@ import type {
 import { getDatabase, withTransactionAsync } from '../database';
 import { newId, nowIso } from '../ids';
 import { BUILTIN_WEEK_TYPES, WEEK_TYPE_IDS } from '../schema';
-import { getExerciseById } from './exerciseRepo';
+import { getExerciseById, listExercisesByIds } from './exerciseRepo';
 
 export interface PlanRow {
   id: string;
@@ -227,10 +227,18 @@ export async function getPlanWithDetails(
     bucket[target.weekTypeId] = target;
   }
 
+  const exerciseIds = planExerciseRows.map((row) => row.exercise_id);
+  const exerciseList = await listExercisesByIds(
+    exerciseIds,
+    { includeDeleted: false },
+    database
+  );
+  const exerciseById = new Map(exerciseList.map((exercise) => [exercise.id, exercise]));
+
   const items: PlanExerciseItem[] = [];
   for (const row of planExerciseRows) {
     const planExercise = mapPlanExerciseRow(row);
-    const exercise = await getExerciseById(planExercise.exerciseId, database);
+    const exercise = exerciseById.get(planExercise.exerciseId);
     if (!exercise) {
       continue;
     }
@@ -397,8 +405,18 @@ export async function addPlanExercise(
       planExercise.updatedAt
     );
 
+    const activeWeekTypeRows = await database.getAllAsync<{ id: string }>(
+      `SELECT id FROM week_types
+       WHERE deleted_at IS NULL
+       ORDER BY sort_order ASC, created_at ASC`
+    );
+    const weekTypeIds =
+      activeWeekTypeRows.length > 0
+        ? activeWeekTypeRows.map((row) => row.id)
+        : BUILTIN_WEEK_TYPE_SEQUENCE;
+
     const targetsByWeekType: Record<string, PlanExerciseTarget> = {};
-    for (const weekTypeId of BUILTIN_WEEK_TYPE_SEQUENCE) {
+    for (const weekTypeId of weekTypeIds) {
       const preset = DEFAULT_WEEK_TYPE_PRESETS[weekTypeId] ?? getWeekTypePreset(weekTypeId);
       const target: PlanExerciseTarget = {
         id: newId(),

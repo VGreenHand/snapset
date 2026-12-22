@@ -91,6 +91,57 @@ export async function getExerciseById(
   return row ? mapExerciseRow(row) : null;
 }
 
+/** 查询单个动作（含已软删除墓碑），仅用于历史复盘 / 单动作历史详情页。 */
+export async function getExerciseByIdIncludingDeleted(
+  id: string,
+  db?: SQLiteDatabase
+): Promise<Exercise | null> {
+  const database = db ?? (await getDatabase());
+  const row = await database.getFirstAsync<ExerciseRow>(
+    'SELECT * FROM exercises WHERE id = ?',
+    [id]
+  );
+  return row ? mapExerciseRow(row) : null;
+}
+
+const EXERCISE_ID_BATCH_SIZE = 500;
+
+/** 按 id 批量查询动作，避免循环单条查询（N+1）；自动去重并按 500 个一批分片。 */
+export async function listExercisesByIds(
+  ids: readonly string[],
+  options: { includeDeleted?: boolean } = {},
+  db?: SQLiteDatabase
+): Promise<Exercise[]> {
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!id || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const database = db ?? (await getDatabase());
+  const deletedFilter = options.includeDeleted ? '' : ' AND deleted_at IS NULL';
+  const result: Exercise[] = [];
+  for (let i = 0; i < uniqueIds.length; i += EXERCISE_ID_BATCH_SIZE) {
+    const chunk = uniqueIds.slice(i, i + EXERCISE_ID_BATCH_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = await database.getAllAsync<ExerciseRow>(
+      `SELECT * FROM exercises WHERE id IN (${placeholders})${deletedFilter}`,
+      chunk
+    );
+    for (const row of rows) {
+      result.push(mapExerciseRow(row));
+    }
+  }
+  return result;
+}
+
 export async function createExercise(
   input: CreateExerciseInput,
   db?: SQLiteDatabase
