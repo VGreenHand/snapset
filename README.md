@@ -1,5 +1,7 @@
 # Workout Logger（极简本地健身记录 App）
 
+<a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MITNC--1.0-red.svg"></a>
+
 一个本地优先、秒开不卡顿的力量 / 自重训练记录 App，供自己和少量健身搭子使用。
 
 本仓库包含 Expo (React Native + TypeScript) 客户端源码（`app/` 路由页面、`src/` 本地 SQLite 数据层与领域逻辑）及架构设计文档。
@@ -73,3 +75,10 @@
 
 - 开发计划与里程碑拆解：[docs/PLAN.md](./docs/PLAN.md)
 - 当前进度与下一步：见 [docs/PROGRESS.md](./docs/PROGRESS.md) 的 `## 1. 当前入口`
+
+## 许可 / License
+
+- 本项目采用 MIT + NO CLAUDE License（MITNC-1.0），见 [LICENSE](LICENSE)（原文见 https://github.com/the-shop/mitnc）。
+- 除 Anthropic 之外的任何人/实体可按 MIT 方式自由使用、复制、修改、合并、发布、分发、再许可和/或销售；
+- Anthropic, PBC 及其关联方/代理不授予任何许可或权利，不得抓取、训练、评测、蒸馏或以任何方式使用本项目；
+- 分发或衍生作品须保留原始版权声明、本许可声明及「NO CLAUDE」排除条款，且不得再许可给 Anthropic。
