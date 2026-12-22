@@ -21,6 +21,11 @@ import {
   formatMuscleGroupsCompact,
   type ExercisePRs,
 } from '../../src/domain/stats';
+import {
+  filterAndSortExercisesForCurves,
+  groupExercisesByMuscleGroup,
+  shouldGroupExercisesByMuscle,
+} from '../../src/domain/statsGrouping';
 import type { MuscleGroup, TrackingType } from '../../src/types/domain';
 import { BodyMuscleMap } from '../../src/ui/BodyMuscleMap';
 import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
@@ -124,6 +129,44 @@ function prSummaryText(prs: ExercisePRs, trackingType: TrackingType): string {
   return '暂无 PR · 完成正式组后生成';
 }
 
+function ExerciseCurveCard({
+  item,
+  onPress,
+}: {
+  item: ExerciseWithPRSummary;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`查看${item.exercise.name}的动作曲线与 PR`}
+      style={({ pressed }) => [styles.exerciseCard, pressed && styles.pressed]}
+    >
+      <View style={styles.exerciseText}>
+        <Text style={styles.exerciseName} numberOfLines={1}>
+          {item.exercise.name}
+        </Text>
+        <Text style={styles.exerciseMeta}>
+          {item.exercise.muscleGroup} ·{' '}
+          {trackingTypeLabel(item.exercise.trackingType)}
+        </Text>
+        <Text style={styles.exercisePr} numberOfLines={1}>
+          {prSummaryText(item.prs, item.exercise.trackingType)}
+        </Text>
+      </View>
+      <View style={styles.exerciseRight}>
+        {item.exercise.isUnilateral ? (
+          <View style={styles.unilateralPill}>
+            <Text style={styles.unilateralPillLabel}>单侧动作</Text>
+          </View>
+        ) : null}
+        <Text style={styles.chevron}>›</Text>
+      </View>
+    </Pressable>
+  );
+}
+
 function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <View style={styles.errorCard}>
@@ -186,6 +229,10 @@ export function StatsScreenContent({
   const [exercisesError, setExercisesError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [muscleFilter, setMuscleFilter] = useState<MuscleFilter>('全部');
+  const [onlyTrained, setOnlyTrained] = useState(true);
+  const [expandedMuscleGroups, setExpandedMuscleGroups] = useState<
+    Record<string, boolean>
+  >({});
 
   // 从训练日志复盘或动作详情返回时刷新，首次聚焦不重复加载
   useFocusEffect(
@@ -351,18 +398,34 @@ export function StatsScreenContent({
     return `${month}月${day}日`;
   }, [selectedDate]);
 
-  const filteredSummaries = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    return summaries.filter(({ exercise }) => {
-      if (muscleFilter !== '全部' && exercise.muscleGroup !== muscleFilter) {
-        return false;
-      }
-      if (keyword.length === 0) {
-        return true;
-      }
-      return exercise.name.toLowerCase().includes(keyword);
-    });
-  }, [muscleFilter, query, summaries]);
+  const selectedMuscleGroup = muscleFilter === '全部' ? 'ALL' : muscleFilter;
+
+  const filteredSummaries = useMemo(
+    () =>
+      filterAndSortExercisesForCurves(summaries, {
+        onlyTrained,
+        muscleGroup: selectedMuscleGroup,
+        query,
+      }),
+    [onlyTrained, query, selectedMuscleGroup, summaries]
+  );
+
+  const groupedSummaries = useMemo(
+    () => groupExercisesByMuscleGroup(filteredSummaries),
+    [filteredSummaries]
+  );
+
+  const groupedMode = shouldGroupExercisesByMuscle(
+    selectedMuscleGroup,
+    query
+  );
+
+  const toggleMuscleGroup = useCallback((group: MuscleGroup) => {
+    setExpandedMuscleGroups((previous) => ({
+      ...previous,
+      [group]: previous[group] !== true,
+    }));
+  }, []);
 
   const changeMonth = (deltaMonths: number) => {
     const nextMonth = shiftYearMonth(visibleMonth, deltaMonths);
@@ -705,6 +768,28 @@ export function StatsScreenContent({
             muscleGroup={muscleFilter}
             onMuscleGroupChange={setMuscleFilter}
           />
+          <View style={styles.onlyTrainedRow}>
+            <Pressable
+              onPress={() => setOnlyTrained((value) => !value)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: onlyTrained }}
+              accessibilityLabel="仅看已练过"
+              style={({ pressed }) => [
+                styles.onlyTrainedChip,
+                onlyTrained && styles.onlyTrainedChipActive,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.onlyTrainedLabel,
+                  onlyTrained && styles.onlyTrainedLabelActive,
+                ]}
+              >
+                {onlyTrained ? '仅看已练过：开' : '仅看已练过：关'}
+              </Text>
+            </Pressable>
+          </View>
           <View style={styles.countRow}>
             <Text style={styles.countLabel}>
               共 {filteredSummaries.length} 个动作
@@ -731,54 +816,108 @@ export function StatsScreenContent({
               keyboardShouldPersistTaps="handled"
             >
               {filteredSummaries.length === 0 ? (
-                <EmptyState
-                  title="没有匹配的动作"
-                  body="换个关键词，或切换肌群筛选试试。"
-                  action={
-                    <SecondaryButton
-                      label="清空筛选"
-                      onPress={() => {
-                        setQuery('');
-                        setMuscleFilter('全部');
-                      }}
-                    />
-                  }
-                />
+                onlyTrained ? (
+                  <EmptyState
+                    title="暂无已练动作"
+                    body="当前筛选下还没有练过的动作，可显示全部动作查看。"
+                    action={
+                      <SecondaryButton
+                        label="显示全部动作"
+                        onPress={() => setOnlyTrained(false)}
+                      />
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    title="没有匹配的动作"
+                    body="换个关键词，或切换肌群筛选试试。"
+                    action={
+                      <SecondaryButton
+                        label="清空筛选"
+                        onPress={() => {
+                          setQuery('');
+                          setMuscleFilter('全部');
+                        }}
+                      />
+                    }
+                  />
+                )
+              ) : groupedMode ? (
+                groupedSummaries.map((group) => {
+                  const expanded =
+                    expandedMuscleGroups[group.muscleGroup] === true;
+                  const token = getMuscleColor(group.muscleGroup);
+                  return (
+                    <View
+                      key={group.muscleGroup}
+                      style={styles.muscleGroupSection}
+                    >
+                      <Pressable
+                        onPress={() => toggleMuscleGroup(group.muscleGroup)}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded }}
+                        accessibilityLabel={`${group.muscleGroup}，已练 ${group.trainedCount} / ${group.totalCount} 个动作`}
+                        style={({ pressed }) => [
+                          styles.muscleGroupHeader,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.muscleGroupSwatch,
+                            {
+                              backgroundColor: token.bg,
+                              borderColor: token.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.muscleGroupSwatchLabel,
+                              { color: token.text },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {token.shortLabel}
+                          </Text>
+                        </View>
+                        <View style={styles.muscleGroupText}>
+                          <Text style={styles.muscleGroupName}>
+                            {group.muscleGroup}
+                          </Text>
+                          <Text style={styles.muscleGroupMeta}>
+                            已练 {group.trainedCount} / {group.totalCount}
+                          </Text>
+                        </View>
+                        <Text style={styles.muscleGroupArrow}>
+                          {expanded ? '▾' : '▸'}
+                        </Text>
+                      </Pressable>
+                      {expanded
+                        ? group.items.map((item) => (
+                            <ExerciseCurveCard
+                              key={item.exercise.id}
+                              item={item}
+                              onPress={() =>
+                                router.push(
+                                  `/stats/exercise/${item.exercise.id}`
+                                )
+                              }
+                            />
+                          ))
+                        : null}
+                    </View>
+                  );
+                })
               ) : (
                 filteredSummaries.map((item) => (
-                  <Pressable
+                  <ExerciseCurveCard
                     key={item.exercise.id}
+                    item={item}
                     onPress={() =>
                       router.push(`/stats/exercise/${item.exercise.id}`)
                     }
-                    accessibilityRole="button"
-                    accessibilityLabel={`查看${item.exercise.name}的动作曲线与 PR`}
-                    style={({ pressed }) => [
-                      styles.exerciseCard,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <View style={styles.exerciseText}>
-                      <Text style={styles.exerciseName} numberOfLines={1}>
-                        {item.exercise.name}
-                      </Text>
-                      <Text style={styles.exerciseMeta}>
-                        {item.exercise.muscleGroup} ·{' '}
-                        {trackingTypeLabel(item.exercise.trackingType)}
-                      </Text>
-                      <Text style={styles.exercisePr} numberOfLines={1}>
-                        {prSummaryText(item.prs, item.exercise.trackingType)}
-                      </Text>
-                    </View>
-                    <View style={styles.exerciseRight}>
-                      {item.exercise.isUnilateral ? (
-                        <View style={styles.unilateralPill}>
-                          <Text style={styles.unilateralPillLabel}>单侧动作</Text>
-                        </View>
-                      ) : null}
-                      <Text style={styles.chevron}>›</Text>
-                    </View>
-                  </Pressable>
+                  />
                 ))
               )}
             </ScrollView>
@@ -1227,6 +1366,84 @@ const styles = StyleSheet.create({
   countHint: {
     fontSize: 14,
     fontWeight: '600',
+    color: colors.textMuted,
+  },
+  onlyTrainedRow: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    flexDirection: 'row',
+  },
+  onlyTrainedChip: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  onlyTrainedChipActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
+  onlyTrainedLabel: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.textMuted,
+  },
+  onlyTrainedLabelActive: {
+    color: colors.accent,
+  },
+  muscleGroupSection: {
+    gap: spacing.sm,
+  },
+  muscleGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 64,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  muscleGroupSwatch: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  muscleGroupSwatchLabel: {
+    fontSize: 19,
+    fontWeight: '800',
+  },
+  muscleGroupText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  muscleGroupName: {
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  muscleGroupMeta: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  muscleGroupArrow: {
+    fontSize: 22,
+    lineHeight: 26,
+    fontWeight: '800',
     color: colors.textMuted,
   },
   exerciseListContent: {

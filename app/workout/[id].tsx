@@ -33,7 +33,10 @@ import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import { logRestForegroundResync } from '../../src/services/restTimer';
 import type { Exercise, WorkoutSet } from '../../src/types/domain';
-import { ExerciseFilterBar } from '../../src/ui/ExerciseFilterBar';
+import {
+  ExercisePickerSheet,
+  type CreateExerciseInput,
+} from '../../src/ui/ExercisePickerSheet';
 import { ExerciseSummaryCard } from '../../src/ui/ExerciseSummaryCard';
 import { RestCountdownBar } from '../../src/ui/RestCountdownBar';
 import { RestTimerModal } from '../../src/ui/RestTimerModal';
@@ -41,19 +44,16 @@ import {
   EmptyState,
   PrimaryButton,
   Screen,
-  SheetModal,
   StatBlock,
   Tag,
   TopBar,
 } from '../../src/ui/components';
 import {
-  filterExercises,
   formatClock,
   formatKg,
   formatSessionDate,
   formatSessionDuration,
   trackingTypeLabel,
-  type MuscleFilter,
 } from '../../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
 
@@ -194,6 +194,9 @@ export default function WorkoutScreen() {
   const addExerciseToSession = useWorkoutStore(
     (state) => state.addExerciseToSession
   );
+  const createCustomExercise = useWorkoutStore(
+    (state) => state.createCustomExercise
+  );
   const skipExerciseForSession = useWorkoutStore(
     (state) => state.skipExerciseForSession
   );
@@ -223,10 +226,9 @@ export default function WorkoutScreen() {
   );
 
   const [pickerVisible, setPickerVisible] = useState(false);
-  const [query, setQuery] = useState('');
-  const [muscleFilter, setMuscleFilter] = useState<MuscleFilter>('全部');
   const [addingExerciseId, setAddingExerciseId] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const [creatingExercise, setCreatingExercise] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [switchingWeekType, setSwitchingWeekType] = useState<string | null>(null);
@@ -361,13 +363,9 @@ export default function WorkoutScreen() {
     goBack,
   ]);
 
-  // 打开弹层时重置筛选，避免上次的条件残留
+  // 弹层打开 / 关闭时清空上一次的错误提示
   useEffect(() => {
-    if (pickerVisible) {
-      setQuery('');
-      setMuscleFilter('全部');
-      setPickerError(null);
-    }
+    setPickerError(null);
   }, [pickerVisible]);
 
   const restActive = remainingRestSeconds > 0;
@@ -520,11 +518,6 @@ export default function WorkoutScreen() {
     [weekTypes]
   );
 
-  const filteredExercises = useMemo(
-    () => filterExercises(exercises, query, muscleFilter),
-    [exercises, muscleFilter, query]
-  );
-
   const addedExerciseIds = useMemo(
     () => new Set(sessionExercises.map((item) => item.exerciseId)),
     [sessionExercises]
@@ -638,19 +631,41 @@ export default function WorkoutScreen() {
     }
   };
 
-  const handleAddExercise = async (exercise: Exercise) => {
+  const handleAddExercise = async (exerciseId: string) => {
     if (addingExerciseId) {
       return;
     }
-    setAddingExerciseId(exercise.id);
+    setAddingExerciseId(exerciseId);
     setPickerError(null);
     try {
-      await addExerciseToSession(exercise.id);
+      await addExerciseToSession(exerciseId);
       setPickerVisible(false);
     } catch {
       setPickerError('添加动作失败，请重试。');
     } finally {
       setAddingExerciseId(null);
+    }
+  };
+
+  // 训练中新建动作：先落库并刷新动作列表，再加入当前训练日志（不改写原训练计划模板）
+  const handleCreateExercise = async (
+    input: CreateExerciseInput
+  ): Promise<boolean> => {
+    if (creatingExercise || addingExerciseId) {
+      return false;
+    }
+    setCreatingExercise(true);
+    setPickerError(null);
+    try {
+      const created = await createCustomExercise(input);
+      await addExerciseToSession(created.id);
+      setPickerVisible(false);
+      return true;
+    } catch {
+      setPickerError('保存并加入本次训练失败，请重试。');
+      return false;
+    } finally {
+      setCreatingExercise(false);
     }
   };
 
@@ -1353,74 +1368,23 @@ export default function WorkoutScreen() {
         />
       </View>
 
-      <SheetModal
+      <ExercisePickerSheet
         visible={pickerVisible}
         title="添加动作"
         onClose={() => setPickerVisible(false)}
-      >
-        <ExerciseFilterBar
-          query={query}
-          onQueryChange={setQuery}
-          muscleGroup={muscleFilter}
-          onMuscleGroupChange={setMuscleFilter}
-        />
-        {pickerError ? <Text style={styles.errorText}>{pickerError}</Text> : null}
-        <ScrollView
-          style={styles.pickerList}
-          contentContainerStyle={styles.pickerListContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          {filteredExercises.length === 0 ? (
-            <EmptyState
-              title="没有匹配的动作"
-              body="换个关键词，或切换肌群筛选试试。"
-            />
-          ) : (
-            filteredExercises.map((exercise) => {
-              const added = addedExerciseIds.has(exercise.id);
-              const busy = addingExerciseId === exercise.id;
-              return (
-                <Pressable
-                  key={exercise.id}
-                  onPress={() => void handleAddExercise(exercise)}
-                  disabled={added || addingExerciseId != null}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    added ? `${exercise.name}，已添加` : `添加${exercise.name}`
-                  }
-                  accessibilityState={{ disabled: added }}
-                  style={({ pressed }) => [
-                    styles.pickerRow,
-                    pressed && !added && styles.pressed,
-                    added && styles.pickerRowAdded,
-                  ]}
-                >
-                  <View style={styles.pickerRowText}>
-                    <Text style={styles.pickerName}>{exercise.name}</Text>
-                    <Text style={styles.pickerMeta}>
-                      {exercise.muscleGroup} ·{' '}
-                      {trackingTypeLabel(exercise.trackingType)}
-                      {exercise.isUnilateral ? ' · 单侧' : ''}
-                    </Text>
-                  </View>
-                  {busy ? (
-                    <ActivityIndicator color={colors.accent} />
-                  ) : added ? (
-                    <Tag label="已添加" tone="accent" />
-                  ) : (
-                    <Text style={styles.pickerAddGlyph}>＋</Text>
-                  )}
-                </Pressable>
-              );
-            })
-          )}
-        </ScrollView>
-      </SheetModal>
+        exercises={exercises}
+        addedExerciseIds={addedExerciseIds}
+        addingExerciseId={addingExerciseId}
+        pickerError={pickerError}
+        onAddExercise={(exerciseId) => void handleAddExercise(exerciseId)}
+        allowCreate
+        onCreateExercise={handleCreateExercise}
+        creating={creatingExercise}
+      />
 
       <RestTimerModal
         visible={restModalVisible}
         onClose={() => setRestModalVisible(false)}
-        skippedSessionExerciseIds={skippedExerciseIds}
         nextSet={nextSet}
         onSelectDuration={(seconds) => {
           void setRestDuration(seconds).catch(() => undefined);
@@ -1776,53 +1740,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: colors.accent,
-  },
-  pickerList: {
-    maxHeight: 420,
-    minHeight: 320,
-  },
-  pickerListContent: {
-    paddingBottom: spacing.sm,
-  },
-  pickerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    minHeight: 60,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  pickerRowAdded: {
-    opacity: 0.55,
-  },
-  pickerRowText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  pickerName: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  pickerMeta: {
-    marginTop: 2,
-    fontSize: 12,
-    color: colors.textMuted,
-  },
-  pickerAddGlyph: {
-    width: MIN_TOUCH_SIZE,
-    textAlign: 'center',
-    fontSize: 24,
-    fontWeight: '700',
-    color: colors.accent,
-  },
-  errorText: {
-    marginTop: spacing.sm,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.danger,
   },
   pressed: {
     opacity: 0.6,

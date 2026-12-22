@@ -88,7 +88,7 @@ function pickCurrentWorkingWeightKg(
  * - 顶部栏展示动作名、肌群 / 记录方式、单侧与进度标签、上次参考 / 渐进提示与当次目标快捷调整；
  * - 中部训练组列表同一时间最多展开一组，默认展开首个未完成组；
  * - 底部固定唯一通栏主按钮：完成此组 / 收起此组 / 展开下一组 / 返回动作清单，
- *   倒计时进行中时上方复用组间休息倒计时条与大屏弹窗。
+ *   倒计时进行中时上方复用组间休息倒计时条，手动点开大屏纯看表弹窗。
  */
 export default function SessionExerciseScreen() {
   const params = useLocalSearchParams<{
@@ -463,14 +463,6 @@ export default function SessionExerciseScreen() {
       const nextUncompleted = latest.find((set) => !set.isCompleted) ?? null;
       setExpandedSetId(nextUncompleted?.id ?? null);
       setActiveTimer(null);
-      // 只要开启了「正式组自动大屏」且倒计时已启动，完成动作最后一组也继续弹出大屏
-      const latestState = useWorkoutStore.getState();
-      if (
-        latestState.autoOpenRestModal &&
-        latestState.restEndTimestampMs != null
-      ) {
-        setRestModalVisible(true);
-      }
     } catch {
       // 完成失败保持当前展开，方便重试
     } finally {
@@ -851,7 +843,6 @@ export default function SessionExerciseScreen() {
           router.back();
         }}
         allExercisesCompleted={allExercisesCompleted}
-        skippedSessionExerciseIds={skippedExerciseIds}
         nextSet={nextSet}
         onSelectDuration={(seconds) => {
           void setRestDuration(seconds).catch(() => undefined);

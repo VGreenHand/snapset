@@ -1,8 +1,12 @@
+import { useEffect } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { AppState } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { logUncaughtError } from '../src/services/logger';
+import { dismissPresentedRestNotifications } from '../src/services/restTimer';
+import { useWorkoutStore } from '../src/store/workoutStore';
 import { colors } from '../src/ui/theme';
 
 type GlobalErrorHandler = (error: Error, isFatal?: boolean) => void;
@@ -51,6 +55,21 @@ installGlobalErrorLogger();
  * 页面自带顶部栏，Stack 不再重复渲染系统 header。
  */
 export default function RootLayout() {
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        return;
+      }
+      const restEndTimestampMs = useWorkoutStore.getState().restEndTimestampMs;
+      if (restEndTimestampMs == null || restEndTimestampMs <= Date.now()) {
+        void dismissPresentedRestNotifications();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
   return (
     <SafeAreaProvider>
       <Stack

@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收，`v0.3.10-m3` 进入稳定测试期继续真实记录；已完成 GitHub Actions 云端自动打包 `arm64-v8a` APK 流水线并验证首次全流程绿灯 + 签名兼容，对齐 `react@19.3.1` 修复严格 `npm ci`，并确认 M4 实施默认值（SQLite 随机通行证、正式 Release 签名延后至 M4 联调后）（来源：流水 25）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（`v0.3.10-m3` 稳定测试中，M3 暂维持现状以承接可能的小修改）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 25）
-- 最近刷新：流水 25（来源：流水 25）
-- 最新基线：`6bf5a36`（`v0.3.10-m3` 稳定测试版 + CI 自动打包链路已验证；本机严格 `npm ci` / `npm run typecheck` 退出码 `0` / Jest **22 套件 / 212 用例**全通过；GitHub Actions Run `50752208458` 首次冷构建绿灯 `11m14s`，云端 APK `34,882,060` 字节，SHA256 `7a6366827b6318b1c4a93a683d20f338b0448983cf8dd5f0c03af0302fbef2c0`，V2 签名指纹与本机 `debug.keystore` 完全一致）（来源：流水 25）
-- 下一步：继续用 `v0.3.10-m3` 真机记录；待 DuckDNS 子域名与高位端口（如 `:8443`）就绪后按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（亦可先做无需服务器的 M4 代码与单测；进入前保持先讨论确认再动手）（来源：流水 25）
-- 阻塞项 / 去向：无（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备，不阻塞日常真机测试或 M4 离线代码开发）（来源：流水 25）
+- 当前阶段 / 任务：M3 已验收，已完成远端 Issue #1 全部 5 项真机反馈修复（倒计时内联进 L3 + 大屏降级纯看表、统计页动作曲线默认开启「仅看已练过」+ 7 大肌群分组默认折叠、通知栏休息提醒 `autoDismiss` + 按标记清理 + 前台不堆积、抽取共享 `ExercisePickerSheet` 支持训练中新建自定义动作）并补齐单测与 `CHANGELOG.md`，准备发布 `v0.3.11-m3`（来源：流水 26）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（`v0.3.11-m3` 待外层提交打标签触发云端打包并做真机复核）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 26）
+- 最近刷新：流水 26（来源：流水 26）
+- 最新基线：代码待外层提交（基于 `f5d31c6` + Issue #1 修复未提交改动）；本机 `npm run typecheck` 退出码 `0`、`npm test -- --runInBand` **23 套件 / 222 用例**全通过（`10.558s`）（来源：流水 26）
+- 下一步：由外层提交当前改动并打标签 `v0.3.11-m3` 推送至 `origin/main` 触发 GitHub Actions 云端打包 Release，随后真机覆盖安装复核 5 项修复；待 DuckDNS 子域名与高位端口（如 `:8443`）就绪后按 `docs/PLAN.md` §4.5 与 ADR 0004 启动 M4（亦可先做无需服务器的 M4 代码与单测；进入前保持先讨论确认再动手）（来源：流水 26）
+- 阻塞项 / 去向：无（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备，不阻塞真机复核或 M4 离线代码开发）（来源：流水 26）
 
 ## 2. 里程碑任务清单
 
@@ -878,3 +878,47 @@
 ### 交接说明
 
 - 按 `AGENTS.md` 纪律，账本更新已写入但尚未自行 `git commit` / `git push`，待用户确认后以 `docs(ledger): 流水 25 — 同步 v0.3.10-m3、补齐云端 CI 打包与 react 依赖对齐` 提交推送。
+
+## 流水 26 — 2026-12-22 落地 Issue #1 5 项真机反馈修复（倒计时内联、曲线分组、通知清理、训练中新建动作）并准备 v0.3.11-m3
+
+**类型**：实现方收尾（`v0.3.11-m3` 置 `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+围绕远端 GitHub Issue #1（`v0.3.10-m3` 真机反馈）完成经用户拍板的 4 组改动（覆盖全部 5 个问题），并同步更新 `CHANGELOG.md`：
+
+- **问题 1 + 2（方向 A：倒计时内联进 L3 + 大屏降级为纯看表）**：
+  - `app/workout/exercise/[sessionExerciseId].tsx` 移除 `handleCompleteSet` 自动弹出 `RestTimerModal` 的逻辑，保留内联 `RestCountdownBar` 与手动点击打开大屏入口；
+  - `src/ui/RestTimerModal.tsx` 移除内嵌下一组输入表单、「完成下一组」提交逻辑与 `autoOpenRestModal` 开关，保留超大数字倒计时、`+30s`、`结束休息` 及只读下一组预告（保留 `settingsRepo` / `workoutStore` 中既有 `autoOpenRestModal` 字段以兼容旧库与单测）；
+  - `app/workout/[id].tsx` 同步简化后的 `RestTimerModal` props，保留手动打开入口与 `!restActive` 自动关闭逻辑。
+- **问题 3（方案 A：肌群分组折叠 + 默认开启「仅看已练过」+ 默认折叠）**：
+  - 新增纯函数模块 `src/domain/statsGrouping.ts`，提供 `filterAndSortExercisesForCurves`、`groupExercisesByMuscleGroup`（7 大肌群规范顺序，跳过空组，已练优先排序）与 `shouldGroupExercisesByMuscle`；
+  - `app/stats/index.tsx` 新增 `onlyTrained`（默认 `true`）与 `expandedMuscleGroups`（默认 `{}`，全折叠），在筛选条下方新增「仅看已练过」开关；「全部」视图且无搜索词时渲染可折叠肌群分组，选单肌群或搜索时自动平铺展示；空状态提供一键「显示全部动作」按钮。
+- **问题 4（通知栏清理与点击消失）**：
+  - `src/services/restTimer.ts` 将 `installNotificationHandler` 的 `shouldShowList` 改为 `false`（前台不堆积通知栏列表）；`scheduleRestNotification` 显式补齐 `autoDismiss: true`；新增 `dismissPresentedRestNotifications()`（仅清理 `snapset_rest_timer: '1'` 通知）并接入 `cancelRestNotifications`；新增幂等 `installNotificationResponseListener()` 在点击休息通知时清除已展示通知；
+  - `app/_layout.tsx` 注册 `AppState` `'active'` 监听，在 App 回到前台且无进行中倒计时时兜底调用 `dismissPresentedRestNotifications()`。
+- **问题 5（抽取共享组件 `ExercisePickerSheet`）**：
+  - 新增 `src/ui/ExercisePickerSheet.tsx`，封装「选择已有动作 / 新建自定义动作」双模式弹窗与表单状态（严格遵守 `GLOSSARY.md`：`名称 / 肌群 / 记录方式 / 单侧动作`）；
+  - `app/plans/[id].tsx` 与 `app/workout/[id].tsx` 统一复用 `ExercisePickerSheet`；训练中新建动作复用 `workoutStore.createCustomExercise`（自动刷新 `exercises` 列表）后调用 `addExerciseToSession(created.id)` 加入当前训练会话，不改写原训练计划模板。
+- **单元测试与版本说明**：
+  - 新增 `src/__tests__/statsGrouping.test.ts`；
+  - 更新 `src/__tests__/restTimer.service.test.ts`，覆盖 `shouldShowList: false`、`autoDismiss: true`、按标记清理已展示通知、`cancelRestNotifications` 联动清理与通知点击响应监听（同时修正 mock 中 `setNotificationHandler` 接收 `{ handleNotification }` 对象的形状）；
+  - 在 `CHANGELOG.md` 顶部补充 `v0.3.11-m3` 版本说明。
+
+### 证据指针
+
+- 基线提交：`f5d31c6`（本条改动尚未提交）
+- 修改文件（8 个，含本流水）：`app/_layout.tsx`、`app/plans/[id].tsx`、`app/stats/index.tsx`、`app/workout/[id].tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/services/restTimer.ts`、`src/ui/RestTimerModal.tsx`、`src/__tests__/restTimer.service.test.ts`（另加 `CHANGELOG.md`、`docs/PROGRESS.md`）
+- 新增文件（3 个）：`src/domain/statsGrouping.ts`、`src/ui/ExercisePickerSheet.tsx`、`src/__tests__/statsGrouping.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 串行全量单测：`npm test -- --runInBand` → 退出码 `0`，**23 套件 / 222 用例全通过**（`10.558s`）
+- 并发全量单测备注：`npm test`（默认并发）下所有功能用例全部通过，仅既有性能基准 `src/__tests__/backup.test.ts`（10,000 组导入 ≤ 5s）在本机多进程抢 CPU 时录得 `5737ms`，串行 `--runInBand` 稳定通过
+- 残留引用检查：`git grep -n 'autoOpenRestModal\|完成下一组\|pickerMode' app/ src/ui/` → 无匹配（退出码 `1`）
+- 未验证项：
+  1. 真机覆盖安装与 Issue #1 全部 5 项交互实测（大屏纯看表、统计页默认折叠与开关、通知点击消失 / 前台不堆积、训练中新建自定义动作）尚未执行；
+  2. 推送 `v0.3.11-m3` tag 触发 GitHub Actions 云端打包并发布 Release 尚未执行（注意：CI 运行的是 `npm test`，待云端跑完核对 `backup.test.ts` 性能基准是否受 runner 波动影响）。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`；外层确认后可一并提交代码改动与 `docs/PROGRESS.md` / `CHANGELOG.md`，并打 `v0.3.11-m3` 标签推送至 `origin/main` 触发远端自动打包发布。

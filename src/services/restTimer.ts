@@ -44,7 +44,7 @@ function installNotificationHandler(): void {
     Notifications.setNotificationHandler({
       handleNotification: async () => ({
         shouldShowBanner: true,
-        shouldShowList: true,
+        shouldShowList: false,
         shouldPlaySound: true,
         shouldSetBadge: false,
       }),
@@ -55,6 +55,42 @@ function installNotificationHandler(): void {
 }
 
 installNotificationHandler();
+
+let notificationResponseListenerInstalled = false;
+
+/**
+ * 幂等注册通知点击监听：用户点击休息提醒时主动清除该通知与其余已展示的休息提醒，
+ * 避免通知栏残留。原生能力缺失或注册失败时静默降级。
+ */
+export function installNotificationResponseListener(): void {
+  if (notificationResponseListenerInstalled) {
+    return;
+  }
+  try {
+    if (
+      typeof Notifications.addNotificationResponseReceivedListener !== 'function'
+    ) {
+      return;
+    }
+    notificationResponseListenerInstalled = true;
+    Notifications.addNotificationResponseReceivedListener((response) => {
+      const request = response?.notification?.request;
+      if (!request || !isRestTimerRequest(request)) {
+        return;
+      }
+      if (typeof Notifications.dismissNotificationAsync === 'function') {
+        void Notifications.dismissNotificationAsync(request.identifier).catch(
+          () => undefined
+        );
+      }
+      void dismissPresentedRestNotifications();
+    });
+  } catch {
+    // 监听注册失败时不影响倒计时与记组
+  }
+}
+
+installNotificationResponseListener();
 
 function isPermissionGranted(
   status: Notifications.NotificationPermissionsStatus
@@ -155,11 +191,42 @@ async function ensureAndroidChannel(): Promise<void> {
 }
 
 function isRestTimerRequest(
-  request: Notifications.NotificationRequest
+  request: Notifications.NotificationRequest | null | undefined
 ): boolean {
   return (
-    request.content.data?.[REST_TIMER_PAYLOAD_KEY] === REST_TIMER_PAYLOAD_VALUE
+    request?.content?.data?.[REST_TIMER_PAYLOAD_KEY] === REST_TIMER_PAYLOAD_VALUE
   );
+}
+
+/**
+ * 清理系统通知栏里已展示的休息提醒（仅匹配业务标记，忽略其他通知）。
+ * 原生能力缺失或单条取消失败时静默忽略，不抛错。
+ */
+export async function dismissPresentedRestNotifications(): Promise<void> {
+  try {
+    if (typeof Notifications.getPresentedNotificationsAsync !== 'function') {
+      return;
+    }
+    if (typeof Notifications.dismissNotificationAsync !== 'function') {
+      return;
+    }
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    const pending: Promise<void>[] = [];
+    for (const notification of presented) {
+      const request = notification?.request;
+      if (!request || !isRestTimerRequest(request)) {
+        continue;
+      }
+      pending.push(
+        Notifications.dismissNotificationAsync(request.identifier).catch(
+          () => undefined
+        )
+      );
+    }
+    await Promise.all(pending);
+  } catch {
+    // 查询或清理已展示通知失败时静默降级
+  }
 }
 
 /**
@@ -196,6 +263,7 @@ export async function cancelRestNotifications(): Promise<void> {
   }
 
   await Promise.all(pending);
+  await dismissPresentedRestNotifications();
   void logDiagnostic('rest_cancel', { cancelledCount });
 }
 
@@ -261,6 +329,7 @@ export async function scheduleRestNotification(
           title: '组间休息结束',
           body: '下一组就绪，开始吧。',
           sound: 'default',
+          autoDismiss: true,
           data: { [REST_TIMER_PAYLOAD_KEY]: REST_TIMER_PAYLOAD_VALUE },
         },
         trigger: {
