@@ -416,12 +416,21 @@ export default function SessionExerciseScreen() {
       if (!completed) {
         return;
       }
+      const latestState = useWorkoutStore.getState();
       const latest = visibleSortedSets(
-        useWorkoutStore.getState().setsBySessionExercise[sessionExerciseId]
+        latestState.setsBySessionExercise[sessionExerciseId]
       );
       const nextUncompleted = latest.find((set) => !set.isCompleted) ?? null;
       setExpandedSetId(nextUncompleted?.id ?? null);
       setActiveTimer(null);
+      if (
+        completed.setType !== 'warmup' &&
+        latestState.autoOpenRestModal &&
+        latestState.restEndTimestampMs != null &&
+        latestState.remainingRestSeconds > 0
+      ) {
+        setRestModalVisible(true);
+      }
     } catch {
       // 完成失败保持当前展开，方便重试
     } finally {

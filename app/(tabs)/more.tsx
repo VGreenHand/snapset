@@ -1,4 +1,4 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -18,12 +18,16 @@ export default function MoreTabScreen() {
   const { rf } = useResponsive();
   const dbOpenMs = useWorkoutStore((state) => state.dbOpenMs);
   const exerciseCount = useWorkoutStore((state) => state.exercises.length);
+  const autoOpenRestModal = useWorkoutStore((state) => state.autoOpenRestModal);
+  const setAutoOpenRestModal = useWorkoutStore(
+    (state) => state.setAutoOpenRestModal
+  );
 
   return (
     <Screen>
       <TopBar
         title="我的"
-        subtitle="动作库管理 · 本地数据备份"
+        subtitle="动作库管理 · 训练偏好 · 本地数据备份"
       />
       <ScrollView
         style={styles.scroll}
@@ -58,6 +62,33 @@ export default function MoreTabScreen() {
             </View>
             <Text style={styles.chevron}>›</Text>
           </Pressable>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { fontSize: rf(13) }]}>
+            训练偏好
+          </Text>
+
+          <View style={styles.card}>
+            <View style={styles.cardBody}>
+              <Text style={[styles.cardTitle, { fontSize: rf(17) }]}>
+                自动大屏倒计时
+              </Text>
+              <Text style={[styles.cardSubtitle, { fontSize: rf(13) }]}>
+                完成正式训练组后自动弹出大屏倒计时；关闭时仅显示底部倒计时条
+              </Text>
+            </View>
+            <Switch
+              value={autoOpenRestModal}
+              onValueChange={(enabled) => {
+                void setAutoOpenRestModal(enabled).catch(() => undefined);
+              }}
+              accessibilityLabel="自动大屏倒计时"
+              testID="more-auto-open-rest-switch"
+              trackColor={{ false: colors.borderStrong, true: colors.accent }}
+              thumbColor={colors.surface}
+            />
+          </View>
         </View>
 
         <View style={styles.section}>

@@ -4,6 +4,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
@@ -157,6 +158,10 @@ export function RestTimerModal({
   const extendRest = useWorkoutStore((state) => state.extendRest);
   const skipRest = useWorkoutStore((state) => state.skipRest);
   const setRestDuration = useWorkoutStore((state) => state.setRestDuration);
+  const autoOpenRestModal = useWorkoutStore((state) => state.autoOpenRestModal);
+  const setAutoOpenRestModal = useWorkoutStore(
+    (state) => state.setAutoOpenRestModal
+  );
   const sessionExercises = useWorkoutStore((state) => state.sessionExercises);
   const setsBySessionExercise = useWorkoutStore(
     (state) => state.setsBySessionExercise
@@ -428,6 +433,26 @@ export function RestTimerModal({
                 ▾
               </Text>
             </Pressable>
+
+            <View style={styles.autoOpenRow}>
+              <Text
+                style={styles.autoOpenLabel}
+                numberOfLines={2}
+                maxFontSizeMultiplier={1.2}
+              >
+                完成后自动弹出大屏
+              </Text>
+              <Switch
+                value={autoOpenRestModal}
+                onValueChange={(enabled) => {
+                  void setAutoOpenRestModal(enabled).catch(() => undefined);
+                }}
+                accessibilityLabel="完成后自动弹出大屏"
+                testID="rest-modal-auto-open-switch"
+                trackColor={{ false: colors.borderStrong, true: colors.accent }}
+                thumbColor={colors.surface}
+              />
+            </View>
           </ScrollView>
         </View>
         <RestDurationPicker
@@ -624,6 +649,25 @@ const styles = StyleSheet.create({
   durationTriggerGlyph: {
     fontSize: 14,
     fontWeight: '800',
+    color: colors.textMuted,
+  },
+  autoOpenRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    gap: spacing.md,
+  },
+  autoOpenLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
     color: colors.textMuted,
   },
   pressed: {
