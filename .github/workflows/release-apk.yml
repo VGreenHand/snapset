@@ -10,6 +10,15 @@ on:
         description: '可选：手动构建产物标识（默认使用分支/提交短号）'
         required: false
         type: string
+      arch:
+        description: '构建架构（both=真机+模拟器并行，x86_64=仅 MuMu 模拟器测试包）'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - arm64-v8a
+          - x86_64
 
 permissions:
   contents: write
@@ -19,10 +28,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Typecheck & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
   build-android-release:
-    name: Build arm64-v8a Release APK
+    name: Build ${{ matrix.arch }} Release APK
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64-v8a
+          - x86_64
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.arch == 'both' ||
+      inputs.arch == matrix.arch
 
     steps:
       - name: Checkout repository
@@ -43,23 +87,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Unit tests
-        run: npm test
-
       - name: Generate Android project (Expo prebuild)
         run: npx expo prebuild --platform android --no-install
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build arm64-v8a Release APK
+      - name: Build ${{ matrix.arch }} Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+          ./gradlew assembleRelease -PreactNativeArchitectures=${{ matrix.arch }} --no-daemon
 
       - name: Package APK and SHA256
         id: pkg
@@ -71,34 +109,57 @@ jobs:
           else
             LABEL="${GITHUB_REF_NAME}-${GITHUB_SHA::7}"
           fi
-          APK_NAME="snapset-${LABEL}-arm64-v8a.apk"
+          ARCH="${{ matrix.arch }}"
+          APK_NAME="snapset-${LABEL}-${ARCH}.apk"
           mkdir -p dist-apk
           cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/${APK_NAME}"
           (cd dist-apk && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
-          SHA=$(awk '{print $1}' "dist-apk/${APK_NAME}.sha256")
-          SIZE=$(wc -c < "dist-apk/${APK_NAME}")
-          echo "apk_name=${APK_NAME}" >> "${GITHUB_OUTPUT}"
-          echo "sha256=${SHA}" >> "${GITHUB_OUTPUT}"
-          echo "size=${SIZE}" >> "${GITHUB_OUTPUT}"
           echo "label=${LABEL}" >> "${GITHUB_OUTPUT}"
+          echo "arch=${ARCH}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: snapset-${{ steps.pkg.outputs.label }}-arm64-v8a
+          name: snapset-${{ steps.pkg.outputs.label }}-${{ steps.pkg.outputs.arch }}
           path: dist-apk/*
           retention-days: 14
 
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-android-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download all APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-apk
+          merge-multiple: true
+
+      - name: Generate release body
+        run: |
+          {
+            echo "Android Release APK（由 GitHub Actions 并行构建并通过 \`typecheck\` + Jest 单测）："
+            echo ""
+            echo "- \`arm64-v8a\`：适用于绝大多数 Android 真机"
+            echo "- \`x86_64\`：适用于 MuMu 等 x86_64 Android 模拟器自测"
+            echo ""
+            echo "### 产物校验"
+            for sha_file in dist-apk/*.sha256; do
+              sha=$(awk '{print $1}' "${sha_file}")
+              apk=$(awk '{print $2}' "${sha_file}")
+              size=$(wc -c < "dist-apk/${apk}")
+              echo "- \`${apk}\`（${size} 字节，SHA256：\`${sha}\`）"
+            done
+            echo ""
+            echo "- 签名说明：当前沿用 Expo/RN 默认 \`debug.keystore\` 测试签名；正式 Release 签名将在 M4 联调后统一切换。"
+          } > release-body.md
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist-apk/*
           generate_release_notes: true
-          body: |
-            Android `arm64-v8a` Release APK（由 GitHub Actions 自动构建并通过 `typecheck` + Jest 单测）。
-
-            - 文件：`${{ steps.pkg.outputs.apk_name }}`
-            - 大小：`${{ steps.pkg.outputs.size }}` 字节
-            - SHA256：`${{ steps.pkg.outputs.sha256 }}`
-            - 签名说明：当前沿用 Expo/RN 默认 `debug.keystore` 测试签名；正式 Release 签名将在 M4 联调后统一切换。
+          body_path: release-body.md
