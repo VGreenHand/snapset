@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；已补充 `CHANGELOG.md` 并打标发布 `v0.3.13-m3`（含流水 31「自动大屏倒计时」双入口自由开关），触发 GitHub Actions 云端打包供 MuMu 模拟器实测与 Issue #1 验收（来源：流水 32）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（`v0.3.13-m3` 云端构建并供 MuMu 模拟器实测，待验收反馈后关闭 Issue #1）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 32）
-- 最近刷新：流水 32（来源：流水 32）
-- 最新基线：`e4f8909`（`v0.3.13-m3` 标签指向本发版收尾提交，代码基线同 `e4f8909`，`npm run typecheck` 退出码 `0`、并发 `npm test` **31 套件 / 254 用例**全通过）（来源：流水 31、流水 32）
-- 下一步：等待 `release-apk.yml` 云端打包完成，下载 `snapset-v0.3.13-m3-arm64-v8a.apk` 安装到 MuMu 模拟器进行实测；验收通过后关闭 Issue #1 并更新账本，待工作流稳定且 DuckDNS 子域名与服务器高位端口准备好后再启动 M4（来源：流水 32）
-- 阻塞项 / 去向：无（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备，当前优先完成 `v0.3.13-m3` 实测与 Issue #1 闭环）（来源：流水 32）
+- 当前阶段 / 任务：M3 已验收；已完成 `v0.3.13-m3` 云端发布（Run `51480602677`）与 MuMu Android 15 端到端 AI 自测（Issue #1 五项 + 流水 31 自动大屏双入口开关全部通过，零崩溃、零通知堆积），并升级 `.github/workflows/release-apk.yml` 为 `arm64-v8a` + `x86_64` 双架构并行云端出包以消除低配机本地编包卡顿（来源：流水 33）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（`v0.3.13-m3` MuMu AI 自测已通过，待用户真机训练实测确认后验收并关闭远端 Issue #1；双架构 CI 配置已提交，待下次发版/手动触发验证）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 33）
+- 最近刷新：流水 33（来源：流水 33）
+- 最新基线：代码基线 `e4f8909`（`v0.3.13-m3` 发版提交 `7edfe30`，`arm64-v8a` APK SHA256 `6629b8c33532ae6a11028aca8efb4866deaec681b385c69bb937815ab516d67f`）；本轮 CI 双架构升级随流水 33 收尾推送 `origin/main`（来源：流水 31、流水 33）
+- 下一步：用户真机安装 `snapset-v0.3.13-m3-arm64-v8a.apk` 完成一次真实训练实测，确认无问题后更新账本验收并关闭远端 Issue #1；后续发版或按需测试直接走 GitHub Actions 并行产出 `arm64-v8a` + `x86_64` 包免本地编译；待工作流稳定且 DuckDNS 子域名与服务器高位端口准备好后再启动 M4（来源：流水 33）
+- 阻塞项 / 去向：无（等待用户真机训练实测确认后关闭 Issue #1；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 33）
 
 ## 2. 里程碑任务清单
 
@@ -1136,3 +1136,36 @@
 ### 交接说明
 
 - 本次提交、打标与推送均已获用户明确指令授权；推送后持续跟踪云端打包状态，出包后下载 APK 供 MuMu 模拟器安装测试。
+
+## 流水 33 — 2026-12-24 完成 v0.3.13-m3 MuMu AI 自测并升级 CI 双架构并行出包
+
+**类型**：测试验证与 CI 优化（`v0.3.13-m3` 保持 `🔶 待验收`，待用户真机实测通过后关闭 Issue #1；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **`v0.3.13-m3` 云端打包完成与下载校验**：GitHub Actions Run `51480602677` 成功发布 Release `v0.3.13-m3`（`snapset-v0.3.13-m3-arm64-v8a.apk`，`34,926,788` 字节，SHA256 `6629b8c33532ae6a11028aca8efb4866deaec681b385c69bb937815ab516d67f` 校验一致）。
+- **定位 MuMu 模拟器安装云端单架构包闪退根因**：在 MuMu 实例 0（Android 15.0，`ro.product.cpu.abilist = x86_64,arm64-v8a,x86`）安装 `arm64-v8a` 单架构 Release 包启动时，因 `extractNativeLibs=false` 且 React Native `SoLoader` 的 `DirectApkSoSource` 按模拟器主 ABI 查找 `base.apk!/lib/x86_64` 失败导致崩溃（ARM64 真机主 ABI 为 `arm64-v8a`，不受影响）。
+- **完成 MuMu Android 15 端到端 AI 自测**：基于同代码基线 `e4f8909` / `7edfe30` 构建 `x86_64` Release 测试包并在 MuMu（Android 15.0，ADB `127.0.0.1:16384`）完成全流程验证（后半段经 `dsh --profile headless` 执行并由主会话逐张复核截图）：
+  - 冷启动无崩溃（本地库加载 `43ms ~ 121ms`）；
+  - Issue #1 #1/#2：默认完成正式组不弹大屏、底部内联倒计时条正常，大屏维持纯看表形态；
+  - Issue #1 #3：统计页动作曲线默认「仅看已练过：开」、按肌群折叠、展开含 PR 摘要、单肌群筛选自动平铺；
+  - Issue #1 #4：前台 120s 倒计时自然结束与多次启停后，`dumpsys notification` 活跃通知记录为 `0` 条，无堆积；
+  - Issue #1 #5：训练中 `+ 添加动作` → `+ 新建动作` 表单完整且术语合规；
+  - 流水 31 双入口自由开关：「我的」页默认 `checked="false"` → 开启为 `true` → 正式组自动弹大屏（`01:59`，大屏内开关同步开启）→ 热身组（`W`）不弹大屏仅留底部 `00:59` 内联条 → 大屏内关闭后回「我的」页同步为 `checked="false"`；
+  - `logcat -d *:E` 零 `ReactNativeJS` / `AndroidRuntime` / `FATAL` 业务异常；已放弃测试训练，恢复干净状态。
+- **升级 CI 支持双架构并行云端出包**（经用户确认方案 1）：重构 `.github/workflows/release-apk.yml`，新增前置 `verify` 任务（单次执行 `typecheck` + `npm test`），`build-android-release` 改为 `arm64-v8a` + `x86_64` 并行矩阵构建并在 `workflow_dispatch` 增加 `arch`（`both` / `arm64-v8a` / `x86_64`）选项，拆出独立 `publish-release` 汇总双包一次性发布至 GitHub Release，后续 AI 自测无需在低配本机编译。
+
+### 证据指针
+
+- 发版基线：`7edfe30`（标签 `v0.3.13-m3`，业务代码基线 `e4f8909`）
+- 云端构建：GitHub Actions Run `51480602677` → `success`，Release `v0.3.13-m3`
+- MuMu 自测环境：MuMu 安卓设备实例 0（Android 15.0，端口 `16384`），`logcat -d *:E` 业务错误 `0` 条，`dumpsys notification` 活跃通知 `0` 条
+- 修改文件：`.github/workflows/release-apk.yml`、`docs/PROGRESS.md`（零业务代码改动）
+- 未验证项：
+  1. ARM64 真机安装 `snapset-v0.3.13-m3-arm64-v8a.apk` 进行真实训练实测与后台/锁屏通知抽检（用户确认真机测完后再验收并关闭 Issue #1）；
+  2. 新版双架构 `.github/workflows/release-apk.yml` 待下次打标或手动 `workflow_dispatch` 时在云端实跑验证。
+
+### 交接说明
+
+- 本次 CI 优化提交、账本收尾与推送均已获用户明确指令授权；远端 Issue #1 保持 `open`，待用户真机训练测试无问题后再行验收关闭。
