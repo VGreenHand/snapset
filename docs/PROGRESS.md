@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；`v0.3.13-m3` 已完成用户真机实测验收并关闭远端 Issue #1，同时沉淀 3 个待统一开发处理的远端 Issue（Issue #2 点击休息通知跳转当前动作页、Issue #3 单动作趋势图按训练周类型分色与筛选、Issue #4 忘记点完成训练的未活跃超时处理）（来源：流水 34）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：`v0.3.13-m3` ✅ 已验收（Issue #1 已关闭）；待合并开发需求 Issue #2 / #3 / #4（均已只读定位，待方案拍板）；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 34）
-- 最近刷新：流水 34（来源：流水 34）
-- 最新基线：代码基线 `e4f8909`（`v0.3.13-m3` 发版提交 `7edfe30`，`arm64-v8a` APK SHA256 `6629b8c33532ae6a11028aca8efb4866deaec681b385c69bb937815ab516d67f`）；CI 双架构升级已合并至 `origin/main`（`aaa512b`）（来源：流水 31、流水 33、流水 34）
-- 下一步：与用户逐一拍板 Issue #2 / #3 / #4 方案后一并开发并走双架构 CI 发版验证；或待 DuckDNS 子域名与服务器高位端口准备好后启动 M4（来源：流水 34）
-- 阻塞项 / 去向：无（等待用户拍板 Issue #2 / #3 / #4 方案；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 34）
+- 当前阶段 / 任务：M3 已验收；已完成远端 **Issue #2**（点击休息结束通知智能返回当前动作页 + 冷启动兜底）、**Issue #3**（单动作趋势图按训练周类型多色独立拆线 + 周类型筛选与图例）、**Issue #4**（未活跃超时自动按最后一组时间完成训练、默认 120 分钟可配置、0 组自动清理、首页轻提示）全部编码、边界审查与全量回归单测（来源：流水 35）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（Issue #2 / #3 / #4 本地代码与 34 套件 / 304 用例全绿，待提交推送、云端双架构出包及真机/模拟器实测验收后关闭）；`v0.3.13-m3` ✅ 已验收；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 35）
+- 最近刷新：流水 35（来源：流水 35）
+- 最新基线：`v0.3.14-m3`（基于 `ad98b3e` 叠加 Issue #2 / #3 / #4 改动、CHANGELOG 与流水 35，已打标推送触发双架构 CI 出包；`npm run typecheck` 退出码 `0`，`npm test` **34 套件 / 304 用例**全通过）（来源：流水 35）
+- 下一步：等待 GitHub Actions 双架构 CI（`arm64-v8a` + `x86_64`）产出 `v0.3.14-m3` Release APK 后，用户下载 `arm64-v8a` 安装包完成真机实测，确认无问题后验收并关闭 Issue #2 / #3 / #4；或待 DuckDNS 与服务器端口就绪后启动 M4（来源：流水 35）
+- 阻塞项 / 去向：无（等待云端出包与用户真机实测验收 Issue #2 / #3 / #4；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 35）
 
 ## 2. 里程碑任务清单
 
@@ -1194,3 +1194,45 @@
 ### 交接说明
 
 - 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`，留待外层确认后统一提交 `docs(ledger): 流水 34 — 完成 v0.3.13-m3（Issue #1）真机验收并建档 Issue #3、Issue #4`。
+
+## 流水 35 — 2026-12-26 合并实现 Issue #2、#3、#4（休息通知跳转、趋势图按训练周类型分色筛选、未活跃自动完成训练）
+
+**类型**：实现方收尾（Issue #2 / #3 / #4 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+经用户确认全部采用推荐方案并同意执行，按互不重叠文件域并行落地 Issue #2、#3、#4，并在 Lead 侧完成 diff 审查、边界修复与全量验证：
+
+- **Issue #2（点击休息结束通知返回当前动作页 — 方案 A + 冷启动兜底）**：
+  - `src/services/restTimer.ts`：`scheduleRestNotification` 透传 `{ sessionId, sessionExerciseId }` 写入 `content.data`；新增 `parseRestNotificationPayload`、`resolveRestNotificationTarget`、`consumeLastRestNotificationResponse`（按 `notificationId` 去重防冷启动二次跳转）；更新 `installNotificationResponseListener` 支持动态更新回调并先清理通知再路由；
+  - `src/store/workoutStore.ts`、`src/store/slices/restTimerSlice.ts`：开组倒计时、`+30s`、切换休息时长均透传当前 `sessionId` / `sessionExerciseId`；
+  - `app/_layout.tsx`：监听通知点击与 `initialized` 后冷启动兜底；Lead 审查阶段补齐将 `latest.sessionExercises` / `latest.skippedExerciseIds` 传入 `resolveRestNotificationTarget` 及 `/workout/[id]` 同页防重复压栈守卫，确保有效动作直达 `/workout/exercise/[sessionExerciseId]`、已删/跳过回退 `/workout/[sessionId]`、已结束不跳转。
+- **Issue #3（单动作趋势图按训练周类型分色与筛选 — 方案 A）**：
+  - `src/db/repositories/statsRepo.ts`：单动作历史查询补带 `week_type_id` 与 `week_type_code`（保留 `week_type_name` 兼容）；
+  - `src/domain/stats.ts`：新增 `getWeekTypeChartColor`（力量 `#2563EB`、耐力 `#10B981`、减载 `#F59E0B`、不分周 `#64748B` + 自定义调色板）、`buildExerciseWeekTypeChartData`（按 `(localDate, weekTypeKey)` 分组，同日不同周类型拆为两点各自归属对应系列，绝不跨周类型连线）及筛选可见性/回退纯函数；
+  - `src/ui/LineChart.tsx`：向后兼容保留 `points`，新增 `series` + `xLabels` 多系列模式（共享纵横轴、每系列独立彩色 `<Path>` 与 `<Circle>`、单点仅画圆点、单系列保留面积填充、多系列去重叠填充）；
+  - `app/stats/exercise/[id].tsx`：存在 ≥ 2 种训练周类型时展示带色点的「训练周类型」筛选行（`全部 + 单选某周类型`）与多系列图例，单一周类型自动退化为简洁单线；切换时间范围后原周类型无记录自动回退「全部」。
+- **Issue #4（未活跃超时自动完成训练 — 方案 A1 + 可配置阈值 + 轻提示）**：
+  - `src/db/repositories/settingsRepo.ts` & `src/domain/backup.ts`：新增 `inactivity_timeout_minutes` 设置（默认 `120`，可选 `0 / 60 / 90 / 120 / 180` 分钟）并纳入 JSON 备份导出/导入白名单（零 Schema 迁移）；
+  - `src/db/repositories/sessionRepo.ts` & `src/domain/workout.ts`：新增 `getLastCompletedSetTimestamp`、`countCompletedSets` 与纯函数 `evaluateSessionInactivityTimeout`（有已完成组按 `MAX(completed_at)` 截断 `ended_at` 自动完成，0 组自动放弃，阈值 `0` 关闭）；
+  - `src/store/workoutStore.ts`、`src/store/workoutStoreTypes.ts`、`src/store/workoutStoreHelpers.ts`：新增 `inactivityTimeoutMinutes`、`lastAutoFinishNotice`、`checkAndHandleInactivityTimeout`、`setInactivityTimeoutMinutes`、`clearAutoFinishNotice`，接入 `bootstrap()` 与手动 `finishWorkout()` 防隔夜保底截断；
+  - `app/_layout.tsx`、`app/(tabs)/index.tsx`、`app/(tabs)/more.tsx`：回前台自动检测超时（若当时停留在 `/workout/*` 则 `router.replace('/(tabs)')` 防滞留），首页展示可关闭的轻提示条，「我的 → 训练偏好」新增阈值选择卡片。
+
+### 证据指针
+
+- 基线提交：`ad98b3e`（本次代码、CHANGELOG 与账本收尾经用户明确指令授权统一提交并打标 `v0.3.14-m3` 推送触发双架构 CI）
+- 修改文件（22 个，含 `CHANGELOG.md` 与本账本）：`app/_layout.tsx`、`app/(tabs)/index.tsx`、`app/(tabs)/more.tsx`、`app/stats/exercise/[id].tsx`、`src/db/repositories/sessionRepo.ts`、`src/db/repositories/settingsRepo.ts`、`src/db/repositories/statsRepo.ts`、`src/domain/backup.ts`、`src/domain/stats.ts`、`src/domain/workout.ts`、`src/services/restTimer.ts`、`src/store/slices/restTimerSlice.ts`、`src/store/workoutStore.ts`、`src/store/workoutStoreHelpers.ts`、`src/store/workoutStoreTypes.ts`、`src/ui/LineChart.tsx`、`src/__tests__/batch1.stability-and-semantics.test.ts`、`src/__tests__/restTimer.service.test.ts`、`src/__tests__/restTimer.store-regression.test.ts`、`src/__tests__/stats.test.ts`、`CHANGELOG.md`、`docs/PROGRESS.md`
+- 新增测试文件（3 个）：`src/__tests__/inactivityTimeout.test.ts`、`src/__tests__/restNotificationRouting.test.ts`、`src/__tests__/statsWeekTypeChart.test.ts`
+- 发版标签：`v0.3.14-m3`（触发 `.github/workflows/release-apk.yml` 并行产出 `arm64-v8a` + `x86_64` Release APK）
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 串行全量单测：`npm test -- --runInBand` → 退出码 `0`，**34 套件 / 304 用例全通过**（`24.326s`）
+- 并发全量单测（与 CI 一致）：`npm test` → 退出码 `0`，**34 套件 / 304 用例全通过**（`8.251s`）
+- 术语合规扫描：全部新增/修改代码未检出 `GLOSSARY.md` 禁用词
+- 未验证项：
+  1. Android 真机端到端实测（锁屏/后台点击休息通知直达动作页、冷启动点击通知、多训练周类型趋势图视觉排版、隔夜未活跃自动结单与首页轻提示）；
+  2. 新版双架构 `.github/workflows/release-apk.yml` 云端实际运行与双包发布结果。
+
+### 交接说明
+
+- 本次提交、打标 `v0.3.14-m3` 与推送均已获用户明确指令授权；远端 Issue #2 / #3 / #4 保持 `open`，待用户下载真机 APK 实测确认后再验收关闭。
