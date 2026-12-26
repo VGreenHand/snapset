@@ -29,6 +29,7 @@ import {
   getAutoOpenRestModal,
   getCycleSettings,
   getCustomCyclePresets,
+  getInactivityTimeoutMinutes,
   getRestTimerState,
 } from '../db/repositories/settingsRepo';
 import type { WorkoutStoreState } from './workoutStoreTypes';
@@ -56,6 +57,7 @@ export async function readStoreSnapshotFromDatabase(): Promise<
     customCyclePresets,
     autoOpenRestModal,
     persistedSkippedExerciseIds,
+    inactivityTimeoutMinutes,
   ] = await Promise.all([
     activeSession
       ? listSessionExercises(activeSession.id)
@@ -71,6 +73,7 @@ export async function readStoreSnapshotFromDatabase(): Promise<
     getCustomCyclePresets(),
     getAutoOpenRestModal(),
     getActiveSkippedExerciseIds(),
+    getInactivityTimeoutMinutes(),
   ]);
 
   const inheritanceBySessionExercise = activeSession
@@ -112,6 +115,8 @@ export async function readStoreSnapshotFromDatabase(): Promise<
     activePhase,
     inheritanceBySessionExercise,
     autoOpenRestModal,
+    inactivityTimeoutMinutes,
+    lastAutoFinishNotice: null,
   };
 }
 

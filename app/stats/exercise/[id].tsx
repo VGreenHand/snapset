@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,18 +14,23 @@ import { getDatabase } from '../../../src/db/database';
 import { getExerciseByIdIncludingDeleted } from '../../../src/db/repositories/exerciseRepo';
 import { getExerciseHistoryRows } from '../../../src/db/repositories/statsRepo';
 import {
-  buildExerciseChartSeries,
+  ALL_WEEK_TYPES_KEY,
+  buildExerciseWeekTypeChartData,
   computeExercisePRs,
   groupExerciseHistoryBySession,
+  resolveSelectedWeekTypeKey,
+  shouldShowWeekTypeFilter,
+  type ChartMetricKey,
   type ChartRange,
-  type ExerciseChartPoint,
   type ExerciseHistoryRow,
   type ExerciseHistorySessionGroup,
   type ExerciseHistoryTimelineSet,
   type ExercisePRs,
+  type WeekTypeChartMeta,
+  type WeekTypeChartPoint,
 } from '../../../src/domain/stats';
 import type { Exercise, TrackingType } from '../../../src/types/domain';
-import { LineChart } from '../../../src/ui/LineChart';
+import { LineChart, type LineChartSeries } from '../../../src/ui/LineChart';
 import {
   ChipRow,
   EmptyState,
@@ -42,14 +48,6 @@ import {
   trackingTypeLabel,
 } from '../../../src/ui/format';
 import { colors, radius, spacing } from '../../../src/ui/theme';
-
-type ChartMetricKey =
-  | 'weight'
-  | 'reps'
-  | 'volume'
-  | 'longestDuration'
-  | 'totalDuration'
-  | 'minAssist';
 
 interface MetricOption {
   key: ChartMetricKey;
@@ -81,6 +79,9 @@ const RANGE_OPTIONS: readonly { key: ChartRange; label: string }[] = [
 
 const RANGE_LABELS: string[] = RANGE_OPTIONS.map((option) => option.label);
 
+/** 训练周类型筛选「全部」选项的展示名（与时间范围「全部」不同，用「全部周类型」避免歧义） */
+const ALL_WEEK_TYPES_LABEL = '全部周类型';
+
 function metricOptionsFor(trackingType: TrackingType): readonly MetricOption[] {
   if (trackingType === 'duration') {
     return DURATION_METRICS;
@@ -89,28 +90,6 @@ function metricOptionsFor(trackingType: TrackingType): readonly MetricOption[] {
     return ASSIST_METRICS;
   }
   return WEIGHT_REPS_METRICS;
-}
-
-function readChartMetric(
-  point: ExerciseChartPoint,
-  key: ChartMetricKey
-): number | null {
-  switch (key) {
-    case 'weight':
-      return point.weight;
-    case 'reps':
-      return point.reps;
-    case 'volume':
-      return point.volume;
-    case 'longestDuration':
-      return point.maxDuration;
-    case 'totalDuration':
-      return point.totalDuration;
-    case 'minAssist':
-      return point.minAssist;
-    default:
-      return null;
-  }
 }
 
 function formatMetricValue(key: ChartMetricKey, value: number): string {
@@ -164,6 +143,74 @@ function formatSetValue(
         ? `${formatKg(set.weightKg)} kg`
         : '自重';
   return `${weight} × ${formatSetReps(set, exercise.isUnilateral)}`;
+}
+
+/** 训练周类型筛选选项：`key` 为 `'all'` 或训练周类型唯一键 */
+interface WeekTypeFilterOption {
+  key: string;
+  label: string;
+  color: string | null;
+}
+
+/**
+ * 训练周类型筛选行：`全部周类型` + 当前时间范围内出现过的各训练周类型，
+ * 每个选项自带对应颜色圆点（与趋势图系列同色，因而不必再重复画图例）。
+ */
+function WeekTypeFilterRow({
+  options,
+  selectedKey,
+  onSelect,
+}: {
+  options: readonly WeekTypeFilterOption[];
+  selectedKey: string;
+  onSelect: (key: string) => void;
+}) {
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.weekTypeRow}
+      keyboardShouldPersistTaps="handled"
+    >
+      {options.map((option) => {
+        const selected = option.key === selectedKey;
+        return (
+          <Pressable
+            key={option.key}
+            onPress={() => onSelect(option.key)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            accessibilityLabel={`筛选训练周类型：${option.label}`}
+            style={({ pressed }) => [
+              styles.weekTypeChip,
+              selected && styles.weekTypeChipSelected,
+              pressed && styles.weekTypeChipPressed,
+            ]}
+          >
+            {option.color != null ? (
+              <View
+                style={[
+                  styles.weekTypeDot,
+                  { backgroundColor: option.color },
+                  selected && styles.weekTypeDotSelected,
+                ]}
+              />
+            ) : null}
+            <Text
+              style={[
+                styles.weekTypeChipLabel,
+                selected && styles.weekTypeChipLabelSelected,
+              ]}
+              numberOfLines={1}
+            >
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
 }
 
 function PrStatCard({
@@ -394,6 +441,7 @@ export default function ExerciseStatsScreen() {
   const [metricKey, setMetricKey] = useState<ChartMetricKey>('weight');
   const [range, setRange] = useState<ChartRange>('3m');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [selectedWeekTypeKey, setSelectedWeekTypeKey] = useState(ALL_WEEK_TYPES_KEY);
 
   useFocusEffect(
     useCallback(() => {
@@ -486,50 +534,103 @@ export default function ExerciseStatsScreen() {
     [exercise, rows]
   );
 
-  const chartSeries = useMemo(
+  const allWeekTypeChartData = useMemo(
     () =>
       exercise
-        ? buildExerciseChartSeries(
+        ? buildExerciseWeekTypeChartData(
             rows,
             exercise.trackingType,
             exercise.isUnilateral,
-            range
+            range,
+            { metric: activeMetricKey }
           )
-        : [],
-    [exercise, range, rows]
+        : null,
+    [activeMetricKey, exercise, range, rows]
   );
 
-  interface DisplayPoint {
-    chartPoint: ExerciseChartPoint;
-    value: number;
-  }
-
-  const displayPoints = useMemo<DisplayPoint[]>(() => {
-    if (!exercise) {
-      return [];
+  /**
+   * 切换时间范围 / 指标后，若当前选中的训练周类型在该范围内已无记录则自动回退到「全部」；
+   * 仅出现单一训练周类型（或未开启周期模式）时隐藏筛选并退化为简洁单线。
+   */
+  useEffect(() => {
+    if (!allWeekTypeChartData) {
+      return;
     }
-    const result: DisplayPoint[] = [];
-    for (const point of chartSeries) {
-      const value = readChartMetric(point, activeMetricKey);
-      if (value != null && Number.isFinite(value)) {
-        result.push({ chartPoint: point, value });
+    const resolved = resolveSelectedWeekTypeKey(
+      selectedWeekTypeKey,
+      allWeekTypeChartData.weekTypes
+    );
+    if (resolved !== selectedWeekTypeKey) {
+      setSelectedWeekTypeKey(resolved);
+    }
+  }, [allWeekTypeChartData, selectedWeekTypeKey]);
+
+  /** 当前时间范围内出现的训练周类型（用于筛选行与可见性判定） */
+  const chartWeekTypes = useMemo<WeekTypeChartMeta[]>(
+    () => allWeekTypeChartData?.weekTypes ?? [],
+    [allWeekTypeChartData]
+  );
+  const showWeekTypeFilter = shouldShowWeekTypeFilter(chartWeekTypes);
+  const activeWeekTypeKey = resolveSelectedWeekTypeKey(
+    selectedWeekTypeKey,
+    chartWeekTypes
+  );
+
+  /** 当前筛选下真正可见的训练周类型；仅 1 个时退化为简洁单线 */
+  const visibleWeekTypes = useMemo(
+    () =>
+      activeWeekTypeKey === ALL_WEEK_TYPES_KEY
+        ? chartWeekTypes
+        : chartWeekTypes.filter((weekType) => weekType.key === activeWeekTypeKey),
+    [activeWeekTypeKey, chartWeekTypes]
+  );
+  const visibleWeekTypeKeys = useMemo(
+    () => new Set(visibleWeekTypes.map((weekType) => weekType.key)),
+    [visibleWeekTypes]
+  );
+
+  /** 选中筛选下按周类型拆分的系列（只含各自周类型的点，绝不跨周类型连线） */
+  const visibleSeries = useMemo(
+    () =>
+      (allWeekTypeChartData?.series ?? []).filter((series) =>
+        visibleWeekTypeKeys.has(series.key)
+      ),
+    [allWeekTypeChartData, visibleWeekTypeKeys]
+  );
+
+  /** 展平后的展示点（顺序与 LineChart 的全局下标严格一致：按系列、再按系列内点序） */
+  const displayPoints = useMemo<
+    { point: WeekTypeChartPoint; seriesKey: string }[]
+  >(() => {
+    const flat: { point: WeekTypeChartPoint; seriesKey: string }[] = [];
+    for (const series of visibleSeries) {
+      for (const point of series.points) {
+        flat.push({ point, seriesKey: series.key });
       }
     }
-    return result;
-  }, [activeMetricKey, chartSeries, exercise]);
+    return flat;
+  }, [visibleSeries]);
+
+  const chartSeries = useMemo<LineChartSeries[]>(
+    () =>
+      visibleSeries.map((series) => ({
+        key: series.key,
+        name: series.name,
+        color: series.color,
+        points: series.points.map((point) => ({
+          xIndex: point.xIndex,
+          value: point.value,
+          label: point.date,
+          weekTypeName: point.weekTypeName,
+          detail: `${point.totalWorkingSets} 组`,
+        })),
+      })),
+    [visibleSeries]
+  );
 
   useEffect(() => {
     setSelectedIndex(displayPoints.length > 0 ? displayPoints.length - 1 : null);
   }, [displayPoints]);
-
-  const chartPoints = useMemo(
-    () =>
-      displayPoints.map((item) => ({
-        label: item.chartPoint.localDate,
-        value: item.value,
-      })),
-    [displayPoints]
-  );
 
   const timeline = useMemo(() => groupExerciseHistoryBySession(rows), [rows]);
 
@@ -539,6 +640,18 @@ export default function ExerciseStatsScreen() {
     selectedIndex < displayPoints.length
       ? displayPoints[selectedIndex]
       : null;
+  const showWeekTypeLegend = visibleSeries.length > 1;
+  const weekTypeFilterOptions = useMemo<WeekTypeFilterOption[]>(
+    () => [
+      { key: ALL_WEEK_TYPES_KEY, label: ALL_WEEK_TYPES_LABEL, color: null },
+      ...chartWeekTypes.map((weekType) => ({
+        key: weekType.key,
+        label: weekType.name,
+        color: weekType.color,
+      })),
+    ],
+    [chartWeekTypes]
+  );
 
   const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
@@ -651,8 +764,37 @@ export default function ExerciseStatsScreen() {
             }}
           />
 
+          {showWeekTypeFilter ? (
+            <>
+              <Text style={styles.controlLabel}>训练周类型</Text>
+              <WeekTypeFilterRow
+                options={weekTypeFilterOptions}
+                selectedKey={activeWeekTypeKey}
+                onSelect={setSelectedWeekTypeKey}
+              />
+            </>
+          ) : null}
+
           <View style={styles.chartCard}>
             <Text style={styles.chartTitle}>{`${activeMetric.label}趋势`}</Text>
+
+            {showWeekTypeLegend ? (
+              <View style={styles.legendRow}>
+                {visibleWeekTypes.map((weekType) => (
+                  <View key={weekType.key} style={styles.legendItem}>
+                    <View
+                      style={[
+                        styles.weekTypeDot,
+                        { backgroundColor: weekType.color },
+                      ]}
+                    />
+                    <Text style={styles.legendLabel} numberOfLines={1}>
+                      {weekType.name}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
 
             {selectedPoint ? (
               <View style={styles.detailCard}>
@@ -660,39 +802,37 @@ export default function ExerciseStatsScreen() {
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>日期</Text>
                   <Text style={styles.detailValue}>
-                    {selectedPoint.chartPoint.localDate}
+                    {selectedPoint.point.date}
                   </Text>
                 </View>
                 <Text style={styles.detailSub}>
-                  {formatSessionDate(selectedPoint.chartPoint.localDate)}
+                  {formatSessionDate(selectedPoint.point.date)}
                 </Text>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>指标值</Text>
                   <Text style={styles.detailStrong}>
                     {`${activeMetric.label} ${formatMetricValue(
                       activeMetricKey,
-                      selectedPoint.value
+                      selectedPoint.point.value
                     )}`}
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>当日总正式组数</Text>
                   <Text style={styles.detailValue}>
-                    {`${selectedPoint.chartPoint.totalWorkingSets} 组`}
+                    {`${selectedPoint.point.totalWorkingSets} 组`}
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>当日总次数</Text>
                   <Text style={styles.detailValue}>
-                    {`${formatKg(selectedPoint.chartPoint.totalReps)} 次`}
+                    {`${formatKg(selectedPoint.point.totalReps)} 次`}
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>所属训练周类型</Text>
                   <Tag
-                    label={
-                      selectedPoint.chartPoint.weekTypeName?.trim() || '不分周'
-                    }
+                    label={selectedPoint.point.weekTypeName?.trim() || '不分周'}
                     tone="accent"
                   />
                 </View>
@@ -704,7 +844,8 @@ export default function ExerciseStatsScreen() {
             )}
 
             <LineChart
-              points={chartPoints}
+              series={chartSeries}
+              xLabels={allWeekTypeChartData?.xLabels ?? []}
               selectedIndex={selectedIndex}
               onSelectPoint={setSelectedIndex}
               formatValue={(value) =>
@@ -849,6 +990,61 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textMuted,
     letterSpacing: 0.4,
+  },
+  weekTypeRow: {
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  weekTypeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  weekTypeChipSelected: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  weekTypeChipPressed: {
+    opacity: 0.65,
+  },
+  weekTypeDot: {
+    width: 10,
+    height: 10,
+    borderRadius: radius.pill,
+  },
+  weekTypeDotSelected: {
+    borderWidth: 1.5,
+    borderColor: colors.surface,
+  },
+  weekTypeChipLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  weekTypeChipLabelSelected: {
+    color: colors.surface,
+  },
+  legendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textMuted,
   },
   chartCard: {
     padding: spacing.md,

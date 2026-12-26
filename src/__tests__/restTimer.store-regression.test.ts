@@ -122,7 +122,11 @@ describe('workoutStore：单事务 completeSet 与前台归零取消通知', () 
 
     const restTimer = require('../services/restTimer') as RestTimerMock;
     expect(restTimer.scheduleRestNotification).toHaveBeenCalledWith(
-      startedAt + 120_000
+      startedAt + 120_000,
+      {
+        sessionId: expect.any(String),
+        sessionExerciseId: sessionExercise.id,
+      }
     );
     expect(store.getState().restEndTimestampMs).toBe(startedAt + 120_000);
   });

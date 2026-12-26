@@ -31,6 +31,21 @@ export interface WorkoutStoreState {
   sessionExercises: SessionExercise[];
   /** 本次进行中训练日志里「本次不做」的动作快照 id */
   skippedExerciseIds: string[];
+  /**
+   * 未活跃超时自动结束训练阈值（分钟，0 表示关闭；默认 120；仅本地 app_settings）。
+   * 进行中训练日志超过该时长没有任何已完成训练组时，自动完成或放弃。
+   */
+  inactivityTimeoutMinutes: number;
+  /**
+   * 最近一次自动结束训练后、首页展示的可关闭轻提示内容；为 null 表示无提示。
+   * `discarded` 为 true 表示 0 组空会话被自动放弃；`endedAt` 为自动完成时截断的结束时间。
+   */
+  lastAutoFinishNotice: {
+    sessionId: string;
+    title: string;
+    endedAt: string | null;
+    discarded: boolean;
+  } | null;
   /** session_exercise_id -> 该动作当天的训练组 */
   setsBySessionExercise: Record<string, WorkoutSet[]>;
   /** 倒计时结束时间戳（毫秒），null 表示没有进行中的倒计时 */
@@ -120,6 +135,18 @@ export interface WorkoutStoreActions {
   finishWorkout: () => Promise<void>;
   /** 放弃训练：软删除当前训练日志与训练组，清空进行中日志、内存状态与倒计时 */
   discardWorkout: () => Promise<void>;
+  /** 持久化未活跃超时自动结束训练阈值（分钟，0 表示关闭）并同步内存状态 */
+  setInactivityTimeoutMinutes: (minutes: number) => Promise<void>;
+  /** 关闭首页「上次训练已自动结束」轻提示 */
+  clearAutoFinishNotice: () => void;
+  /**
+   * 检查并处理进行中训练日志的未活跃超时：
+   * - 超过阈值且有已完成组 → 按最后一组完成时间截断 ended_at 自动落盘完成；
+   * - 超过阈值且 0 组已完成 → 自动放弃空会话；
+   * - 未超时 / 未开启 / 无进行中训练日志 → 返回 false。
+   * 超时结单时同步清理残留倒计时与通知，刷新 store 快照并写入首页轻提示。
+   */
+  checkAndHandleInactivityTimeout: (nowMs?: number) => Promise<boolean>;
   /** 重新读取最近完成的训练日志（返回首页聚焦时刷新） */
   refreshRecentSessions: () => Promise<void>;
   /** 删除历史训练日志（软删除），只刷新最近完成列表，不触碰进行中的训练日志 */

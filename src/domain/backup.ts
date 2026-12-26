@@ -56,6 +56,7 @@ export const APP_SETTINGS_EXPORT_WHITELIST = [
   'custom_cycle_presets',
   'active_phase_id',
   'auto_open_rest_modal',
+  'inactivity_timeout_minutes',
 ] as const;
 
 /**

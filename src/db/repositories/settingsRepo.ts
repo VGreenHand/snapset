@@ -37,6 +37,8 @@ export const SETTING_KEYS = {
   autoOpenRestModal: 'auto_open_rest_modal',
   /** 进行中训练日志上次从训练计划同步的标记（仅本地运行态，不参与导出） */
   planSyncState: 'plan_sync_state',
+  /** 未活跃超时自动结束训练阈值（分钟，0 表示关闭；默认 120） */
+  inactivityTimeoutMinutes: 'inactivity_timeout_minutes',
 } as const;
 
 export type SettingKey = (typeof SETTING_KEYS)[keyof typeof SETTING_KEYS];
@@ -594,4 +596,62 @@ export async function setAutoOpenRestModal(
   db?: SQLiteDatabase
 ): Promise<void> {
   await setSetting(SETTING_KEYS.autoOpenRestModal, enabled ? '1' : '0', db);
+}
+
+/**
+ * 未活跃超时自动结束训练阈值的合法档位（分钟）。
+ * `0` 表示关闭自动结束；默认档位 120 分钟。
+ */
+export const INACTIVITY_TIMEOUT_MINUTE_OPTIONS = [0, 60, 90, 120, 180] as const;
+
+export type InactivityTimeoutMinutes = (typeof INACTIVITY_TIMEOUT_MINUTE_OPTIONS)[number];
+
+/** 未活跃超时默认阈值（分钟）：120 分钟 */
+export const DEFAULT_INACTIVITY_TIMEOUT_MINUTES: InactivityTimeoutMinutes = 120;
+
+/** 把任意数值归一化到合法档位；非法值回落到默认 120 分钟 */
+export function normalizeInactivityTimeoutMinutes(value: unknown): InactivityTimeoutMinutes {
+  const parsed =
+    typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_INACTIVITY_TIMEOUT_MINUTES;
+  }
+  const truncated = Math.trunc(parsed);
+  return (INACTIVITY_TIMEOUT_MINUTE_OPTIONS as readonly number[]).includes(truncated)
+    ? (truncated as InactivityTimeoutMinutes)
+    : DEFAULT_INACTIVITY_TIMEOUT_MINUTES;
+}
+
+/**
+ * 读取未活跃超时自动结束训练阈值（分钟）；默认 120，0 表示关闭。
+ * 首次读取时若键不存在会补写默认值，保证持久化配置有明确默认值；
+ * 非法 / 越界档位回落到 120。
+ */
+export async function getInactivityTimeoutMinutes(
+  db?: SQLiteDatabase
+): Promise<InactivityTimeoutMinutes> {
+  const raw = await getSetting(SETTING_KEYS.inactivityTimeoutMinutes, db);
+  if (raw == null || raw.trim() === '') {
+    await setSetting(
+      SETTING_KEYS.inactivityTimeoutMinutes,
+      String(DEFAULT_INACTIVITY_TIMEOUT_MINUTES),
+      db
+    );
+    return DEFAULT_INACTIVITY_TIMEOUT_MINUTES;
+  }
+  return normalizeInactivityTimeoutMinutes(raw);
+}
+
+/** 持久化未活跃超时自动结束训练阈值（分钟）；非法值归一化到合法档位 */
+export async function setInactivityTimeoutMinutes(
+  minutes: number,
+  db?: SQLiteDatabase
+): Promise<InactivityTimeoutMinutes> {
+  const normalized = normalizeInactivityTimeoutMinutes(minutes);
+  await setSetting(
+    SETTING_KEYS.inactivityTimeoutMinutes,
+    String(normalized),
+    db
+  );
+  return normalized;
 }

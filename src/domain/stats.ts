@@ -156,6 +156,10 @@ export interface ExerciseHistoryRow {
   exerciseId: string;
   /** 训练日志本地日期 YYYY-MM-DD */
   localDate: string;
+  /** 训练周类型 id；周期模式关闭或未关联时为 null */
+  weekTypeId: string | null;
+  /** 训练周类型编码（plain / strength / endurance / deload 或自定义）；未关联时为 null */
+  weekTypeCode: string | null;
   /** 训练周类型名称；无记录时回落「不分周」 */
   weekTypeName: string;
   sessionTitle: string | null;
@@ -441,6 +445,400 @@ function aggregateChartDay(
   point.reps = maxReps;
   point.volume = roundTo(volume, 2);
   return point;
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * 单动作趋势图按训练周类型分色：纯函数实现（术语见 GLOSSARY.md「训练周类型」）
+ * ----------------------------------------------------------------------------------------------- */
+
+/** 分色筛选「全部」的哨兵键：与真实的训练周类型 key（`strength` / `plain` 等）互不冲突 */
+export const ALL_WEEK_TYPES_KEY = 'all';
+
+/** 未关联训练周类型（未开启周期模式 / 旧数据）时使用的兜底 key */
+export const PLAIN_WEEK_TYPE_KEY = 'plain';
+
+/** 未关联训练周类型时的展示名 */
+export const PLAIN_WEEK_TYPE_NAME = '不分周';
+
+/** 内置训练周类型固定高对比色（力量 / 耐力 / 减载 / 不分周·空） */
+const WEEK_TYPE_FIXED_COLORS: Readonly<Record<string, string>> = {
+  strength: '#2563EB',
+  endurance: '#10B981',
+  deload: '#F59E0B',
+  plain: '#64748B',
+};
+
+/** 自定义训练周类型的高对比调色板（按出现顺序分配；超出后按稳定哈希取模） */
+export const WEEK_TYPE_CUSTOM_PALETTE: readonly string[] = [
+  '#8B5CF6',
+  '#EC4899',
+  '#06B6D4',
+  '#EF4444',
+  '#14B8A6',
+];
+
+/**
+ * 训练周类型对应的图表颜色：
+ * - 内置 `strength` / `endurance` / `deload` / `plain`（含空 / `null`）使用固定高对比色；
+ * - 自定义周类型传 bindings 时按出现顺序分配调色板颜色（同一 key 稳定不变）；
+ * - 未传 bindings 时按 key 的稳定哈希从调色板取色，同样确定性、不随调用顺序变化。
+ */
+export function getWeekTypeChartColor(
+  weekTypeKey: string | null | undefined,
+  bindings?: ReadonlyMap<string, string>
+): string {
+  const key = normalizeWeekTypeKey(weekTypeKey);
+  const fixed = WEEK_TYPE_FIXED_COLORS[key];
+  if (fixed != null) {
+    return fixed;
+  }
+  const bound = bindings?.get(key);
+  if (bound != null && bound.length > 0) {
+    return bound;
+  }
+  return WEEK_TYPE_CUSTOM_PALETTE[stableStringHash(key) % WEEK_TYPE_CUSTOM_PALETTE.length];
+}
+
+/** 训练周类型唯一键：优先训练周类型编码（或 id），缺省回落「plain」（不分周） */
+export function normalizeWeekTypeKey(weekTypeKey: string | null | undefined): string {
+  const trimmed = weekTypeKey?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : PLAIN_WEEK_TYPE_KEY;
+}
+
+function translateWeekTypeRow(row: ExerciseHistoryRow): string {
+  return row.weekTypeCode?.trim() || row.weekTypeId?.trim() || PLAIN_WEEK_TYPE_KEY;
+}
+
+function translateWeekTypeName(row: ExerciseHistoryRow): string {
+  return row.weekTypeName?.trim() || PLAIN_WEEK_TYPE_NAME;
+}
+
+/** 稳定哈希（FNV-1a 32 位）：同一字符串永远得到同一颜色 */
+function stableStringHash(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/** 多系列趋势图中的单个数据点：`xIndex` 对应共享横轴 `xLabels` 的下标 */
+export interface WeekTypeChartPoint {
+  /** 共享横轴位置（升序去重后的日期序列下标） */
+  xIndex: number;
+  /** 训练日志本地日期 YYYY-MM-DD */
+  date: string;
+  /** 横轴标签（通常同 date，沿用现有日期标签风格） */
+  label: string;
+  /** 指标值（读值后过滤掉 null / 非有限值） */
+  value: number;
+  /** 该点所属训练周类型名称 */
+  weekTypeName: string;
+  /** 该点聚合的正式组数 */
+  totalWorkingSets: number;
+  /** 该点聚合的正式组总次数（单侧按左右侧总次数，与容量口径一致） */
+  totalReps: number;
+}
+
+/** 图表中的训练周类型元数据（筛选芯片 / 图例共用） */
+export interface WeekTypeChartMeta {
+  /** 筛选与系列唯一键（默认等于训练周类型编码，缺省 plain） */
+  key: string;
+  /** 训练周类型 id；未关联时为 null */
+  id: string | null;
+  /** 训练周类型编码；未关联时为 null */
+  code: string | null;
+  /** 训练周类型名称 */
+  name: string;
+  /** 高对比色 */
+  color: string;
+  /** 该周类型在图表数据中的聚合点数 */
+  count: number;
+}
+
+/** 单色系列：仅连接该训练周类型内部的点，绝不跨周类型连线 */
+export interface WeekTypeChartSeries {
+  key: string;
+  name: string;
+  color: string;
+  points: WeekTypeChartPoint[];
+}
+
+/** 多训练周类型趋势图数据 */
+export interface ExerciseWeekTypeChartData {
+  /** 升序去重后的横轴日期标签序列 */
+  xLabels: string[];
+  /** 出现的训练周类型（含颜色、点数） */
+  weekTypes: WeekTypeChartMeta[];
+  /** 按训练周类型拆分的系列（顺序与 weekTypes 一致） */
+  series: WeekTypeChartSeries[];
+}
+
+function pickDayMetric(
+  point: ExerciseChartPoint,
+  metric: ChartMetricKey
+): number | null {
+  switch (metric) {
+    case 'weight':
+      return point.weight;
+    case 'reps':
+      return point.reps;
+    case 'volume':
+      return point.volume;
+    case 'longestDuration':
+      return point.maxDuration;
+    case 'totalDuration':
+      return point.totalDuration;
+    case 'minAssist':
+      return point.minAssist;
+    default:
+      return null;
+  }
+}
+
+/** 多系列趋势图指标口径（与单动作详情页口径芯片一一对应） */
+export type ChartMetricKey =
+  | 'weight'
+  | 'reps'
+  | 'volume'
+  | 'longestDuration'
+  | 'totalDuration'
+  | 'minAssist';
+
+export interface BuildExerciseWeekTypeChartOptions {
+  /** 指标口径，默认 weight */
+  metric?: ChartMetricKey;
+  /** 训练周类型筛选：默认 / 'all' 表示全部，其余按 key 只保留该周类型系列 */
+  selectedWeekTypeKey?: string | null;
+}
+
+/**
+ * 构造按训练周类型分色的单动作趋势图数据（纯函数）：
+ * - 只保留锚点回溯窗口内的正式组（排除热身组、未完成组与软删除组），锚点沿用
+ *   `buildExerciseChartSeries` 的“最近一次有效正式组日期”口径；
+ * - 按 `(localDate, weekTypeKey)` 分组聚合，同一天若有不同训练周类型的记录，分别作为
+ *   同一 `xIndex` 下的不同颜色点归入各自系列，绝不合并成一个点；
+ * - 横轴 `xLabels` 取升序去重后的日期序列；
+ * - 同一天同一周类型的多个训练组合并为一个点（读数口径与单点聚合一致）；
+ * - 指标读数不可用（null / 非有限值）的日期不会产生点，但仍保留在 `xLabels` 中保持共享横轴；
+ * - 返回的 `weekTypes` / `series` 只包含当前筛选下仍可见的训练周类型；每个系列只含该周类型
+ *   内部的点，前端据此分色独立连线，互不跨周类型连接。
+ */
+export function buildExerciseWeekTypeChartData(
+  rows: readonly ExerciseHistoryRow[],
+  trackingType: TrackingType,
+  isUnilateral: boolean,
+  range: ChartRange = 'all',
+  options: BuildExerciseWeekTypeChartOptions = {}
+): ExerciseWeekTypeChartData {
+  const metric: ChartMetricKey = options.metric ?? 'weight';
+  const selectedKey = normalizeSelectedWeekTypeKey(options.selectedWeekTypeKey);
+  const empty: ExerciseWeekTypeChartData = { xLabels: [], weekTypes: [], series: [] };
+
+  const workingRows = rows.filter(isWorkingRow).sort(compareRowsChronologically);
+  if (workingRows.length === 0) {
+    return empty;
+  }
+
+  const anchorLocalDate = workingRows[workingRows.length - 1].localDate;
+  const months = RANGE_MONTHS[range] ?? null;
+  const cutoffLocalDate =
+    months == null ? null : shiftLocalDateMonths(anchorLocalDate, -months);
+
+  const dayDateSet = new Set<string>();
+  const dayRowsByDate = new Map<string, ExerciseHistoryRow[]>();
+  for (const row of workingRows) {
+    if (cutoffLocalDate != null && row.localDate < cutoffLocalDate) {
+      continue;
+    }
+    dayDateSet.add(row.localDate);
+    const bucket = dayRowsByDate.get(row.localDate);
+    if (bucket) {
+      bucket.push(row);
+    } else {
+      dayRowsByDate.set(row.localDate, [row]);
+    }
+  }
+  const xLabels = Array.from(dayDateSet).sort();
+  if (xLabels.length === 0) {
+    return empty;
+  }
+  const xIndexByDate = new Map<string, number>();
+  xLabels.forEach((date, index) => {
+    xIndexByDate.set(date, index);
+  });
+
+  // 先按 (localDate, weekTypeKey) 聚合当日该周类型的训练组
+  interface AggregatedEntry {
+    date: string;
+    weekTypeKey: string;
+    weekTypeName: string;
+    weekTypeId: string | null;
+    weekTypeCode: string | null;
+    point: ExerciseChartPoint;
+  }
+  const entries: AggregatedEntry[] = [];
+  for (const [localDate, dayRows] of Array.from(dayRowsByDate.entries())) {
+    const rowsByWeekType = new Map<string, ExerciseHistoryRow[]>();
+    for (const row of dayRows) {
+      const key = translateWeekTypeRow(row);
+      const bucket = rowsByWeekType.get(key);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        rowsByWeekType.set(key, [row]);
+      }
+    }
+    for (const [weekTypeKey, bucketRows] of Array.from(rowsByWeekType.entries())) {
+      const first = bucketRows[0];
+      entries.push({
+        date: localDate,
+        weekTypeKey,
+        weekTypeName: translateWeekTypeName(first),
+        weekTypeId: first.weekTypeId ?? null,
+        weekTypeCode: first.weekTypeCode ?? null,
+        point: aggregateChartDay(localDate, bucketRows, trackingType, isUnilateral),
+      });
+    }
+  }
+
+  // 确定出现的训练周类型顺序：按首次出现日期升序（同日按本地名称 / key 保证确定性）
+  const orderedWeekTypeKeys: string[] = [];
+  const knownWeekTypeKeys = new Set<string>();
+  for (const entry of entries) {
+    if (knownWeekTypeKeys.has(entry.weekTypeKey)) {
+      continue;
+    }
+    knownWeekTypeKeys.add(entry.weekTypeKey);
+    orderedWeekTypeKeys.push(entry.weekTypeKey);
+  }
+
+  // 自定义周类型按出现顺序分配调色板颜色，保证同一图表内颜色稳定且互不重复
+  const customBindings = new Map<string, string>();
+  let customCursor = 0;
+  for (const weekTypeKey of orderedWeekTypeKeys) {
+    if (WEEK_TYPE_FIXED_COLORS[weekTypeKey] != null) {
+      continue;
+    }
+    customBindings.set(
+      weekTypeKey,
+      WEEK_TYPE_CUSTOM_PALETTE[customCursor % WEEK_TYPE_CUSTOM_PALETTE.length]
+    );
+    customCursor += 1;
+  }
+
+  const metaByKey = new Map<
+    string,
+    { key: string; id: string | null; code: string | null; name: string; color: string }
+  >();
+  for (const entry of entries) {
+    if (!metaByKey.has(entry.weekTypeKey)) {
+      metaByKey.set(entry.weekTypeKey, {
+        key: entry.weekTypeKey,
+        id: entry.weekTypeId,
+        code: entry.weekTypeCode,
+        name: entry.weekTypeName,
+        color: getWeekTypeChartColor(entry.weekTypeKey, customBindings),
+      });
+    }
+  }
+
+  const pointsByKey = new Map<string, WeekTypeChartPoint[]>();
+  for (const entry of entries) {
+    const value = pickDayMetric(entry.point, metric);
+    if (value == null || !Number.isFinite(value)) {
+      continue;
+    }
+    const xIndex = xIndexByDate.get(entry.date);
+    if (xIndex == null) {
+      continue;
+    }
+    const list = pointsByKey.get(entry.weekTypeKey);
+    const point: WeekTypeChartPoint = {
+      xIndex,
+      date: entry.date,
+      label: entry.date,
+      value,
+      weekTypeName: entry.weekTypeName,
+      totalWorkingSets: entry.point.totalWorkingSets,
+      totalReps: entry.point.totalReps,
+    };
+    if (list) {
+      list.push(point);
+    } else {
+      pointsByKey.set(entry.weekTypeKey, [point]);
+    }
+  }
+  for (const list of Array.from(pointsByKey.values())) {
+    list.sort((left, right) => left.xIndex - right.xIndex || left.value - right.value);
+  }
+
+  const visibleKeys = orderedWeekTypeKeys.filter((key) => {
+    if (selectedKey != null && key !== selectedKey) {
+      return false;
+    }
+    return (pointsByKey.get(key)?.length ?? 0) > 0;
+  });
+
+  const weekTypes: WeekTypeChartMeta[] = [];
+  const series: WeekTypeChartSeries[] = [];
+  for (const key of visibleKeys) {
+    const meta = metaByKey.get(key);
+    const points = pointsByKey.get(key);
+    if (!meta || !points) {
+      continue;
+    }
+    weekTypes.push({ ...meta, count: points.length });
+    series.push({ key: meta.key, name: meta.name, color: meta.color, points });
+  }
+
+  return { xLabels, weekTypes, series };
+}
+
+/**
+ * 归一化传入的筛选键：空 / 缺省 / 'all' 视为「全部」，返回 null；
+ * 非法类型或空白返回 `'all'`（由调用方回退逻辑再判定）。
+ */
+export function normalizeSelectedWeekTypeKey(
+  key: string | null | undefined
+): string | null {
+  if (key == null) {
+    return null;
+  }
+  const trimmed = key.trim();
+  if (trimmed.length === 0 || trimmed === ALL_WEEK_TYPES_KEY) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * 判断某个已选训练周类型键在当前时间范围的图表数据中是否仍然存在：
+ * 不存在时（例如切换时间范围后该周类型没有记录）回退到「全部」。
+ */
+export function resolveSelectedWeekTypeKey(
+  selectedKey: string | null | undefined,
+  weekTypes: readonly WeekTypeChartMeta[]
+): string {
+  const normalized = normalizeSelectedWeekTypeKey(selectedKey);
+  if (normalized == null) {
+    return ALL_WEEK_TYPES_KEY;
+  }
+  return weekTypes.some((weekType) => weekType.key === normalized)
+    ? normalized
+    : ALL_WEEK_TYPES_KEY;
+}
+
+/**
+ * 当前时间范围是否需要在详情页展示「训练周类型」筛选行：
+ * 出现超过 1 个训练周类型才展示；仅单一周类型（含未开启周期模式的 plain）时隐藏，
+ * 趋势图自动退化为简洁单线。
+ */
+export function shouldShowWeekTypeFilter(
+  weekTypes: readonly WeekTypeChartMeta[]
+): boolean {
+  return weekTypes.length > 1;
 }
 
 /** 最大重量 PR（含对应 reps 与日期） */

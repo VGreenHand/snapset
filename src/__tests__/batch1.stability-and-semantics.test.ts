@@ -285,7 +285,11 @@ describe('Batch 1：workoutStore 防重、原子化、临时动作标记与无�
     await useWorkoutStore.getState().adjustRest(30);
     expect(restTimer.scheduleRestNotification).toHaveBeenCalledWith(
       expect.any(Number),
-      { debounceMs: 200 }
+      {
+        debounceMs: 200,
+        sessionId: expect.any(String),
+        sessionExerciseId: expect.any(String),
+      }
     );
 
     await useWorkoutStore.getState().finishWorkout();

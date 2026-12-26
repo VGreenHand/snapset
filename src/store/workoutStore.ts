@@ -4,6 +4,8 @@ import type { WorkoutSession, WorkoutSet } from '../types/domain';
 import {
   computeRemainingRestSeconds,
   computeFollowForwardUpdates,
+  DEFAULT_INACTIVITY_TIMEOUT_MINUTES,
+  evaluateSessionInactivityTimeout,
   getRestDurationSeconds,
 } from '../domain/workout';
 import { getDatabase, withTransactionAsync } from '../db/database';
@@ -11,9 +13,11 @@ import { WEEK_TYPE_IDS } from '../db/schema';
 import { createExercise, listExercises } from '../db/repositories/exerciseRepo';
 import {
   addSessionExercise,
+  countCompletedSets,
   createSession,
   discardSession,
   finishSession,
+  getLastCompletedSetTimestamp,
   getSessionById,
   listRecentSessions,
   listSessionExercises,
@@ -34,13 +38,16 @@ import {
   getActiveAdhocExerciseIds,
   getActiveSkippedExerciseIds,
   getRestTimerState,
+  normalizeInactivityTimeoutMinutes,
   setActiveAdhocExerciseIds,
   setActiveSkippedExerciseIds,
   setActiveSessionId,
+  setInactivityTimeoutMinutes as setInactivityTimeoutMinutesSetting,
   setRestTimerState,
 } from '../db/repositories/settingsRepo';
 import {
   cancelRestNotification,
+  cancelRestNotifications,
   scheduleRestNotification,
   triggerSuccessHaptic,
 } from '../services/restTimer';
@@ -97,6 +104,8 @@ const initialState: WorkoutStoreState = {
   activeSession: null,
   sessionExercises: [],
   skippedExerciseIds: [],
+  inactivityTimeoutMinutes: DEFAULT_INACTIVITY_TIMEOUT_MINUTES,
+  lastAutoFinishNotice: null,
   setsBySessionExercise: {},
   restEndTimestampMs: null,
   restStartTimestamp: null,
@@ -161,6 +170,9 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
               dbOpenMs: openMs,
               totalMs: getColdStartElapsedMs(),
             });
+            // 冷启动兜底：先检查进行中训练日志是否已超过未活跃阈值（Issue #4），
+            // 再让冷启动通知响应路由读取最新 activeSession（Issue #2）。
+            await get().checkAndHandleInactivityTimeout();
           } catch (error) {
             // 打不开库不应让首屏白屏：保留空状态，由 UI 走重试入口
             console.warn('[workoutStore] bootstrap 失败', error);
@@ -625,7 +637,10 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
           restSessionExerciseId: completed.sessionExerciseId ?? null,
           remainingRestSeconds: computeRemainingRestSeconds(restEndTimestampMs),
         });
-        void scheduleRestNotification(restEndTimestampMs);
+        void scheduleRestNotification(restEndTimestampMs, {
+          sessionId: session.id,
+          sessionExerciseId: completed.sessionExerciseId ?? null,
+        });
         await setRestTimerState({
           restEndTimestamp: restEndTimestampMs,
           restStartTimestamp,
@@ -671,9 +686,29 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
     finishWorkout: async () => {
       const session = get().activeSession;
 
+      // 手动点击「完成训练」时若该训练日志已超过未活跃阈值，按最后一组完成时间截断 ended_at，
+      // 避免把长时间空窗算进本次训练时长（Issue #4）。
+      let endedAtOverride: string | undefined;
+      if (session) {
+        const [lastCompletedAt, completedSetCount] = await Promise.all([
+          getLastCompletedSetTimestamp(session.id),
+          countCompletedSets(session.id),
+        ]);
+        const verdict = evaluateSessionInactivityTimeout({
+          startedAt: session.startedAt,
+          lastCompletedAt,
+          completedSetCount,
+          nowMs: Date.now(),
+          timeoutMinutes: get().inactivityTimeoutMinutes,
+        });
+        if (verdict.timedOut && verdict.action === 'finish') {
+          endedAtOverride = verdict.endedAt;
+        }
+      }
+
       await withTransactionAsync(async (db) => {
         if (session) {
-          await finishSession(session.id, undefined, db);
+          await finishSession(session.id, endedAtOverride, db);
         }
         await setActiveSessionId(null, db);
         await setActiveSkippedExerciseIds([], db);
@@ -731,6 +766,116 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
       await logDiagnostic('workout_discarded', {
         sessionId: session?.id ?? null,
       });
+    },
+
+    setInactivityTimeoutMinutes: async (minutes) => {
+      const normalized = normalizeInactivityTimeoutMinutes(minutes);
+      await setInactivityTimeoutMinutesSetting(normalized);
+      set({ inactivityTimeoutMinutes: normalized });
+    },
+
+    clearAutoFinishNotice: () => {
+      set({ lastAutoFinishNotice: null });
+    },
+
+    checkAndHandleInactivityTimeout: async (nowMs) => {
+      const session = get().activeSession;
+      if (!session) {
+        return false;
+      }
+      const timeoutMinutes = get().inactivityTimeoutMinutes;
+      if (timeoutMinutes <= 0) {
+        return false;
+      }
+
+      let lastCompletedAt: string | null;
+      let completedSetCount: number;
+      try {
+        [lastCompletedAt, completedSetCount] = await Promise.all([
+          getLastCompletedSetTimestamp(session.id),
+          countCompletedSets(session.id),
+        ]);
+      } catch {
+        return false;
+      }
+
+      const verdict = evaluateSessionInactivityTimeout({
+        startedAt: session.startedAt,
+        lastCompletedAt,
+        completedSetCount,
+        nowMs: nowMs ?? Date.now(),
+        timeoutMinutes,
+      });
+      if (!verdict.timedOut) {
+        return false;
+      }
+
+      const sessionId = session.id;
+      const title = session.title?.trim() || '本次训练';
+      const discarded = verdict.action === 'discard';
+
+      try {
+        await withTransactionAsync(async (db) => {
+          if (discarded) {
+            await discardSession(sessionId, db);
+          } else {
+            await finishSession(sessionId, verdict.endedAt, db);
+          }
+          await setActiveSessionId(null, db);
+          await setActiveSkippedExerciseIds([], db);
+          await setActiveAdhocExerciseIds([], db);
+          await clearRestTimerState(db);
+        });
+      } catch {
+        // 自动结单失败时保持原状，下次前台 / 冷启动再重试
+        return false;
+      }
+
+      void cancelRestNotifications();
+      clearManuallyEditedSetFields();
+
+      let recentSessions = get().recentSessions;
+      let exercises = get().exercises;
+      try {
+        const [nextSessions, nextExercises] = await Promise.all([
+          listRecentSessions(),
+          exercises.length > 0 ? Promise.resolve(exercises) : listExercises(),
+        ]);
+        recentSessions = nextSessions;
+        exercises = nextExercises;
+      } catch {
+        // 历史统计刷新失败不阻塞结单
+      }
+
+      set({
+        exercises,
+        activeSession: null,
+        sessionExercises: [],
+        skippedExerciseIds: [],
+        setsBySessionExercise: {},
+        inheritanceBySessionExercise: {},
+        restEndTimestampMs: null,
+        restStartTimestamp: null,
+        restSessionExerciseId: null,
+        remainingRestSeconds: 0,
+        recentSessions,
+        lastAutoFinishNotice: {
+          sessionId,
+          title,
+          endedAt: discarded ? null : verdict.endedAt,
+          discarded,
+        },
+      });
+      await logDiagnostic('workout_auto_ended', {
+        sessionId,
+        reason: 'inactivity_timeout',
+        action: verdict.action,
+        timeoutMinutes,
+        lastCompletedAt,
+        completedSetCount,
+        endedAt: discarded ? null : verdict.endedAt,
+      });
+      return true;
     },
 
     refreshRecentSessions: async () => {

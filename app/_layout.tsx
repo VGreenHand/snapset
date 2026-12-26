@@ -1,13 +1,17 @@
-import { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { useEffect, useRef } from 'react';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { AppState } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { logUncaughtError } from '../src/services/logger';
 import {
+  consumeLastRestNotificationResponse,
   dismissPresentedRestNotifications,
+  installNotificationResponseListener,
   logRestForegroundResync,
+  resolveRestNotificationTarget,
+  type RestNotificationPayload,
 } from '../src/services/restTimer';
 import { useWorkoutStore } from '../src/store/workoutStore';
 import { colors } from '../src/ui/theme';
@@ -58,6 +62,11 @@ installGlobalErrorLogger();
  * 页面自带顶部栏，Stack 不再重复渲染系统 header。
  */
 export default function RootLayout() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const currentPathnameRef = useRef(pathname);
+  currentPathnameRef.current = pathname;
+
   const remainingRestSeconds = useWorkoutStore(
     (state) => state.remainingRestSeconds
   );
@@ -73,7 +82,95 @@ export default function RootLayout() {
     return () => clearInterval(interval);
   }, [restActive, tickRestTimer]);
 
-  // 全 App 唯一一份回前台监听：统一对齐倒计时、记偏差日志并清理残留休息提醒
+  // 休息结束通知点击后的智能路由（Issue #2）：
+  // 先确保未活跃超时检查已执行，再按最新 activeSession + 当前路径决定跳转目标。
+  const handleRestNotificationTap = useRef<
+    (payload: RestNotificationPayload) => Promise<void>
+  >(async () => undefined);
+  handleRestNotificationTap.current = async (
+    payload: RestNotificationPayload
+  ) => {
+    try {
+      const state = useWorkoutStore.getState();
+      const autoHandled = await state.checkAndHandleInactivityTimeout();
+      if (autoHandled && currentPathnameRef.current.startsWith('/workout/')) {
+        router.replace('/(tabs)');
+        return;
+      }
+      const latest = useWorkoutStore.getState();
+      const target = resolveRestNotificationTarget({
+        payload,
+        activeSession: latest.activeSession
+          ? {
+              id: latest.activeSession.id,
+              status: latest.activeSession.status,
+              sessionExercises: latest.sessionExercises,
+              skippedExerciseIds: latest.skippedExerciseIds,
+            }
+          : null,
+        currentPathname: currentPathnameRef.current,
+      });
+      // 训练已结束 / 会话不匹配 / 目标动作页已是当前页：不跳转，仅拉起前台
+      if (target.type === 'none' || target.type === 'noop') {
+        return;
+      }
+      if (target.type === 'exercise') {
+        router.push(`/workout/exercise/${target.sessionExerciseId}`);
+        return;
+      }
+      const workoutPath = `/workout/${target.sessionId}`;
+      if (
+        currentPathnameRef.current === workoutPath ||
+        currentPathnameRef.current.endsWith(workoutPath)
+      ) {
+        return;
+      }
+      router.push(workoutPath);
+    } catch {
+      // 通知路由失败静默降级：仅拉起前台，不影响训练主流程
+    }
+  };
+
+  // 注册 / 更新通知点击监听回调，并将最新回调挂到全局，供已安装的监听器调用
+  useEffect(() => {
+    installNotificationResponseListener((payload) => {
+      void handleRestNotificationTap.current(payload);
+    });
+  }, []);
+
+  // 冷启动兜底：bootstrap 完成后消费最近一次通知响应并执行跳转
+  useEffect(() => {
+    let cancelled = false;
+    const consumeOnce = async () => {
+      if (cancelled) {
+        return;
+      }
+      const payload = await consumeLastRestNotificationResponse();
+      if (!payload || cancelled) {
+        return;
+      }
+      await handleRestNotificationTap.current(payload);
+    };
+    if (useWorkoutStore.getState().initialized) {
+      void consumeOnce();
+      return;
+    }
+    const unsubscribe = useWorkoutStore.subscribe((state) => {
+      if (state.initialized) {
+        unsubscribe();
+        void consumeOnce();
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      }
+    };
+  }, []);
+
+  // 全 App 唯一一份回前台监听：统一对齐倒计时、记偏差日志并清理残留休息提醒；
+  // 回到前台时先执行未活跃超时检查（Issue #4），避免长时间挂起的进行中训练日志继续残留。
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
@@ -83,6 +180,11 @@ export default function RootLayout() {
       const endTimestamp = before.restEndTimestampMs;
       const remainingBefore = before.remainingRestSeconds;
       tickRestTimer();
+      void before.checkAndHandleInactivityTimeout().then((handled) => {
+        if (handled && currentPathnameRef.current.startsWith('/workout/')) {
+          router.replace('/(tabs)');
+        }
+      });
       const after = useWorkoutStore.getState();
       if (endTimestamp != null) {
         void logRestForegroundResync({

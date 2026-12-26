@@ -4,10 +4,12 @@ import { Platform } from 'react-native';
 import {
   REST_TIMER_CHANNEL_ID,
   cancelRestNotifications,
+  consumeLastRestNotificationResponse,
   dismissPresentedRestNotifications,
   getExactAlarmPermissionState,
   installNotificationResponseListener,
   requestExactAlarmPermissionState,
+  resetConsumedNotificationResponses,
   scheduleRestNotification,
 } from '../services/restTimer';
 
@@ -20,6 +22,14 @@ type NotificationHandlerConfig = {
   }>;
 };
 type NotificationResponseListener = (response: unknown) => void;
+
+const ACTIVE_SESSION_ID = 'session-abc';
+const ACTIVE_SESSION_EXERCISE_ID = 'session-exercise-1';
+
+/** 测试用休息提醒载荷：可选携带会话 / 动作上下文 */
+function makeRestData(extra: Record<string, unknown> = {}) {
+  return { snapset_rest_timer: '1', ...extra };
+}
 
 interface NotificationsMockInternals {
   __handlers: NotificationHandlerConfig[];
@@ -53,6 +63,7 @@ jest.mock('expo-notifications', () => {
     scheduleNotificationAsync: jest.fn(async () => 'notification-1'),
     getPresentedNotificationsAsync: jest.fn(async () => []),
     dismissNotificationAsync: jest.fn(async () => undefined),
+    getLastNotificationResponseAsync: jest.fn(async () => null),
     addNotificationResponseReceivedListener: jest.fn(
       (listener: NotificationResponseListener) => {
         responseListeners.push(listener);
@@ -124,7 +135,11 @@ describe('restTimer 精确闹钟通知与权限状态', () => {
       content: {
         title: '组间休息结束',
         autoDismiss: true,
-        data: { snapset_rest_timer: '1' },
+        data: {
+          snapset_rest_timer: '1',
+          sessionId: null,
+          sessionExerciseId: null,
+        },
       },
       trigger: {
         type: 'date',
@@ -134,6 +149,27 @@ describe('restTimer 精确闹钟通知与权限状态', () => {
       },
     });
     expect(request.content.autoDismiss).toBe(true);
+  });
+
+  it('scheduleRestNotification 的 content.data 携带 sessionId 与 sessionExerciseId 上下文', async () => {
+    jest.useFakeTimers();
+    const now = new Date(2026, 6, 1, 10, 0, 0).getTime();
+    jest.setSystemTime(now);
+
+    const scheduleMock = Notifications.scheduleNotificationAsync as jest.Mock;
+    scheduleMock.mockResolvedValue('notification-2');
+
+    await scheduleRestNotification(now + 60_000, {
+      sessionId: ACTIVE_SESSION_ID,
+      sessionExerciseId: ACTIVE_SESSION_EXERCISE_ID,
+    });
+
+    const request = scheduleMock.mock.calls[0]?.[0];
+    expect(request.content.data).toEqual({
+      snapset_rest_timer: '1',
+      sessionId: ACTIVE_SESSION_ID,
+      sessionExerciseId: ACTIVE_SESSION_EXERCISE_ID,
+    });
   });
 
   it('installNotificationHandler 关闭通知列表展示（shouldShowList: false）', async () => {
@@ -300,5 +336,74 @@ describe('restTimer 精确闹钟通知与权限状态', () => {
       actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
     });
     expect(dismissMock).not.toHaveBeenCalled();
+  });
+
+  it('同一 notificationId 的通知响应只触发一次回调（监听回调与冷启动响应去重）', async () => {
+    resetConsumedNotificationResponses();
+    const getPresentedMock =
+      Notifications.getPresentedNotificationsAsync as jest.Mock;
+    const dismissMock = Notifications.dismissNotificationAsync as jest.Mock;
+    const getLastMock = (
+      Notifications as unknown as {
+        getLastNotificationResponseAsync?: jest.Mock;
+      }
+    ).getLastNotificationResponseAsync;
+    expect(getLastMock).toBeDefined();
+    getPresentedMock.mockResolvedValue([]);
+    dismissMock.mockClear();
+
+    const tapCallback = jest.fn();
+    installNotificationResponseListener(tapCallback);
+
+    const listener = notificationsMock.__responseListeners[0];
+    expect(listener).toBeDefined();
+
+    const response = {
+      notification: {
+        date: Date.now(),
+        request: {
+          identifier: 'clicked-dedup',
+          content: { data: makeRestData({ sessionId: ACTIVE_SESSION_ID }) },
+        },
+      },
+      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+    };
+
+    listener(response);
+    listener(response);
+    expect(tapCallback).toHaveBeenCalledTimes(1);
+    expect(tapCallback).toHaveBeenCalledWith({
+      sessionId: ACTIVE_SESSION_ID,
+      sessionExerciseId: null,
+      notificationId: 'clicked-dedup',
+    });
+
+    // 冷启动兜底读到同一 notificationId 时不再重复触发
+    getLastMock!.mockResolvedValueOnce(response);
+    await expect(consumeLastRestNotificationResponse()).resolves.toBeNull();
+    expect(tapCallback).toHaveBeenCalledTimes(1);
+
+    // 新的 notificationId 正常消费
+    getLastMock!.mockResolvedValueOnce({
+      notification: {
+        date: Date.now(),
+        request: {
+          identifier: 'cold-start-new',
+          content: {
+            data: makeRestData({
+              sessionId: ACTIVE_SESSION_ID,
+              sessionExerciseId: ACTIVE_SESSION_EXERCISE_ID,
+            }),
+          },
+        },
+      },
+    });
+    const payload = await consumeLastRestNotificationResponse();
+    expect(payload).toEqual({
+      sessionId: ACTIVE_SESSION_ID,
+      sessionExerciseId: ACTIVE_SESSION_EXERCISE_ID,
+      notificationId: 'cold-start-new',
+    });
+    expect(dismissMock).toHaveBeenCalledWith('cold-start-new');
   });
 });

@@ -8,6 +8,15 @@ import { Screen, TopBar } from '../../src/ui/components';
 import { useResponsive } from '../../src/ui/responsive';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
 
+/** 「未活跃自动结束训练」可选阈值（分钟）：0 表示关闭 */
+const INACTIVITY_TIMEOUT_OPTIONS: readonly { minutes: number; label: string }[] = [
+  { minutes: 0, label: '关闭' },
+  { minutes: 60, label: '60分钟' },
+  { minutes: 90, label: '90分钟' },
+  { minutes: 120, label: '120分钟' },
+  { minutes: 180, label: '180分钟' },
+];
+
 /**
  * 「我的」分类页：收拢动作库、数据备份等低频管理入口，
  * 并为后续 M4 云备份与账号设置预留清晰的位置。
@@ -21,6 +30,12 @@ export default function MoreTabScreen() {
   const autoOpenRestModal = useWorkoutStore((state) => state.autoOpenRestModal);
   const setAutoOpenRestModal = useWorkoutStore(
     (state) => state.setAutoOpenRestModal
+  );
+  const inactivityTimeoutMinutes = useWorkoutStore(
+    (state) => state.inactivityTimeoutMinutes
+  );
+  const setInactivityTimeoutMinutes = useWorkoutStore(
+    (state) => state.setInactivityTimeoutMinutes
   );
 
   return (
@@ -88,6 +103,50 @@ export default function MoreTabScreen() {
               trackColor={{ false: colors.borderStrong, true: colors.accent }}
               thumbColor={colors.surface}
             />
+          </View>
+
+          <View style={styles.cardColumn}>
+            <View style={styles.cardBody}>
+              <Text style={[styles.cardTitle, { fontSize: rf(17) }]}>
+                未活跃自动结束训练
+              </Text>
+              <Text style={[styles.cardSubtitle, { fontSize: rf(13) }]}>
+                进行中的训练日志超过该时长没有任何已完成训练组时，回到首页或重新打开 App 会自动按最后一组时间完成；0 组则自动清理空会话
+              </Text>
+            </View>
+            <View style={styles.optionRow}>
+              {INACTIVITY_TIMEOUT_OPTIONS.map((option) => {
+                const selected = inactivityTimeoutMinutes === option.minutes;
+                return (
+                  <Pressable
+                    key={option.minutes}
+                    onPress={() => {
+                      void setInactivityTimeoutMinutes(option.minutes).catch(
+                        () => undefined
+                      );
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`未活跃自动结束训练阈值：${option.label}`}
+                    testID={`more-inactivity-timeout-${option.minutes}`}
+                    style={({ pressed }) => [
+                      styles.optionChip,
+                      selected && styles.optionChipSelected,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.optionChipLabel,
+                        selected && styles.optionChipLabelSelected,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
         </View>
 
@@ -172,6 +231,45 @@ const styles = StyleSheet.create({
   cardBody: {
     flex: 1,
     gap: 2,
+  },
+  cardColumn: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.xl,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  optionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  optionChip: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionChipSelected: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  optionChipLabel: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  optionChipLabelSelected: {
+    color: colors.surface,
   },
   cardTitle: {
     fontWeight: '700',

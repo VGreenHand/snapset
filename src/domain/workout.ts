@@ -134,6 +134,81 @@ export function calculateSessionStats(items: readonly SessionStatsItem[]): Sessi
 }
 
 /**
+ * 未活跃超时默认阈值（分钟）：120 分钟。
+ * 支持在「我的 → 训练偏好」配置 关闭 / 60 / 90 / 120 / 180 分钟，0 表示关闭。
+ */
+export const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 120;
+
+/** 未活跃自动结束训练判定输入 */
+export interface SessionInactivityTimeoutInput {
+  /** 训练日志开始时间（ISO 字符串）；无已完成组时作为基准 */
+  startedAt: string;
+  /** 最后一组已完成训练组的完成时间（ISO 字符串）；有已完成组时作为基准 */
+  lastCompletedAt: string | null;
+  /** 该训练日志已完成（未软删除且 is_completed = 1）的训练组数量 */
+  completedSetCount: number;
+  /** 当前时间戳（毫秒） */
+  nowMs: number;
+  /** 未活跃阈值（分钟）；<= 0 表示关闭 */
+  timeoutMinutes: number;
+}
+
+/** 未活跃自动结束判定结果 */
+export type SessionInactivityTimeoutVerdict =
+  | { timedOut: false }
+  | {
+      timedOut: true;
+      /** finish：已有已完成组，按最后一组完成时间截断 ended_at 自动完成；discard：0 组，自动放弃空会话 */
+      action: 'finish';
+      /** 截断后的结束时间（ISO 字符串），保证 >= startedAt */
+      endedAt: string;
+    }
+  | { timedOut: true; action: 'discard' };
+
+/**
+ * 未活跃超时纯判定（Issue #4）：
+ * - `timeoutMinutes <= 0` 表示关闭，直接判定未超时；
+ * - 基准时间 `refIso = lastCompletedAt ?? startedAt`；
+ * - 当 `nowMs - Date.parse(refIso) > timeoutMinutes * 60_000` 视为超时：
+ *   - `completedSetCount > 0` → 按最后一组完成时间截断 `endedAt`（确保 `endedAt >= startedAt`）
+ *     自动落盘完成训练；
+ *   - `completedSetCount === 0` → 自动放弃空会话。
+ * 其余情况判定未超时。
+ */
+export function evaluateSessionInactivityTimeout(
+  input: SessionInactivityTimeoutInput
+): SessionInactivityTimeoutVerdict {
+  const { timeoutMinutes, completedSetCount, nowMs } = input;
+  if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
+    return { timedOut: false };
+  }
+
+  const refIso =
+    input.lastCompletedAt != null && input.lastCompletedAt.trim() !== ''
+      ? input.lastCompletedAt
+      : input.startedAt;
+  const refMs = Date.parse(refIso);
+  if (!Number.isFinite(refMs)) {
+    return { timedOut: false };
+  }
+  if (nowMs - refMs <= timeoutMinutes * 60_000) {
+    return { timedOut: false };
+  }
+
+  if (completedSetCount > 0) {
+    const startedMs = Date.parse(input.startedAt);
+    const endedMs =
+      Number.isFinite(startedMs) && refMs < startedMs ? startedMs : refMs;
+    return {
+      timedOut: true,
+      action: 'finish',
+      endedAt: new Date(endedMs).toISOString(),
+    };
+  }
+  return { timedOut: true, action: 'discard' };
+}
+
+/**
  * 离开进行中训练页时是否应自动静默放弃：
  * 仅统计未软删除且已打勾完成的训练组；0 组完成（没有任何打勾的组）返回 true。
  */

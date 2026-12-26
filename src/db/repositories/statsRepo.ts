@@ -489,6 +489,8 @@ export interface ExerciseHistorySqlRow {
   deleted_at: string | null;
   server_seq: number;
   local_date: string;
+  week_type_id: string | null;
+  week_type_code: string | null;
   week_type_name: string;
   session_title: string | null;
   session_started_at: string;
@@ -516,6 +518,8 @@ const EXERCISE_HISTORY_COLUMNS_SQL = `
   ws.deleted_at AS deleted_at,
   ws.server_seq AS server_seq,
   s.local_date AS local_date,
+  s.week_type_id AS week_type_id,
+  wt.code AS week_type_code,
   COALESCE(wt.name, '不分周') AS week_type_name,
   s.title AS session_title,
   s.started_at AS session_started_at,
@@ -529,6 +533,8 @@ export function mapExerciseHistoryRow(row: ExerciseHistorySqlRow): ExerciseHisto
     sessionExerciseId: row.session_exercise_id,
     exerciseId: row.exercise_id,
     localDate: row.local_date,
+    weekTypeId: row.week_type_id ?? null,
+    weekTypeCode: row.week_type_code ?? null,
     weekTypeName: row.week_type_name ?? '不分周',
     sessionTitle: row.session_title,
     sessionStartedAt: row.session_started_at,

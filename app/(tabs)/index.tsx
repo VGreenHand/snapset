@@ -50,6 +50,19 @@ const HOME_WEEK_TYPE_OPTIONS: readonly { id: string; label: string }[] = [
 
 const MAX_PREVIEW_EXERCISES = 5;
 
+/** 把 ISO 时间戳格式化为本地 MM/DD HH:mm，供自动结束轻提示展示最后一组完成时间 */
+function formatAutoFinishTime(iso: string | null): string {
+  if (!iso) {
+    return '';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /** 动作名称清单：超过 5 个展示前 5 个 + 等 N 个动作 */
 function formatExercisePreview(names: readonly string[]): string {
   if (names.length === 0) {
@@ -104,6 +117,12 @@ export default function IndexScreen() {
   const suggestedWeekTypeId = useWorkoutStore((state) => state.suggestedWeekTypeId);
   const needsWeeklyConfirm = useWorkoutStore((state) => state.needsWeeklyConfirm);
   const activePhase = useWorkoutStore((state) => state.activePhase);
+  const lastAutoFinishNotice = useWorkoutStore(
+    (state) => state.lastAutoFinishNotice
+  );
+  const clearAutoFinishNotice = useWorkoutStore(
+    (state) => state.clearAutoFinishNotice
+  );
   const bootstrap = useWorkoutStore((state) => state.bootstrap);
   const startSoloWorkout = useWorkoutStore((state) => state.startSoloWorkout);
   const startWorkoutFromPlan = useWorkoutStore((state) => state.startWorkoutFromPlan);
@@ -572,6 +591,40 @@ export default function IndexScreen() {
           ) : null}
         </View>
 
+        {lastAutoFinishNotice ? (
+          <View
+            style={styles.autoFinishNotice}
+            testID="home-auto-finish-notice"
+          >
+            <Text
+              style={[styles.autoFinishNoticeText, { fontSize: rf(15) }]}
+              accessibilityLiveRegion="polite"
+            >
+              {lastAutoFinishNotice.discarded
+                ? '上次训练长时间未记组，已自动清理'
+                : `已按最后一组时间（${formatAutoFinishTime(
+                    lastAutoFinishNotice.endedAt
+                  )}）自动完成上次训练`}
+            </Text>
+            <Pressable
+              onPress={clearAutoFinishNotice}
+              accessibilityRole="button"
+              accessibilityLabel="关闭自动结束提示"
+              testID="home-auto-finish-dismiss"
+              style={({ pressed }) => [
+                styles.autoFinishDismiss,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text
+                style={[styles.autoFinishDismissLabel, { fontSize: rf(14) }]}
+              >
+                知道了
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {activeSession ? (
           <Pressable
             onPress={() => router.push(`/workout/${activeSession.id}`)}
@@ -916,6 +969,37 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     borderWidth: 1,
     borderColor: colors.accentPressed,
+  },
+  autoFinishNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  autoFinishNoticeText: {
+    flex: 1,
+    minWidth: 0,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  autoFinishDismiss: {
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  autoFinishDismissLabel: {
+    fontWeight: '800',
+    color: colors.text,
   },
   resumeText: {
     flex: 1,

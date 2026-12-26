@@ -283,6 +283,61 @@ export async function listRecentSessions(
   return rows.map(mapSessionRow);
 }
 
+/**
+ * 读取某训练日志中未软删除且已完成（`is_completed = 1`）的训练组里最晚的一组的
+ * `completed_at`，作为「未活跃超时」判定的持久化基准时间戳。
+ *
+ * 注意 workout_sets 通过 `session_exercise_id` 关联 `session_exercises.session_id`，
+ * 同时 workout_sets 自身也有 `session_id` 列（历史兼容），两者任一命中同一会话即可；
+ * 这里按 COALESCE 把训练组归属解析到同一训练日志：
+ *   - 优先使用 workout_sets.session_id；
+ *   - 若为空则回落到其所属 session_exercises.session_id。
+ * 无已完成组、或已完成组的 completed_at 全为空时返回 null。
+ */
+export async function getLastCompletedSetTimestamp(
+  sessionId: string,
+  db?: SQLiteDatabase
+): Promise<string | null> {
+  if (!sessionId) {
+    return null;
+  }
+  const database = db ?? (await getDatabase());
+  const row = await database.getFirstAsync<{ last_completed_at: string | null }>(
+    `SELECT MAX(ws.completed_at) AS last_completed_at
+     FROM workout_sets ws
+     LEFT JOIN session_exercises se
+       ON se.id = ws.session_exercise_id
+     WHERE ws.deleted_at IS NULL
+       AND ws.is_completed = 1
+       AND (ws.session_id = ? OR se.session_id = ?)`,
+    [sessionId, sessionId]
+  );
+  const value = row?.last_completed_at ?? null;
+  return value != null && value.trim() !== '' ? value : null;
+}
+
+/** 读取某训练日志已完成（未软删除且 is_completed = 1）的训练组数量；0 表示空会话 */
+export async function countCompletedSets(
+  sessionId: string,
+  db?: SQLiteDatabase
+): Promise<number> {
+  if (!sessionId) {
+    return 0;
+  }
+  const database = db ?? (await getDatabase());
+  const row = await database.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count
+     FROM workout_sets ws
+     LEFT JOIN session_exercises se
+       ON se.id = ws.session_exercise_id
+     WHERE ws.deleted_at IS NULL
+       AND ws.is_completed = 1
+       AND (ws.session_id = ? OR se.session_id = ?)`,
+    [sessionId, sessionId]
+  );
+  return row?.count ?? 0;
+}
+
 export async function finishSession(
   id: string,
   endedAt: string = nowIso(),

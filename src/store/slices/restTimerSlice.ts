@@ -82,6 +82,8 @@ export function createRestTimerSlice(
       void triggerLightHaptic();
       void scheduleRestNotification(restEndTimestampMs, {
         debounceMs: REST_NOTIFICATION_DEBOUNCE_MS,
+        sessionId,
+        sessionExerciseId: restSessionExerciseId,
       });
       await logDiagnostic('rest_adjust', {
         deltaSeconds,
@@ -155,6 +157,8 @@ export function createRestTimerSlice(
       void triggerLightHaptic();
       void scheduleRestNotification(restEndTimestampMs, {
         debounceMs: REST_NOTIFICATION_DEBOUNCE_MS,
+        sessionId,
+        sessionExerciseId: triggerSessionExerciseId,
       });
       await logDiagnostic('rest_duration_set', {
         seconds: normalizedSeconds,

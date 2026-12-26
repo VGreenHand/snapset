@@ -71,13 +71,199 @@ function installNotificationHandler(): void {
 
 installNotificationHandler();
 
+/**
+ * 通知点击路由载荷：从 `content.data` 中解析出的上下文，用于点击休息结束通知后智能路由。
+ */
+export interface RestNotificationPayload {
+  /** 该休息提醒归属的进行中训练日志 id；空表示无上下文 */
+  sessionId: string | null;
+  /** 该休息提醒归属的动作快照（session_exercises.id）；空表示无上下文 */
+  sessionExerciseId: string | null;
+  /** 系统通知标识（用于冷启动响应去重）；空表示无标识 */
+  notificationId: string | null;
+}
+
+/**
+ * 路由判定所需的最小进行中会话与动作快照形状（WorkoutStore 状态直接满足）。
+ */
+export interface RestNotificationRouteSession {
+  id: string;
+  status?: string;
+  sessionExercises?: readonly { id: string }[];
+  skippedExerciseIds?: readonly string[];
+}
+
+/**
+ * 通知点击路由结果：
+ * - `exercise`：训练进行中且目标动作仍在清单且未被标记「本次不做」→ 直达动作记录页；
+ * - `workout`：训练进行中但目标动作不可用（缺失 / 已标记本次不做）→ 回退当前训练日志页；
+ * - `none`：训练已结束 / 会话不匹配 / 无载荷上下文 → 仅拉起前台不跳转；
+ * - `noop`：目标动作页正是当前所在页面，不重复压栈。
+ */
+export type RestNotificationRoute =
+  | { type: 'exercise'; sessionId: string; sessionExerciseId: string }
+  | { type: 'workout'; sessionId: string }
+  | { type: 'noop'; sessionId: string; sessionExerciseId: string }
+  | { type: 'none'; reason: string };
+
+function readStringField(
+  source: Record<string, unknown> | undefined,
+  key: string
+): string | null {
+  const value = source?.[key];
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * 从系统通知请求（`Notifications.NotificationRequest` 形态）解析休息提醒载荷上下文。
+ * 非休息提醒（缺少 `snapset_rest_timer = '1'` 标记）返回 null。
+ */
+export function parseRestNotificationPayload(
+  request: Notifications.NotificationRequest | null | undefined
+): RestNotificationPayload | null {
+  if (!request || !isRestTimerRequest(request)) {
+    return null;
+  }
+  const content = request.content as
+    | { data?: unknown }
+    | null
+    | undefined;
+  const rawData = content?.data;
+  const data =
+    rawData != null && typeof rawData === 'object'
+      ? (rawData as Record<string, unknown>)
+      : undefined;
+  return {
+    sessionId: readStringField(data, 'sessionId'),
+    sessionExerciseId: readStringField(data, 'sessionExerciseId'),
+    notificationId:
+      readStringField(data, 'notificationId') ??
+      (typeof request.identifier === 'string' && request.identifier.trim() !== ''
+        ? request.identifier
+        : null),
+  };
+}
+
+/**
+ * 纯路由判定（Issue #2）：
+ * - 训练已结束（activeSession 为空 / 非进行中）或会话不匹配 → `none`；
+ * - 训练进行中且目标动作仍在清单且未标记「本次不做」：
+ *   - 当前已在同一动作记录页 → `noop`（不重复压栈）；
+ *   - 否则 → `exercise` 直达动作记录页；
+ * - 训练进行中但目标动作不可用（缺失 / 被标记「本次不做」）→ `workout` 回退当前训练日志页。
+ */
+export function resolveRestNotificationTarget(input: {
+  payload: RestNotificationPayload | null | undefined;
+  activeSession: RestNotificationRouteSession | null | undefined;
+  currentPathname: string | null | undefined;
+}): RestNotificationRoute {
+  const { payload, activeSession, currentPathname } = input;
+  const sessionId = payload?.sessionId ?? null;
+  if (!sessionId) {
+    return { type: 'none', reason: 'missing_payload' };
+  }
+  if (!activeSession || activeSession.id !== sessionId) {
+    return { type: 'none', reason: 'session_not_active' };
+  }
+  if (activeSession.status != null && activeSession.status !== 'active') {
+    return { type: 'none', reason: 'session_not_active' };
+  }
+
+  const sessionExerciseId = payload?.sessionExerciseId ?? null;
+  if (
+    sessionExerciseId &&
+    activeSession.sessionExercises?.some(
+      (exercise) => exercise.id === sessionExerciseId
+    ) &&
+    !(activeSession.skippedExerciseIds ?? []).includes(sessionExerciseId)
+  ) {
+    const current = (currentPathname ?? '').trim();
+    if (
+      current === `/workout/exercise/${sessionExerciseId}` ||
+      current.endsWith(`/workout/exercise/${sessionExerciseId}`)
+    ) {
+      return { type: 'noop', sessionId, sessionExerciseId };
+    }
+    return { type: 'exercise', sessionId, sessionExerciseId };
+  }
+
+  return { type: 'workout', sessionId };
+}
+
+/** 已消费的通知响应 id，避免冷启动兜底重复触发同一通知的跳转 */
+const consumedNotificationResponseIds = new Set<string>();
+
+/** 标记某通知响应已消费；返回 true 表示此前已消费过（重复） */
+export function markNotificationResponseConsumed(
+  notificationId: string
+): boolean {
+  if (consumedNotificationResponseIds.has(notificationId)) {
+    return true;
+  }
+  consumedNotificationResponseIds.add(notificationId);
+  return false;
+}
+
+/** 重置已消费通知响应集合（供测试与冷启动重置使用） */
+export function resetConsumedNotificationResponses(): void {
+  consumedNotificationResponseIds.clear();
+}
+
+/** 点击休息结束通知时的回调（在通知清理之后触发；可返回 Promise） */
+export type RestNotificationTapHandler = (
+  payload: RestNotificationPayload
+) => void | Promise<void>;
+
+function handleNotificationResponse(
+  response: Notifications.NotificationResponse | null | undefined,
+  onRestNotificationTap?: RestNotificationTapHandler
+): void {
+  const request = response?.notification?.request;
+  if (!request) {
+    return;
+  }
+  const payload = parseRestNotificationPayload(request);
+  if (!payload) {
+    return;
+  }
+  // 同一通知（热启动监听回调与冷启动兜底可能同时收到）只处理一次
+  if (
+    payload.notificationId != null &&
+    markNotificationResponseConsumed(payload.notificationId)
+  ) {
+    return;
+  }
+  if (typeof Notifications.dismissNotificationAsync === 'function') {
+    void Notifications.dismissNotificationAsync(request.identifier).catch(
+      () => undefined
+    );
+  }
+  void dismissPresentedRestNotifications();
+  try {
+    void Promise.resolve(onRestNotificationTap?.(payload)).catch(() => undefined);
+  } catch {
+    // 回调异常不影响通知清理与主流程
+  }
+}
+
+let latestNotificationTapHandler: RestNotificationTapHandler | undefined;
 let notificationResponseListenerInstalled = false;
 
 /**
  * 幂等注册通知点击监听：用户点击休息提醒时主动清除该通知与其余已展示的休息提醒，
- * 避免通知栏残留。原生能力缺失或注册失败时静默降级。
+ * 并按载荷上下文触发 `onRestNotificationTap` 回调（用于智能路由到动作记录页）。
+ * 原生能力缺失或注册失败时静默降级。
  */
-export function installNotificationResponseListener(): void {
+export function installNotificationResponseListener(
+  onRestNotificationTap?: RestNotificationTapHandler
+): void {
+  if (onRestNotificationTap) {
+    latestNotificationTapHandler = onRestNotificationTap;
+  }
   if (notificationResponseListenerInstalled) {
     return;
   }
@@ -89,16 +275,7 @@ export function installNotificationResponseListener(): void {
     }
     notificationResponseListenerInstalled = true;
     Notifications.addNotificationResponseReceivedListener((response) => {
-      const request = response?.notification?.request;
-      if (!request || !isRestTimerRequest(request)) {
-        return;
-      }
-      if (typeof Notifications.dismissNotificationAsync === 'function') {
-        void Notifications.dismissNotificationAsync(request.identifier).catch(
-          () => undefined
-        );
-      }
-      void dismissPresentedRestNotifications();
+      handleNotificationResponse(response, latestNotificationTapHandler);
     });
   } catch {
     // 监听注册失败时不影响倒计时与记组
@@ -294,10 +471,21 @@ export async function cancelRestNotifications(): Promise<void> {
 export interface ScheduleRestNotificationOptions {
   /** 可选防抖时长（毫秒）；连续调整休息时长时仅保留最后一次闹钟调度 */
   debounceMs?: number;
+  /** 该休息提醒归属的进行中训练日志 id；写入 `content.data.sessionId`，用于点击后智能路由 */
+  sessionId?: string | null;
+  /** 该休息提醒归属的动作快照 id；写入 `content.data.sessionExerciseId`，用于点击后直达动作记录页 */
+  sessionExerciseId?: string | null;
+}
+
+/** 通知 `content.data` 中承载路由上下文的键 */
+export interface RestNotificationContext {
+  sessionId: string | null;
+  sessionExerciseId: string | null;
 }
 
 async function scheduleRestNotificationUnlocked(
-  restEndTimestampMs: number
+  restEndTimestampMs: number,
+  context?: RestNotificationContext
 ): Promise<void> {
   try {
     await cancelRestNotificationsUnlocked();
@@ -350,7 +538,11 @@ async function scheduleRestNotificationUnlocked(
         body: '下一组就绪，开始吧。',
         sound: 'default',
         autoDismiss: true,
-        data: { [REST_TIMER_PAYLOAD_KEY]: REST_TIMER_PAYLOAD_VALUE },
+        data: {
+          [REST_TIMER_PAYLOAD_KEY]: REST_TIMER_PAYLOAD_VALUE,
+          sessionId: context?.sessionId ?? null,
+          sessionExerciseId: context?.sessionExerciseId ?? null,
+        },
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
@@ -394,6 +586,10 @@ export async function scheduleRestNotification(
   clearPendingDebounce();
 
   const debounceMs = options?.debounceMs ?? 0;
+  const context: RestNotificationContext = {
+    sessionId: options?.sessionId ?? null,
+    sessionExerciseId: options?.sessionExerciseId ?? null,
+  };
   if (debounceMs > 0) {
     return new Promise<void>((resolve) => {
       pendingDebounceResolve = resolve;
@@ -401,14 +597,16 @@ export async function scheduleRestNotification(
         pendingDebounceTimer = null;
         const done = pendingDebounceResolve;
         pendingDebounceResolve = null;
-        void enqueue(() => scheduleRestNotificationUnlocked(restEndTimestampMs)).finally(
-          () => done?.()
-        );
+        void enqueue(() =>
+          scheduleRestNotificationUnlocked(restEndTimestampMs, context)
+        ).finally(() => done?.());
       }, debounceMs);
     });
   }
 
-  return enqueue(() => scheduleRestNotificationUnlocked(restEndTimestampMs));
+  return enqueue(() =>
+    scheduleRestNotificationUnlocked(restEndTimestampMs, context)
+  );
 }
 
 /** Android 精确闹钟权限状态（未知用于非 Android / 原生能力缺失 / 测试 mock 缺失兜底） */
@@ -499,6 +697,45 @@ export async function cancelRestNotification(): Promise<void> {
       );
     }
   });
+}
+
+/**
+ * 冷启动兜底：读取 App 因点击休息提醒被唤醒时携带的最近一次通知响应（`getLastNotificationResponseAsync`）。
+ * 同一 `notificationId` 已在本进程消费过时返回 null，避免与热启动监听回调重复触发跳转；
+ * 非休息提醒、原生能力缺失或调用失败时静默返回 null。
+ */
+export async function consumeLastRestNotificationResponse(): Promise<RestNotificationPayload | null> {
+  try {
+    if (
+      typeof Notifications.getLastNotificationResponseAsync !== 'function'
+    ) {
+      return null;
+    }
+    const response = await Notifications.getLastNotificationResponseAsync();
+    const request = response?.notification?.request;
+    if (!request) {
+      return null;
+    }
+    const payload = parseRestNotificationPayload(request);
+    if (!payload) {
+      return null;
+    }
+    if (
+      payload.notificationId != null &&
+      markNotificationResponseConsumed(payload.notificationId)
+    ) {
+      return null;
+    }
+    if (typeof Notifications.dismissNotificationAsync === 'function') {
+      void Notifications.dismissNotificationAsync(request.identifier).catch(
+        () => undefined
+      );
+    }
+    void dismissPresentedRestNotifications();
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 /**

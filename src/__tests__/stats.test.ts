@@ -24,6 +24,8 @@ function makeHistoryRow(overrides: Partial<ExerciseHistoryRow> = {}): ExerciseHi
     sessionExerciseId: overrides.sessionExerciseId ?? 'se-1',
     exerciseId: overrides.exerciseId ?? SEED_EXERCISE_IDS.benchPress,
     localDate: overrides.localDate ?? '2026-12-10',
+    weekTypeId: overrides.weekTypeId ?? null,
+    weekTypeCode: overrides.weekTypeCode ?? null,
     weekTypeName: overrides.weekTypeName ?? '力量周',
     sessionTitle: overrides.sessionTitle ?? '胸肩日',
     sessionStartedAt: overrides.sessionStartedAt ?? '2026-12-10T10:00:00.000Z',
