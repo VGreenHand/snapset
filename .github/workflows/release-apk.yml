@@ -32,8 +32,21 @@ jobs:
     name: Typecheck & Unit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      arches: ${{ steps.resolve-arches.outputs.arches }}
 
     steps:
+      - name: Resolve target architectures
+        id: resolve-arches
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.arch }}" == "arm64-v8a" ]]; then
+            echo 'arches=["arm64-v8a"]' >> "${GITHUB_OUTPUT}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.arch }}" == "x86_64" ]]; then
+            echo 'arches=["x86_64"]' >> "${GITHUB_OUTPUT}"
+          else
+            echo 'arches=["arm64-v8a","x86_64"]' >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -60,13 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - arm64-v8a
-          - x86_64
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.arch == 'both' ||
-      inputs.arch == matrix.arch
+        arch: ${{ fromJSON(needs.verify.outputs.arches) }}
 
     steps:
       - name: Checkout repository
