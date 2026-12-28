@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；已完成 `v0.3.14-m3` 双架构云端发布（Run `51911881678`，修复 `.github/workflows/release-apk.yml` 矩阵语法后首次并行产出 `arm64-v8a` + `x86_64` 双包）与 MuMu Android 15 端到端实测（Issue #2 后台休息通知点击直达动作页、Issue #3 单动作趋势图按训练周类型分色与筛选、Issue #4 未活跃超时自动结单与档位切换全通过，零崩溃、零通知残留）；另基于 Android 16 真机历史诊断日志分析建档远端 **Issue #5**（来源：流水 36）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（`v0.3.14-m3` MuMu 自测已通过，待用户真机安装 `arm64-v8a` 实测确认后验收并关闭 Issue #2 / #3 / #4；Issue #5 待后续拍板）；`v0.3.13-m3` ✅ 已验收；M3 ✅ 已验收；M4 ⬜ 未开始（来源：流水 36）
-- 最近刷新：流水 36（来源：流水 36）
-- 最新基线：代码基线 `0724ac2`（`v0.3.14-m3` 发版标签指向 `742cec3`，Run `51911881678` 产出 `arm64-v8a` APK `34,956,392` B / SHA256 `3c3c20233a5c38a60acfccbc443df1db0539614ff05464bd58e2e377758f96e6` 与 `x86_64` APK `35,679,983` B / SHA256 `ac310d2b60d26e6ae46539b70a42709e6d26ecb10d31d6cee1d31a9835cfffaa`）；`npm run typecheck` 退出码 `0`，`npm test` **34 套件 / 304 用例**全通过（来源：流水 35、流水 36）
-- 下一步：用户真机安装 `snapset-v0.3.14-m3-arm64-v8a.apk` 实测确认后验收关闭 Issue #2 / #3 / #4；按需拍板实施 Issue #5（诊断日志倒序、发版版本号与休息闹钟延迟埋点）；或待 DuckDNS 与服务器高位端口就绪后启动 M4（来源：流水 36）
-- 阻塞项 / 去向：无（等待用户真机实测确认后关闭 Issue #2 / #3 / #4；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 36）
+- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；已完成 **Issue #5** 实现、补齐 `CHANGELOG.md` 并打标发布 `v0.3.15-m3` 触发云端双架构打包（诊断日志最新在前与复制 150 条 / 导出 800 条拆分、CI 注入发版版本号与展示、精确闹钟权限及超期取消 `overdueSeconds` 埋点、相同休息时长短路跳过重调度，来源：流水 38）；**Issue #6** 经用户确认保持 `OPEN` 观察、暂不改动；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（`v0.3.15-m3` / Issue #5 已提交打标并触发云端双架构打包，待出包与实测后验收关闭 Issue #5，来源：流水 38）；`v0.3.14-m3` ✅ 已验收（来源：流水 37）；M3 ✅ 已验收；M4 ⬜ 未开始
+- 最近刷新：流水 38（来源：流水 38）
+- 最新基线：代码基线 `785a65d`（发版标签 `v0.3.15-m3` 指向本账本收尾提交，前序已验收标签 `v0.3.14-m3` 指向 `742cec3`）；`npm run typecheck` 退出码 `0`，`npm test` **35 套件 / 309 用例**全通过（来源：流水 38）
+- 下一步：跟踪 GitHub Actions `v0.3.15-m3` 双架构打包结果，下载验证 APK 内版本号、诊断日志倒序与精确闹钟埋点后验收关闭 Issue #5；Issue #6 保持 `OPEN` 观察；或待 DuckDNS 与服务器高位端口就绪后启动 M4（来源：流水 38）
+- 阻塞项 / 去向：无（等待 `v0.3.15-m3` 云端出包与实测验收；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 38）
 
 ## 2. 里程碑任务清单
 
@@ -1271,3 +1271,62 @@
 ### 交接说明
 
 - 本次账本更新、Obsidian 项目卡记录与远端推送均已获用户明确指令授权。
+
+## 流水 37 — 2026-12-28 完成 v0.3.14-m3（Issue #2/#3/#4）真机验收并关闭远端 Issue
+
+**类型**：验收方通过（`v0.3.14-m3` → `✅ 已验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **`v0.3.14-m3` 真机验收通过并关闭 Issue #2 / #3 / #4**：用户确认在真机实测通过 Issue #2（点击休息结束通知返回当前动作界面）、Issue #3（单动作趋势图按训练周类型分色展示并支持筛选）、Issue #4（未活跃超时自动完成训练与可配置阈值），已于 GitHub 正式关闭远端 Issue #2、#3、#4。
+- **后续事项**：远端剩余 Open Issues 为 **Issue #5** 与 **Issue #6**，转入方案讨论与评估阶段（本条零业务代码改动）。
+
+### 证据指针
+
+- 验收基线：业务代码 `0724ac2` / 发版标签 `v0.3.14-m3`（`742cec3`，GitHub Actions Run `51911881678`），主线最新提交 `6be521c`
+- 远端 Issue 状态：Issue #2、#3、#4 已关闭（`CLOSED`）；Issue #5、#6 为 `OPEN`
+- 修改文件：`docs/PROGRESS.md`（仅账本收尾，零业务代码改动）
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`，留待外层确认后统一提交 `docs(ledger): 流水 37 — 完成 v0.3.14-m3（Issue #2/#3/#4）真机验收并关闭远端 Issue`。
+
+## 流水 38 — 2026-12-28 实现 Issue #5（诊断日志倒序与条数拆分、发版版本号注入、精确闹钟与超期取消埋点）
+
+**类型**：实现方收尾（Issue #5 → `🔶 待验收`；`v0.3.14-m3` 保持 `✅ 已验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+经用户确认按推荐方案实施 Issue #5（Issue #6 暂不改动），落地以下变更并完成全量验证：
+
+- **诊断日志导出最新在前 & 复制/导出条数拆分**：
+  - `src/services/logger.ts`：新增 `DIAGNOSTIC_LOG_COPY_LIMIT = 150`；`buildDiagnosticLogText` 取消 `.reverse()` 改为最新在前（头部显式输出 `order: newest-first（最新在前）` 与导出上限），同时支持对象选项与旧版数字 `limit` 双签名兼容；
+  - `app/settings/data.tsx`：「复制最近 150 条诊断日志」仅复制最近 150 条防粘贴截断，「导出日志文件（全量 800 条）」保留完整 800 条，均透传当前 `exactAlarmPermission`。
+- **发版版本号注入与展示**：
+  - 新增 `src/services/appVersion.ts` 导出 `getAppReleaseVersion()`（优先 `EXPO_PUBLIC_APP_RELEASE`，回退 `Constants.expoConfig?.version ?? '1.0.0'`）；
+  - `src/services/logger.ts` 环境头与 `logColdStart` 统一写入真实发版版本号及 `exactAlarmPermission`；
+  - `app/(tabs)/more.tsx` 底部新增 `版本 <releaseVersion>` 展示；
+  - `.github/workflows/release-apk.yml`：在 `build-android-release` 的 `expo prebuild` 前新增 `Resolve release version` 步骤，通过 `env` 安全解析 `label` / `app_version`，临时同步 CI 工作区 `app.json` 的 `expo.version` 并向 `prebuild` 与 Gradle 构建注入 `EXPO_PUBLIC_APP_RELEASE`（不污染源码，保留既有动态双架构矩阵）。
+- **精确闹钟权限与超期延迟埋点 + 同值跳过冗余重调度**：
+  - `src/services/restTimer.ts`：`rest_permission_check` 补带 `exactAlarmPermission`；`cancelRestNotifications` / `cancelRestNotification` 兼容新增 `{ restEndTimestampMs?: number | null }`，在 `rest_cancel` 写入 `targetRestEndTimestampMs`、`wasOverdue` 与 `overdueSeconds`（进程内亦跟踪最近一次调度到期时间并兜底读取系统触发器时间）；
+  - `src/store/slices/restTimerSlice.ts` & `src/store/workoutStore.ts`：`bootstrap()` 冷启动埋点传入 `exactAlarmPermission`；各取消路径（尤其前台自然归零 `tickRestTimer`）透传 `restEndTimestampMs`；`setRestDuration` 在目标 `restEndTimestampMs` 未变化时仅同步 `remainingRestSeconds`，短路跳过冗余的 `setRestTimerState` 与闹钟 `cancel + schedule`。
+
+### 证据指针
+
+- 代码提交：`785a65d`（基于 `6be521c`，含 `CHANGELOG.md` 的 `v0.3.15-m3` 版本说明）
+- 发版标签：`v0.3.15-m3`（指向本账本收尾提交，触发 `.github/workflows/release-apk.yml` 并行产出 `arm64-v8a` + `x86_64` 双架构 APK）
+- 修改文件（9 个）：`.github/workflows/release-apk.yml`、`app/(tabs)/more.tsx`、`app/settings/data.tsx`、`src/services/logger.ts`、`src/services/restTimer.ts`、`src/store/slices/restTimerSlice.ts`、`src/store/workoutStore.ts`、`CHANGELOG.md`、`docs/PROGRESS.md`
+- 新增文件（2 个）：`src/services/appVersion.ts`、`src/__tests__/issue5.diagnostics-and-rest-telemetry.test.ts`
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 全量单测：`npm test` → 退出码 `0`，**35 套件 / 309 用例全通过**（`10.029s`）
+- 术语合规扫描：全部新增与修改文件检出 `GLOSSARY.md` 禁用词 `0` 处
+- 远端 Issue 状态：Issue #2 / #3 / #4 已关闭（`CLOSED`）；Issue #5（待云端出包实测验收，保持 `OPEN`）；Issue #6（保持 `OPEN` 观察）
+- 未验证项：
+  1. CI `.github/workflows/release-apk.yml` 新版 `Resolve release version` 步骤云端实跑与产出 APK 的系统 `versionName` / App 内版本展示校验；
+  2. 真机验证「复制最近 150 条」粘贴完整性、导出 `.log` 倒序格式与精确闹钟 / 超期取消日志字段。
+
+### 交接说明
+
+- 本次补齐 `CHANGELOG.md`、提交、打标 `v0.3.15-m3` 与推送均已获用户明确指令授权；Issue #6 按确认保持 `OPEN` 观察。
