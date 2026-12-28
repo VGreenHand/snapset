@@ -48,6 +48,7 @@ import {
 import {
   cancelRestNotification,
   cancelRestNotifications,
+  getExactAlarmPermissionState,
   scheduleRestNotification,
   triggerSuccessHaptic,
 } from '../services/restTimer';
@@ -166,9 +167,14 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
             const snapshot = await readStoreSnapshotFromDatabase();
             clearManuallyEditedSetFields();
             set(snapshot);
+            const exactAlarmPermission =
+              typeof getExactAlarmPermissionState === 'function'
+                ? await getExactAlarmPermissionState()
+                : 'unknown';
             await logColdStart({
               dbOpenMs: openMs,
               totalMs: getColdStartElapsedMs(),
+              exactAlarmPermission,
             });
             // 冷启动兜底：先检查进行中训练日志是否已超过未活跃阈值（Issue #4），
             // 再让冷启动通知响应路由读取最新 activeSession（Issue #2）。
@@ -195,7 +201,11 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
         snapshot.restEndTimestampMs == null ||
         snapshot.restEndTimestampMs <= Date.now()
       ) {
-        void cancelRestNotification();
+        void cancelRestNotification(
+          snapshot.restEndTimestampMs != null
+            ? { restEndTimestampMs: snapshot.restEndTimestampMs }
+            : undefined
+        );
       }
     },
 
@@ -706,6 +716,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
         }
       }
 
+      const prevRestEndMs = get().restEndTimestampMs;
       await withTransactionAsync(async (db) => {
         if (session) {
           await finishSession(session.id, endedAtOverride, db);
@@ -715,7 +726,9 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
         await setActiveAdhocExerciseIds([], db);
         await clearRestTimerState(db);
       });
-      void cancelRestNotification();
+      void cancelRestNotification(
+        prevRestEndMs != null ? { restEndTimestampMs: prevRestEndMs } : undefined
+      );
 
       const recentSessions = session
         ? await listRecentSessions()
@@ -742,6 +755,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
 
     discardWorkout: async () => {
       const session = get().activeSession;
+      const prevRestEndMs = get().restEndTimestampMs;
       await withTransactionAsync(async (db) => {
         if (session) {
           await discardSession(session.id, db);
@@ -750,7 +764,9 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
         await setActiveAdhocExerciseIds([], db);
         await clearRestTimerState(db);
       });
-      void cancelRestNotification();
+      void cancelRestNotification(
+        prevRestEndMs != null ? { restEndTimestampMs: prevRestEndMs } : undefined
+      );
       clearManuallyEditedSetFields();
       set({
         activeSession: null,
@@ -814,6 +830,7 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
       const title = session.title?.trim() || '本次训练';
       const discarded = verdict.action === 'discard';
 
+      const prevRestEndMs = get().restEndTimestampMs;
       try {
         await withTransactionAsync(async (db) => {
           if (discarded) {
@@ -831,7 +848,9 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
         return false;
       }
 
-      void cancelRestNotifications();
+      void cancelRestNotifications(
+        prevRestEndMs != null ? { restEndTimestampMs: prevRestEndMs } : undefined
+      );
       clearManuallyEditedSetFields();
 
       let recentSessions = get().recentSessions;

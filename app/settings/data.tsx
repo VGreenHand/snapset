@@ -32,6 +32,8 @@ import {
   type ExactAlarmPermissionState,
 } from '../../src/services/restTimer';
 import {
+  DIAGNOSTIC_LOG_COPY_LIMIT,
+  DIAGNOSTIC_LOG_MAX_ROWS,
   buildDiagnosticLogText,
   countDiagnosticLogs,
   listDiagnosticLogs,
@@ -317,10 +319,16 @@ export default function DataBackupScreen() {
     }
     setCopyingLogs(true);
     try {
-      const text = await buildDiagnosticLogText();
+      const text = await buildDiagnosticLogText({
+        limit: DIAGNOSTIC_LOG_COPY_LIMIT,
+        exactAlarmPermission,
+      });
       await Clipboard.setStringAsync(text);
       await refreshDiagnosticLogs();
-      Alert.alert('已复制', '诊断日志已复制到剪贴板，可直接粘贴发送。');
+      Alert.alert(
+        '已复制',
+        `已复制最近 ${DIAGNOSTIC_LOG_COPY_LIMIT} 条诊断日志（最新在前），可直接粘贴发送。`
+      );
     } catch (error) {
       Alert.alert('复制失败', describeError(error));
     } finally {
@@ -334,7 +342,10 @@ export default function DataBackupScreen() {
     }
     setExportingLogs(true);
     try {
-      const text = await buildDiagnosticLogText();
+      const text = await buildDiagnosticLogText({
+        limit: DIAGNOSTIC_LOG_MAX_ROWS,
+        exactAlarmPermission,
+      });
       const file = new File(Paths.cache, buildDiagnosticLogFileName());
       file.create({ overwrite: true, intermediates: true });
       await file.write(text);
@@ -557,8 +568,9 @@ export default function DataBackupScreen() {
         <View style={styles.card}>
           <SectionTitle>诊断日志</SectionTitle>
           <Text style={styles.cardHint}>
-            仅保存在本机，自动滚动保留最近 800 条；严格脱敏不记录口令 / 邀请码，也不进入 JSON
-            业务备份。
+            仅保存在本机，自动滚动保留最近 800 条（最新在前）；复制仅取最近{' '}
+            {DIAGNOSTIC_LOG_COPY_LIMIT} 条，导出文件保留全量 800 条；严格脱敏不记录口令 /
+            邀请码，也不进入 JSON 业务备份。
           </Text>
           {logsLoading && logCount == null ? (
             <View style={styles.countsLoading}>
@@ -591,14 +603,14 @@ export default function DataBackupScreen() {
             </>
           )}
           <SecondaryButton
-            label="一键复制诊断日志"
+            label={`复制最近 ${DIAGNOSTIC_LOG_COPY_LIMIT} 条诊断日志`}
             loading={copyingLogs}
             disabled={copyingLogs || exportingLogs}
             onPress={() => void handleCopyDiagnosticLogs()}
-            accessibilityLabel="一键复制诊断日志"
+            accessibilityLabel={`复制最近 ${DIAGNOSTIC_LOG_COPY_LIMIT} 条诊断日志`}
           />
           <PrimaryButton
-            label="导出日志文件"
+            label={`导出日志文件（全量 ${DIAGNOSTIC_LOG_MAX_ROWS} 条）`}
             loading={exportingLogs}
             disabled={copyingLogs || exportingLogs}
             onPress={() => void handleExportDiagnosticLogs()}

@@ -94,7 +94,37 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_LABEL: ${{ inputs.label }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            LABEL="${GITHUB_REF_NAME}"
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${INPUT_LABEL}" ]]; then
+            LABEL="${INPUT_LABEL}"
+            APP_VERSION="${INPUT_LABEL#v}"
+          else
+            LABEL="${GITHUB_REF_NAME}-${SHORT_SHA}"
+            APP_VERSION="0.0.0-${SHORT_SHA}"
+          fi
+          if [[ -z "${APP_VERSION}" ]]; then
+            APP_VERSION="0.0.0-${SHORT_SHA}"
+          fi
+          echo "label=${LABEL}" >> "${GITHUB_OUTPUT}"
+          echo "app_version=${APP_VERSION}" >> "${GITHUB_OUTPUT}"
+          APP_VERSION="${APP_VERSION}" node -e '
+            const fs = require("fs");
+            const appJson = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            appJson.expo.version = process.env.APP_VERSION;
+            fs.writeFileSync("app.json", JSON.stringify(appJson, null, 2) + "\n");
+          '
+
       - name: Generate Android project (Expo prebuild)
+        env:
+          EXPO_PUBLIC_APP_RELEASE: ${{ steps.version.outputs.label }}
         run: npx expo prebuild --platform android --no-install
 
       - name: Set up Gradle cache
@@ -102,20 +132,17 @@ jobs:
 
       - name: Build ${{ matrix.arch }} Release APK
         working-directory: android
+        env:
+          EXPO_PUBLIC_APP_RELEASE: ${{ steps.version.outputs.label }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease -PreactNativeArchitectures=${{ matrix.arch }} --no-daemon
 
       - name: Package APK and SHA256
         id: pkg
+        env:
+          LABEL: ${{ steps.version.outputs.label }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            LABEL="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.label }}" ]]; then
-            LABEL="${{ inputs.label }}"
-          else
-            LABEL="${GITHUB_REF_NAME}-${GITHUB_SHA::7}"
-          fi
           ARCH="${{ matrix.arch }}"
           APK_NAME="snapset-${LABEL}-${ARCH}.apk"
           mkdir -p dist-apk

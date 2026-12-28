@@ -1,9 +1,9 @@
-import Constants from 'expo-constants';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { Dimensions, Platform } from 'react-native';
 
 import { getDatabase, runSerializedDbWrite } from '../db/database';
 import { nowIso } from '../db/ids';
+import { getAppReleaseVersion } from './appVersion';
 
 /**
  * 本地诊断日志（仅用于排查重启 / 倒计时 / 计划同步等问题）：
@@ -14,6 +14,7 @@ import { nowIso } from '../db/ids';
  */
 
 export const DIAGNOSTIC_LOG_MAX_ROWS = 800;
+export const DIAGNOSTIC_LOG_COPY_LIMIT = 150;
 export const DIAGNOSTIC_LOG_TABLE = 'diagnostic_logs';
 
 const PROCESS_STARTED_AT_MS = Date.now();
@@ -58,6 +59,7 @@ export interface DiagnosticEnvironmentHeader {
   screenHeightDp: number;
   fontScale: number;
   appVersion: string | null;
+  exactAlarmPermission: string;
 }
 
 /** 进程内冷启动起点（毫秒），用于冷启动耗时埋点 */
@@ -211,8 +213,14 @@ export async function clearDiagnosticLogs(db?: SQLiteDatabase): Promise<void> {
   await database.runAsync(`DELETE FROM ${DIAGNOSTIC_LOG_TABLE}`);
 }
 
-/** 冷启动环境头：平台 / 系统版本 / 屏幕宽高 dp / fontScale / App 版本 */
-export function collectEnvironmentHeader(): DiagnosticEnvironmentHeader {
+/**
+ * 冷启动环境头：平台 / 系统版本 / 屏幕宽高 dp / fontScale / App 发版版本 / 精确闹钟权限。
+ * exactAlarmPermission 由调用方探测后传入；未传或空值时回退 'unknown'，
+ * 避免 logger 反向静态引用 restTimer 造成循环依赖。
+ */
+export function collectEnvironmentHeader(options?: {
+  exactAlarmPermission?: string;
+}): DiagnosticEnvironmentHeader {
   let width = 0;
   let height = 0;
   let fontScale = 1;
@@ -224,19 +232,15 @@ export function collectEnvironmentHeader(): DiagnosticEnvironmentHeader {
   } catch {
     // 环境不可用时使用安全默认值
   }
-  let appVersion: string | null = null;
-  try {
-    appVersion = Constants.expoConfig?.version ?? null;
-  } catch {
-    appVersion = null;
-  }
+  const exactAlarmPermission = options?.exactAlarmPermission?.trim();
   return {
     platform: Platform.OS,
     osVersion: String(Platform.Version ?? ''),
     screenWidthDp: width,
     screenHeightDp: height,
     fontScale,
-    appVersion,
+    appVersion: getAppReleaseVersion(),
+    exactAlarmPermission: exactAlarmPermission || 'unknown',
   };
 }
 
@@ -244,6 +248,7 @@ export function collectEnvironmentHeader(): DiagnosticEnvironmentHeader {
 export async function logColdStart(input: {
   dbOpenMs: number | null;
   totalMs?: number;
+  exactAlarmPermission?: string;
   db?: SQLiteDatabase;
 }): Promise<void> {
   await logDiagnostic(
@@ -251,7 +256,9 @@ export async function logColdStart(input: {
     {
       dbOpenMs: input.dbOpenMs,
       coldStartMs: input.totalMs ?? getColdStartElapsedMs(),
-      ...collectEnvironmentHeader(),
+      ...collectEnvironmentHeader({
+        exactAlarmPermission: input.exactAlarmPermission,
+      }),
     },
     'info',
     input.db
@@ -296,18 +303,40 @@ function formatLogLine(entry: DiagnosticLogEntry): string {
   return parts.join(' ');
 }
 
-/** 生成可复制的诊断日志文本（按时间正序，最多 800 条） */
+export interface BuildDiagnosticLogTextOptions {
+  limit?: number;
+  exactAlarmPermission?: string;
+}
+
+/**
+ * 生成可复制的诊断日志文本（最新在前，默认最多 800 条，limit 夹在 1..800）。
+ * 兼容旧版直接传数字 limit 的调用签名。
+ */
 export async function buildDiagnosticLogText(
-  limit: number = DIAGNOSTIC_LOG_MAX_ROWS,
+  limitOrOptions:
+    | number
+    | BuildDiagnosticLogTextOptions = DIAGNOSTIC_LOG_MAX_ROWS,
   db?: SQLiteDatabase
 ): Promise<string> {
-  const entries = await listDiagnosticLogs(limit, db);
-  const chronological = [...entries].reverse();
+  const options: BuildDiagnosticLogTextOptions =
+    typeof limitOrOptions === 'number'
+      ? { limit: limitOrOptions }
+      : limitOrOptions ?? {};
+  const rawLimit = options.limit ?? DIAGNOSTIC_LOG_MAX_ROWS;
+  const safeLimit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(1, Math.trunc(rawLimit)), DIAGNOSTIC_LOG_MAX_ROWS)
+    : DIAGNOSTIC_LOG_MAX_ROWS;
+  const entries = await listDiagnosticLogs(safeLimit, db);
   const header = [
     '# Snapset 诊断日志',
     `导出时间: ${nowIso()}`,
-    `条数: ${chronological.length}/${DIAGNOSTIC_LOG_MAX_ROWS}`,
-    `环境: ${JSON.stringify(collectEnvironmentHeader())}`,
+    'order: newest-first（最新在前）',
+    `条数: ${entries.length}/${DIAGNOSTIC_LOG_MAX_ROWS}（导出上限 ${safeLimit}）`,
+    `环境: ${JSON.stringify(
+      collectEnvironmentHeader({
+        exactAlarmPermission: options.exactAlarmPermission,
+      })
+    )}`,
   ];
-  return [...header, ...chronological.map(formatLogLine)].join('\n');
+  return [...header, ...entries.map(formatLogLine)].join('\n');
 }

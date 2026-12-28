@@ -39,8 +39,9 @@ export function createRestTimerSlice(
 
     adjustRest: async (deltaSeconds) => {
       const nowMs = Date.now();
+      const prevEndMs = get().restEndTimestampMs;
       const restEndTimestampMs = adjustRestTimestamp(
-        get().restEndTimestampMs,
+        prevEndMs,
         deltaSeconds,
         nowMs
       );
@@ -53,7 +54,9 @@ export function createRestTimerSlice(
           restSessionExerciseId: null,
           remainingRestSeconds: 0,
         });
-        void cancelRestNotification();
+        void cancelRestNotification(
+          prevEndMs != null ? { restEndTimestampMs: prevEndMs } : undefined
+        );
         void triggerLightHaptic();
         await logDiagnostic('rest_adjust', {
           deltaSeconds,
@@ -97,6 +100,7 @@ export function createRestTimerSlice(
       if (!Number.isFinite(seconds)) {
         return;
       }
+      const prevEndMs = get().restEndTimestampMs;
       if (seconds <= 0) {
         await clearRestTimerState();
         set({
@@ -105,7 +109,9 @@ export function createRestTimerSlice(
           restSessionExerciseId: null,
           remainingRestSeconds: 0,
         });
-        void cancelRestNotification();
+        void cancelRestNotification(
+          prevEndMs != null ? { restEndTimestampMs: prevEndMs } : undefined
+        );
         void triggerLightHaptic();
         await logDiagnostic('rest_duration_set', { seconds, cleared: true });
         return;
@@ -134,12 +140,32 @@ export function createRestTimerSlice(
           restSessionExerciseId: null,
           remainingRestSeconds: 0,
         });
-        void cancelRestNotification();
+        void cancelRestNotification(
+          prevEndMs != null ? { restEndTimestampMs: prevEndMs } : undefined
+        );
         void triggerLightHaptic();
         await logDiagnostic('rest_duration_set', {
           seconds: normalizedSeconds,
           restSessionExerciseId: triggerSessionExerciseId,
           cleared: true,
+        });
+        return;
+      }
+      // 目标到期时间戳未变化时仅同步最新剩余秒数，短路跳过冗余的落库与闹钟 cancel + schedule
+      if (prevEndMs != null && restEndTimestampMs === prevEndMs) {
+        set({
+          remainingRestSeconds: computeRemainingRestSeconds(
+            restEndTimestampMs,
+            nowMs
+          ),
+        });
+        void triggerLightHaptic();
+        await logDiagnostic('rest_duration_set', {
+          seconds: normalizedSeconds,
+          restEndTimestampMs,
+          restSessionExerciseId: triggerSessionExerciseId,
+          cleared: false,
+          skippedReschedule: true,
         });
         return;
       }
@@ -169,6 +195,7 @@ export function createRestTimerSlice(
     },
 
     skipRest: async () => {
+      const prevEndMs = get().restEndTimestampMs;
       await clearRestTimerState();
       set({
         restEndTimestampMs: null,
@@ -177,7 +204,9 @@ export function createRestTimerSlice(
         remainingRestSeconds: 0,
       });
       void triggerLightHaptic();
-      void cancelRestNotification();
+      void cancelRestNotification(
+        prevEndMs != null ? { restEndTimestampMs: prevEndMs } : undefined
+      );
       await logDiagnostic('rest_ended', { reason: 'manual' });
     },
 
@@ -196,8 +225,8 @@ export function createRestTimerSlice(
         });
         void clearRestTimerState();
         void triggerSuccessHaptic();
-        // 前台自然归零后主动取消已调度的系统通知，避免迟到的通知补响
-        void cancelRestNotifications();
+        // 前台自然归零后主动取消已调度的系统通知，避免迟到的通知补响，并透传原到期时间戳便于诊断超期延迟
+        void cancelRestNotifications({ restEndTimestampMs: currentEndMs });
         void logDiagnostic('rest_ended', { reason: 'timer_elapsed' });
         return;
       }

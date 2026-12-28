@@ -24,6 +24,7 @@ const REST_TIMER_PAYLOAD_KEY = 'snapset_rest_timer';
 const REST_TIMER_PAYLOAD_VALUE = '1';
 
 let scheduledNotificationId: string | null = null;
+let scheduledRestEndTimestampMs: number | null = null;
 let androidChannelPromise: Promise<void> | null = null;
 let permissionPromise: Promise<boolean> | null = null;
 
@@ -297,11 +298,15 @@ function isPermissionGranted(
 async function ensurePermission(): Promise<boolean> {
   if (!permissionPromise) {
     permissionPromise = (async () => {
-      const current = await Notifications.getPermissionsAsync();
+      const [current, exactAlarmPermission] = await Promise.all([
+        Notifications.getPermissionsAsync(),
+        getExactAlarmPermissionState(),
+      ]);
       void logDiagnostic('rest_permission_check', {
         granted: isPermissionGranted(current),
         canAskAgain: current.canAskAgain,
         status: current.status,
+        exactAlarmPermission,
       });
       if (isPermissionGranted(current)) {
         return true;
@@ -421,13 +426,26 @@ export async function dismissPresentedRestNotifications(): Promise<void> {
   }
 }
 
+export interface CancelRestNotificationOptions {
+  /** 被取消倒计时原定的到期时间戳（毫秒）；用于识别取消的是未到期闹钟还是已超期延迟闹钟 */
+  restEndTimestampMs?: number | null;
+}
+
 /**
  * 无锁内部实现：取消当前进程记录的通知 + 清理所有带休息标记的遗留通知。
  * 只能在 `enqueue(...)` 队列内调用。
  */
-async function cancelRestNotificationsUnlocked(): Promise<void> {
+async function cancelRestNotificationsUnlocked(
+  options?: CancelRestNotificationOptions
+): Promise<void> {
   const pending: Promise<void>[] = [];
   let cancelledCount = 0;
+  let targetRestEndTimestampMs: number | null =
+    typeof options?.restEndTimestampMs === 'number' &&
+    Number.isFinite(options.restEndTimestampMs)
+      ? options.restEndTimestampMs
+      : scheduledRestEndTimestampMs;
+  scheduledRestEndTimestampMs = null;
 
   if (scheduledNotificationId) {
     const id = scheduledNotificationId;
@@ -442,6 +460,21 @@ async function cancelRestNotificationsUnlocked(): Promise<void> {
     const scheduled = await Notifications.getAllScheduledNotificationsAsync();
     for (const request of scheduled) {
       if (isRestTimerRequest(request)) {
+        if (targetRestEndTimestampMs == null) {
+          const trigger = request.trigger as
+            | { date?: number | Date; value?: number }
+            | undefined;
+          const rawTriggerDate = trigger?.date ?? trigger?.value;
+          const triggerMs =
+            rawTriggerDate instanceof Date
+              ? rawTriggerDate.getTime()
+              : typeof rawTriggerDate === 'number'
+                ? rawTriggerDate
+                : null;
+          if (triggerMs != null && Number.isFinite(triggerMs)) {
+            targetRestEndTimestampMs = triggerMs;
+          }
+        }
         cancelledCount += 1;
         pending.push(
           Notifications.cancelScheduledNotificationAsync(
@@ -456,16 +489,29 @@ async function cancelRestNotificationsUnlocked(): Promise<void> {
 
   await Promise.all(pending);
   await dismissPresentedRestNotifications();
-  void logDiagnostic('rest_cancel', { cancelledCount });
+  const cancelDetail: Record<string, unknown> = { cancelledCount };
+  if (
+    typeof targetRestEndTimestampMs === 'number' &&
+    Number.isFinite(targetRestEndTimestampMs)
+  ) {
+    const overdueMs = Date.now() - targetRestEndTimestampMs;
+    const wasOverdue = overdueMs > 0;
+    cancelDetail.targetRestEndTimestampMs = targetRestEndTimestampMs;
+    cancelDetail.wasOverdue = wasOverdue;
+    cancelDetail.overdueSeconds = wasOverdue ? Math.round(overdueMs / 1000) : 0;
+  }
+  void logDiagnostic('rest_cancel', cancelDetail);
 }
 
 /**
  * 取消当前进程记录的通知 + 清理所有带休息标记的遗留通知。
  * 先撤销待触发的防抖调度，再通过串行队列执行，避免与 `scheduleRestNotification` 并发误杀新通知。
  */
-export async function cancelRestNotifications(): Promise<void> {
+export async function cancelRestNotifications(
+  options?: CancelRestNotificationOptions
+): Promise<void> {
   clearPendingDebounce();
-  return enqueue(cancelRestNotificationsUnlocked);
+  return enqueue(() => cancelRestNotificationsUnlocked(options));
 }
 
 export interface ScheduleRestNotificationOptions {
@@ -553,6 +599,7 @@ async function scheduleRestNotificationUnlocked(
         delivery: 'alarmClock',
       },
     });
+    scheduledRestEndTimestampMs = restEndTimestampMs;
     void logDiagnostic('rest_scheduled', {
       notificationId: scheduledNotificationId,
       restEndTimestampMs,
@@ -560,6 +607,7 @@ async function scheduleRestNotificationUnlocked(
     });
   } catch (error: unknown) {
     scheduledNotificationId = null;
+    scheduledRestEndTimestampMs = null;
     void logDiagnostic(
       'rest_schedule_failed',
       {
@@ -683,11 +731,13 @@ export async function requestExactAlarmPermissionState(): Promise<ExactAlarmPerm
 }
 
 /** 取消休息提醒；失败静默 */
-export async function cancelRestNotification(): Promise<void> {
+export async function cancelRestNotification(
+  options?: CancelRestNotificationOptions
+): Promise<void> {
   clearPendingDebounce();
   return enqueue(async () => {
     try {
-      await cancelRestNotificationsUnlocked();
+      await cancelRestNotificationsUnlocked(options);
     } catch (error: unknown) {
       // 静默降级
       void logDiagnostic(

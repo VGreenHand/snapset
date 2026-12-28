@@ -2,6 +2,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-nat
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { getAppReleaseVersion } from '../../src/services/appVersion';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import { BackupIcon, DumbbellIcon } from '../../src/ui/Icons';
 import { Screen, TopBar } from '../../src/ui/components';
@@ -37,6 +38,7 @@ export default function MoreTabScreen() {
   const setInactivityTimeoutMinutes = useWorkoutStore(
     (state) => state.setInactivityTimeoutMinutes
   );
+  const releaseVersion = getAppReleaseVersion();
 
   return (
     <Screen>
@@ -183,6 +185,7 @@ export default function MoreTabScreen() {
           <Text style={[styles.infoBody, { fontSize: rf(13) }]}>
             所有训练日志、训练计划与统计均保存在本地数据库；断网或未登录时完整可用。
             {dbOpenMs != null ? `\n本地数据库启动耗时：${dbOpenMs}ms` : ''}
+            {`\n版本 ${releaseVersion}`}
           </Text>
         </View>
       </ScrollView>
