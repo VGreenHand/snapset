@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；已完成 **Issue #5** 实现并打标 `v0.3.15-m3`（来源：流水 38）；已按 `docs/AUDIT-2026-12-29.md` 完成**第一、二、三批全仓体检修复（`P0-1`~`P0-5`、`P1-1`~`P1-7`、`P2-1`~`P2-4` 文档同步）与 ESLint/CI 护栏接入**（`P2-4` 动作库改名/归档 UI 待用户另行决定）（来源：流水 39、流水 40、流水 41）；**Issue #6** 保持 `OPEN` 观察；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（体检三批修复与全部回归测试已通过，待外层确认提交与真机验收；`v0.3.15-m3` / Issue #5 待实测验收关闭，来源：流水 38、流水 40、流水 41）；`v0.3.14-m3` ✅ 已验收（来源：流水 37）；M3 ✅ 已验收；M4 ⬜ 未开始
-- 最近刷新：流水 41（来源：流水 41）
-- 最新基线：代码基线 `20be3f3`（`v0.3.15-m3`）+ 本机未提交第一至三批修复与测试；`npm run lint` **0 errors / 0 warnings**，`npm run typecheck` 退出码 `0`，`npm run test:perf` 2 套件/9 用例通过（`4.28s`），`npm test -- --runInBand --no-cache` **38 套件 / 326 用例**全通过（`23.839s`，来源：流水 41）
-- 下一步：由用户确认本机改动提交、决定是否补齐 `P2-4` 动作库「改名 / 归档」入口，并按需触发真机/云端出包实测验收（含关闭 Issue #5）；M4 待 DuckDNS 与服务器高位端口就绪后启动（来源：流水 38、流水 41）
-- 阻塞项 / 去向：等待用户确认提交改动及决定是否增补 `P2-4` 动作库改名/归档按钮（以及等待 `v0.3.15-m3` 实测验收关闭 Issue #5；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 38、流水 41）
+- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；已完成 **Issue #5** 实现并打标 `v0.3.15-m3`（来源：流水 38）；已完成全仓体检第一至三批修复与 ESLint/CI 护栏并合入 `main`（来源：流水 39~41）；已完成云端 `x86_64` 建包（Run `52445400712`）与 MuMu Android 15 全链路自测，并修复自测发现的纯自重趋势选中点 `重量 0 kg → 重量 自重` 口径问题后完成双架构（`arm64-v8a` + `x86_64`）云端建包（Run `52460831218`）与 MuMu 复测验证（`P2-4` 动作库改名/归档 UI 仍待用户决定）（来源：流水 42）；**Issue #6** 保持 `OPEN` 观察；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（体检三批修复、Issue #5 与纯自重趋势点修复已完成云端双架构建包与 MuMu Android 15 自测，待实体真机验收与关闭 Issue #5，来源：流水 38、流水 41、流水 42）；`v0.3.14-m3` ✅ 已验收（来源：流水 37）；M3 ✅ 已验收；M4 ⬜ 未开始
+- 最近刷新：流水 42（来源：流水 42）
+- 最新基线：代码基线 `98488bd`（`main`）；GitHub Actions 双架构构建 Run `52460831218` 通过（`Typecheck & Unit Tests` 含 `lint`/`typecheck`/单测 `1m3s`，`arm64-v8a` `8m57s`，`x86_64` `8m29s`）；本地 `npm run lint` 0 errors / 0 warnings，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **38 套件 / 326 用例**全通过（`23.635s`）；MuMu Android 15 复测全项 PASS 且 `logcat` 零崩溃（来源：流水 42）
+- 下一步：由用户按需用 Run `52460831218` 的 `arm64-v8a` APK（或打新标签 `v0.3.16-m3` 发 Release）完成实体真机验收并关闭 Issue #5，同时决定是否补齐 `P2-4` 动作库「改名 / 归档」入口；M4 待 DuckDNS 与服务器高位端口就绪后启动（来源：流水 38、流水 42）
+- 阻塞项 / 去向：等待实体真机验收（含关闭 Issue #5）及决定是否增补 `P2-4` 动作库改名/归档按钮（M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 38、流水 42）
 
 ## 2. 里程碑任务清单
 
@@ -1435,3 +1435,33 @@
 ### 交接说明
 
 - 按 `AGENTS.md` 附加纪律，本会话未自行执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 41 — 完成全仓体检第二批与第三批修复与账本刷新`）。
+
+## 流水 42 — 2026-12-29 云端双架构建包、MuMu 全链路自测与纯自重趋势点修复复测
+
+**类型**：实现与模拟器自测收尾（保持 `🔶 待验收`，待实体真机验收；`v0.3.14-m3` 与 M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+经用户明确授权提交推送、触发云端建包并按 Herdr 规则在本机 MuMu（Android 15，`x86_64`）完成全链路自测、问题修复与二次出包复测：
+
+1. **首批体检改动提交推送与云端 `x86_64` 建包**：
+   - 将流水 39~41 的 60 处本机改动提交并推送至 `origin/main`（`cb16346`），触发 GitHub Actions `workflow_dispatch`（`arch=x86_64`，Run `52445400712`），`verify`（含新接入的 `npm run lint` / `typecheck` / 单测）与 `Build x86_64 Release APK` 全绿通过。
+2. **MuMu Android 15（`x86_64`）三段全链路自测**：
+   - **基线与 Issue #5**：`install -r` 覆盖安装成功（`versionName=0.0.0-cb16346`）；3 次冷启动 `696ms (dbOpenMs=67)` → `418ms (20ms)` → `310ms (14ms)`；四 Tab 切换与「我的」页版本号 `main-cb16346` 正常；诊断日志复制（150 条）与全量导出（800 条上限）均含 `order: newest-first（最新在前）`、`exactAlarmPermission: "granted"`；`rest_cancel` 覆盖 `wasOverdue: false (0s)` 与 `wasOverdue: true (1s)` 且含 `targetRestEndTimestampMs`。
+   - **核心记组与体检修复**：热身组 `W` 隔离、单侧「单臂哑铃划船」左右次数与折叠组继承（`P1-1`）、倒计时强杀重启恢复（`01:59` → `01:24`）、`P0-4` 结束训练立即取消倒计时且 `dumpsys alarm` 无残留闹钟、`P1-4` 计划详情改目标组数（`3 → 5`）不退出直接开练立即生效、`P1-3` 进行中训练拦截 JSON 导入、`P1-6` 0 组放弃返回带底栏首页不闪错误页、`P2-3` 连续导出备份/日志仅留最新时间戳文件且不跨前缀误删，三段全量 `logcat` 零 `FATAL EXCEPTION` / `SQLiteException` / `ReactNativeJS Error`。
+   - **自测捕获 1 处小瑕疵**：纯自重动作（「俯卧撑」`0 kg`）在动作曲线页中，顶部「最大重量 PR：自重」与芯片「12次 自重」正常，但下方「重量趋势 · 选中数据点」指标值仍显示 `重量 0 kg`。
+3. **修复纯自重趋势点口径、双架构云端建包与 MuMu 复测**：
+   - 修改 `app/stats/exercise/[id].tsx:100-106`：`formatMetricValue` 对 `key === 'weight'` 复用 `formatWeightOrBodyweight(value)`，使趋势图数据点与选中数据点统一显示 `重量 自重`；在 `src/__tests__/audit.batch3-p2.test.tsx:210-214` 补充回归断言（`getByText('重量 自重')`、`queryByText('重量 0 kg') === null`）。
+   - 本地全量校验通过后提交并推送 `98488bd`，触发 GitHub Actions 双架构并行建包（`arch=both`，Run `52460831218`），`arm64-v8a`（`8m57s`）与 `x86_64`（`8m29s`）均成功产出。
+   - 下载 `snapset-main-98488bd-x86_64.apk`（SHA256 校验通过）覆盖安装到 MuMu，实测 `versionName=0.0.0-98488bd`、冷启动 `519ms (dbOpenMs=19)`、「我的」显示 `版本 main-98488bd`、「俯卧撑」曲线页选中数据点已显示 `重量 自重` 且无 `重量 0 kg`，`logcat` 零崩溃。
+
+### 证据指针
+
+- 首批提交与 `x86_64` 云端构建：`cb16346`；GitHub Actions Run `52445400712`（`snapset-main-cb16346-x86_64.apk`，`35,688,435` B，SHA256 `70809b68fe7691175cf315131b737b254cc3c3bc5854cb220d62dd4be4d35536`）
+- 修复提交与双架构云端构建：`98488bd`（`app/stats/exercise/[id].tsx:100-106`、`src/__tests__/audit.batch3-p2.test.tsx:210-214`）；GitHub Actions Run `52460831218`（`Typecheck & Unit Tests` `1m3s`、`Build arm64-v8a Release APK` `8m57s`、`Build x86_64 Release APK` `8m29s`；`snapset-main-98488bd-x86_64.apk`，`35,688,487` B，SHA256 `8faf1a44268a112a262c42b9af7619b672e74556a4ab0cb0527af4f4ed8dcd5b`）
+- 本地回归验证：`npm run lint` 退出码 `0`（0 errors / 0 warnings）；`npm run typecheck` 退出码 `0`；`npm test -- --runInBand --no-cache` 退出码 `0`（**38 套件 / 326 用例全通过**，`23.635s`）
+- 模拟器实测环境：MuMu Player VM 0（Android `15.0` / SDK `35`，ABI `x86_64`，`127.0.0.1:16384`）；全量截图与日志验证留存于本机临时目录 `$env:TEMP\herdr-tmp\mumu-test\`（不入库）
+- 未验证项：
+  1. 实体 Android 真机（`arm64-v8a`）物理手感、国内厂商后台保活/精确闹钟实测与关闭 Issue #5 尚待用户真机验收；
+  2. `P2-4` 动作库页面是否补齐「改名 / 归档」入口待用户另行决定。
