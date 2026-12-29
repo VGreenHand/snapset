@@ -100,6 +100,9 @@ function formatMetricValue(key: ChartMetricKey, value: number): string {
   if (key === 'reps') {
     return `${formatKg(value)} 次`;
   }
+  if (key === 'weight') {
+    return formatWeightOrBodyweight(value);
+  }
   return `${formatKg(value)} kg`;
 }
 

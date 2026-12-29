@@ -207,6 +207,11 @@ describe('第三批回归测试（P1-3 / P2-1 / P2-3）', () => {
     });
     expect(screen.getByText('15次 自重')).toBeTruthy();
     expect(screen.queryByText('15次 0kg')).toBeNull();
+
+    await waitFor(() => {
+      expect(screen.getByText('重量 自重')).toBeTruthy();
+    });
+    expect(screen.queryByText('重量 0 kg')).toBeNull();
   });
 
   it('P2-3 回归：cleanupExportCacheFiles 清理同类旧缓存文件且保留 snapset-pre-import-backup.json', () => {
