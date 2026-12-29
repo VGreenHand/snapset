@@ -58,7 +58,7 @@ function installGlobalErrorLogger(): void {
 installGlobalErrorLogger();
 
 /**
- * M1 路由：首页 / 当前训练日志 / 动作库。
+ * 根路由栈：`(tabs)` 四主标签页 + 训练日志 / 二级动作记录 / 动作库 / 训练计划与统计详情页。
  * 页面自带顶部栏，Stack 不再重复渲染系统 header。
  */
 export default function RootLayout() {
@@ -203,7 +203,7 @@ export default function RootLayout() {
     return () => {
       subscription.remove();
     };
-  }, [tickRestTimer]);
+  }, [router, tickRestTimer]);
 
   return (
     <SafeAreaProvider>

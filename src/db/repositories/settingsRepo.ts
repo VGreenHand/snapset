@@ -525,25 +525,33 @@ export async function saveCustomCyclePreset(
   if (cleanedSequence.length === 0) {
     throw new Error('自定义循环不能为空');
   }
-  const existing = await getCustomCyclePresets(db);
-  const trimmedName = name.trim();
-  let resolvedName = trimmedName;
-  if (resolvedName.length === 0) {
-    const usedNames = new Set(existing.map((preset) => preset.name));
-    let index = existing.length + 1;
-    resolvedName = `自定义循环 ${index}`;
-    while (usedNames.has(resolvedName)) {
-      index += 1;
+
+  const run = async (database: SQLiteDatabase): Promise<CustomCyclePreset> => {
+    const existing = await getCustomCyclePresets(database);
+    const trimmedName = name.trim();
+    let resolvedName = trimmedName;
+    if (resolvedName.length === 0) {
+      const usedNames = new Set(existing.map((preset) => preset.name));
+      let index = existing.length + 1;
       resolvedName = `自定义循环 ${index}`;
+      while (usedNames.has(resolvedName)) {
+        index += 1;
+        resolvedName = `自定义循环 ${index}`;
+      }
     }
-  }
-  const preset: CustomCyclePreset = {
-    id: newId(),
-    name: resolvedName,
-    sequence: cleanedSequence,
+    const preset: CustomCyclePreset = {
+      id: newId(),
+      name: resolvedName,
+      sequence: cleanedSequence,
+    };
+    await saveCustomCyclePresets([...existing, preset], database);
+    return preset;
   };
-  await saveCustomCyclePresets([...existing, preset], db);
-  return preset;
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
 }
 
 /** 删除指定自定义周期预设；返回是否命中并持久化新列表 */
@@ -551,13 +559,20 @@ export async function deleteCustomCyclePreset(
   id: string,
   db?: SQLiteDatabase
 ): Promise<boolean> {
-  const existing = await getCustomCyclePresets(db);
-  const next = existing.filter((preset) => preset.id !== id);
-  if (next.length === existing.length) {
-    return false;
+  const run = async (database: SQLiteDatabase): Promise<boolean> => {
+    const existing = await getCustomCyclePresets(database);
+    const next = existing.filter((preset) => preset.id !== id);
+    if (next.length === existing.length) {
+      return false;
+    }
+    await saveCustomCyclePresets(next, database);
+    return true;
+  };
+
+  if (db) {
+    return run(db);
   }
-  await saveCustomCyclePresets(next, db);
-  return true;
+  return withTransactionAsync(run);
 }
 
 /** 当前生效的训练阶段 id；未设置时为空 */

@@ -278,7 +278,9 @@ describe('M3 JSON 全量备份与恢复（DoD #4 / #5 / #6）', () => {
     const elapsedMs = Date.now() - t0;
 
     expect(res.inserted).toBeGreaterThanOrEqual(10000);
-    expect(elapsedMs).toBeLessThanOrEqual(5000);
+    // 串行基线（npm run test:perf / SNAPSET_STRICT_PERF=1）保持 5s 严限，多核并发下放宽至 15s 防误报
+    const maxAllowedMs = process.env.SNAPSET_STRICT_PERF === '1' ? 5000 : 15000;
+    expect(elapsedMs).toBeLessThanOrEqual(maxAllowedMs);
 
     const countRow = await db.getFirstAsync<{ c: number }>('SELECT COUNT(*) AS c FROM workout_sets');
     expect(countRow?.c).toBe(10000);

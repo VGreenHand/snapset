@@ -21,7 +21,7 @@ on:
           - x86_64
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-apk-${{ github.ref }}
@@ -58,6 +58,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint
+        run: npm run lint
 
       - name: Typecheck
         run: npm run typecheck
@@ -104,6 +107,10 @@ jobs:
             LABEL="${GITHUB_REF_NAME}"
             APP_VERSION="${GITHUB_REF_NAME#v}"
           elif [[ -n "${INPUT_LABEL}" ]]; then
+            if [[ ! "${INPUT_LABEL}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Invalid label '${INPUT_LABEL}': only [A-Za-z0-9._-] characters are allowed."
+              exit 1
+            fi
             LABEL="${INPUT_LABEL}"
             APP_VERSION="${INPUT_LABEL#v}"
           else
@@ -164,6 +171,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
 
     steps:
       - name: Download all APK artifacts

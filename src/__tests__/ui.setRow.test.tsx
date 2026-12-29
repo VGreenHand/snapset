@@ -201,4 +201,146 @@ describe('UI 回归：SetRow 自重/负重切换与计时结算', () => {
     expect(onPatch).toHaveBeenCalledWith({ durationSeconds: 4 });
     expect(onTimerStartedAtChange).toHaveBeenLastCalledWith(null);
   });
+
+  it('P1-1 回归：外部跟随把 weightKg 从 0 改成 20 时，切回负重态并显示负重输入框', async () => {
+    const exercise = makeExercise({
+      id: 'ex-pull-sync',
+      name: '引体向上',
+      muscleGroup: '背',
+      trackingType: 'weight_reps',
+    });
+    const set2 = makeWorkoutSet({
+      id: 'set-bw-sync-1',
+      exerciseId: exercise.id,
+      weightKg: 0,
+      reps: 8,
+    });
+
+    const screen = await render(
+      <SetRow
+        set={set2}
+        exercise={exercise}
+        displayIndex={2}
+        expanded
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    expect(screen.queryByTestId('set-weight-set-bw-sync-1')).toBeNull();
+
+    await screen.rerender(
+      <SetRow
+        set={{ ...set2, weightKg: 20 }}
+        exercise={exercise}
+        displayIndex={2}
+        expanded
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    expect(screen.getByTestId('set-weight-set-bw-sync-1')).toBeTruthy();
+  });
+
+  it('P1-1 回归：外部跟随把 weightKg 从 null 改成 0（或折叠态外部改为 0），同步为自重态', async () => {
+    const exercise = makeExercise({
+      id: 'ex-pull-sync2',
+      name: '引体向上',
+      muscleGroup: '背',
+      trackingType: 'weight_reps',
+    });
+    const setNull = {
+      ...makeWorkoutSet({
+        id: 'set-bw-sync-2',
+        exerciseId: exercise.id,
+        reps: 8,
+      }),
+      weightKg: null,
+    };
+
+    const screen = await render(
+      <SetRow
+        set={setNull}
+        exercise={exercise}
+        displayIndex={2}
+        expanded
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    expect(screen.getByTestId('set-weight-set-bw-sync-2')).toBeTruthy();
+
+    await screen.rerender(
+      <SetRow
+        set={{ ...setNull, weightKg: 0 }}
+        exercise={exercise}
+        displayIndex={2}
+        expanded
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    expect(screen.queryByTestId('set-weight-set-bw-sync-2')).toBeNull();
+    expect(screen.getByText('自重（无需负重）')).toBeTruthy();
+
+    // 折叠态外部重设 10 -> 0 后展开，同步为自重态
+    const setCollapsed = makeWorkoutSet({
+      id: 'set-bw-sync-3',
+      exerciseId: exercise.id,
+      weightKg: 10,
+      reps: 8,
+    });
+    const screen3 = await render(
+      <SetRow
+        set={setCollapsed}
+        exercise={exercise}
+        displayIndex={2}
+        expanded={false}
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    await screen3.rerender(
+      <SetRow
+        set={{ ...setCollapsed, weightKg: 0 }}
+        exercise={exercise}
+        displayIndex={2}
+        expanded={false}
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    await screen3.rerender(
+      <SetRow
+        set={{ ...setCollapsed, weightKg: 0 }}
+        exercise={exercise}
+        displayIndex={2}
+        expanded
+        onToggleExpanded={jest.fn()}
+        onPatch={jest.fn()}
+        onToggleWarmup={jest.fn()}
+        onComplete={jest.fn()}
+        onDelete={jest.fn()}
+      />
+    );
+    expect(screen3.queryByTestId('set-weight-set-bw-sync-3')).toBeNull();
+    expect(screen3.getByText('自重（无需负重）')).toBeTruthy();
+  });
 });

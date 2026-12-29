@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Exercise, MuscleGroup, TrackingType } from '../../types/domain';
-import { getDatabase } from '../database';
+import { getDatabase, runSerializedDbWrite } from '../database';
 import { newId, nowIso } from '../ids';
 
 export interface ExerciseRow {
@@ -146,42 +146,48 @@ export async function createExercise(
   input: CreateExerciseInput,
   db?: SQLiteDatabase
 ): Promise<Exercise> {
-  const database = db ?? (await getDatabase());
-  const timestamp = nowIso();
-  const exercise: Exercise = {
-    id: newId(),
-    name: input.name,
-    muscleGroup: input.muscleGroup,
-    trackingType: input.trackingType,
-    isUnilateral: input.isUnilateral ?? false,
-    defaultRestSeconds: input.defaultRestSeconds ?? null,
-    isArchived: false,
-    sortOrder: input.sortOrder ?? 0,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    deletedAt: null,
-    serverSeq: 0,
+  const run = async (database: SQLiteDatabase): Promise<Exercise> => {
+    const timestamp = nowIso();
+    const exercise: Exercise = {
+      id: newId(),
+      name: input.name,
+      muscleGroup: input.muscleGroup,
+      trackingType: input.trackingType,
+      isUnilateral: input.isUnilateral ?? false,
+      defaultRestSeconds: input.defaultRestSeconds ?? null,
+      isArchived: false,
+      sortOrder: input.sortOrder ?? 0,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      deletedAt: null,
+      serverSeq: 0,
+    };
+
+    await database.runAsync(
+      `INSERT INTO exercises (
+         id, name, muscle_group, tracking_type, is_unilateral, default_rest_seconds,
+         is_archived, sort_order, created_at, updated_at, deleted_at, server_seq
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, 0)`,
+      [
+        exercise.id,
+        exercise.name,
+        exercise.muscleGroup,
+        exercise.trackingType,
+        exercise.isUnilateral ? 1 : 0,
+        exercise.defaultRestSeconds,
+        exercise.sortOrder,
+        exercise.createdAt,
+        exercise.updatedAt,
+      ]
+    );
+
+    return exercise;
   };
 
-  await database.runAsync(
-    `INSERT INTO exercises (
-       id, name, muscle_group, tracking_type, is_unilateral, default_rest_seconds,
-       is_archived, sort_order, created_at, updated_at, deleted_at, server_seq
-     ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, 0)`,
-    [
-      exercise.id,
-      exercise.name,
-      exercise.muscleGroup,
-      exercise.trackingType,
-      exercise.isUnilateral ? 1 : 0,
-      exercise.defaultRestSeconds,
-      exercise.sortOrder,
-      exercise.createdAt,
-      exercise.updatedAt,
-    ]
-  );
-
-  return exercise;
+  if (db) {
+    return run(db);
+  }
+  return runSerializedDbWrite(run);
 }
 
 export async function updateExercise(
@@ -189,33 +195,39 @@ export async function updateExercise(
   patch: ExerciseUpdate,
   db?: SQLiteDatabase
 ): Promise<Exercise | null> {
-  const database = db ?? (await getDatabase());
-  const assignments: string[] = [];
-  const params: (string | number | null)[] = [];
+  const run = async (database: SQLiteDatabase): Promise<Exercise | null> => {
+    const assignments: string[] = [];
+    const params: (string | number | null)[] = [];
 
-  for (const key of Object.keys(patch) as (keyof ExerciseUpdate)[]) {
-    const value = patch[key];
-    if (value === undefined) {
-      continue;
+    for (const key of Object.keys(patch) as (keyof ExerciseUpdate)[]) {
+      const value = patch[key];
+      if (value === undefined) {
+        continue;
+      }
+      assignments.push(`${UPDATE_COLUMNS[key]} = ?`);
+      if (typeof value === 'boolean') {
+        params.push(value ? 1 : 0);
+      } else {
+        params.push(value);
+      }
     }
-    assignments.push(`${UPDATE_COLUMNS[key]} = ?`);
-    if (typeof value === 'boolean') {
-      params.push(value ? 1 : 0);
-    } else {
-      params.push(value);
+
+    if (assignments.length > 0) {
+      assignments.push('updated_at = ?');
+      params.push(nowIso(), id);
+      await database.runAsync(
+        `UPDATE exercises SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`,
+        params
+      );
     }
-  }
 
-  if (assignments.length > 0) {
-    assignments.push('updated_at = ?');
-    params.push(nowIso(), id);
-    await database.runAsync(
-      `UPDATE exercises SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`,
-      params
-    );
-  }
+    return getExerciseById(id, database);
+  };
 
-  return getExerciseById(id, database);
+  if (db) {
+    return run(db);
+  }
+  return runSerializedDbWrite(run);
 }
 
 export async function archiveExercise(
@@ -231,10 +243,17 @@ export async function softDeleteExercise(
   id: string,
   db?: SQLiteDatabase
 ): Promise<void> {
-  const database = db ?? (await getDatabase());
-  const timestamp = nowIso();
-  await database.runAsync(
-    'UPDATE exercises SET deleted_at = ?, updated_at = ? WHERE id = ?',
-    [timestamp, timestamp, id]
-  );
+  const run = async (database: SQLiteDatabase): Promise<void> => {
+    const timestamp = nowIso();
+    await database.runAsync(
+      'UPDATE exercises SET deleted_at = ?, updated_at = ? WHERE id = ?',
+      [timestamp, timestamp, id]
+    );
+  };
+
+  if (db) {
+    await run(db);
+    return;
+  }
+  await runSerializedDbWrite(run);
 }

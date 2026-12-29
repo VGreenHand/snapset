@@ -4,7 +4,12 @@ import {
   getExerciseByIdIncludingDeleted,
   softDeleteExercise,
 } from '../db/repositories/exerciseRepo';
-import { addPlanExercise, createPlan, getPlanWithDetails } from '../db/repositories/planRepo';
+import {
+  addPlanExercise,
+  createPlan,
+  getPlanWithDetails,
+  listPlanExerciseSummaries,
+} from '../db/repositories/planRepo';
 import { getSessionReview } from '../db/repositories/sessionRepo';
 import {
   getDaySessionSummaries,
@@ -166,7 +171,7 @@ describe('任务 4：Schema v5 索引、单库冷热分层（PR SQLite 下推）
         );
 
         // 每场挂 5 个动作快照（其中固定插入若干已删动作快照，确保索引有真实基数）
-        const sessionExercises: Array<{ seId: string; exerciseId: string }> = [];
+        const sessionExercises: { seId: string; exerciseId: string }[] = [];
         for (let slot = 0; slot < 5; slot += 1) {
           const seId = `perf-se-${sIdx}-${slot}`;
           const exerciseId =
@@ -473,5 +478,68 @@ describe('任务 4：Schema v5 索引、单库冷热分层（PR SQLite 下推）
     expect(cards[0].totalVolumeKg).toBe(180);
     expect(cards[0].exerciseNames).toEqual(['淘汰哑铃飞鸟']);
     expect(cards[0].mainMuscleGroups).toEqual(['胸']);
+  });
+
+  test('P1-5 回归：listPlanExerciseSummaries 批量查询 8 个计划为 O(1) 单条 SQL，getMonthlyCalendar 单日多组标题去重', async () => {
+    const planIds: string[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const plan = await createPlan({ name: `批量摘要计划-${i}` }, db);
+      await addPlanExercise(
+        { planId: plan.id, exerciseId: SEED_EXERCISE_IDS.benchPress },
+        db
+      );
+      await addPlanExercise(
+        { planId: plan.id, exerciseId: SEED_EXERCISE_IDS.barbellRow },
+        db
+      );
+      planIds.push(plan.id);
+    }
+
+    const spy = wrapDbWithQueryCounter(db);
+    spy.reset();
+    const summaries = await listPlanExerciseSummaries(planIds, spy.db);
+    expect(spy.total()).toBe(1);
+
+    for (const planId of planIds) {
+      const detail = await getPlanWithDetails(planId, db);
+      expect(summaries[planId]).toEqual(
+        detail!.items.map((item) => ({
+          exerciseId: item.exercise.id,
+          exerciseName: item.exercise.name,
+          muscleGroup: item.exercise.muscleGroup,
+        }))
+      );
+    }
+
+    // 月度日历单日 2 场训练 × 每场 10 组，summaryTitles 仅返回去重后的 2 个标题
+    const now = '2026-12-19T10:00:00.000Z';
+    for (let s = 0; s < 2; s += 1) {
+      const sessionId = testUuid();
+      const seId = testUuid();
+      await db.runAsync(
+        `INSERT INTO workout_sessions (id, title, local_date, started_at, ended_at, status, created_at, updated_at, deleted_at)
+         VALUES (?, ?, '2026-12-19', ?, ?, 'done', ?, ?, NULL)`,
+        [sessionId, `高组数训练-${s + 1}`, now, now, now, now]
+      );
+      await db.runAsync(
+        `INSERT INTO session_exercises (id, session_id, exercise_id, position, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, 0, ?, ?, NULL)`,
+        [seId, sessionId, SEED_EXERCISE_IDS.benchPress, now, now]
+      );
+      for (let k = 0; k < 10; k += 1) {
+        await db.runAsync(
+          `INSERT INTO workout_sets
+             (id, session_id, session_exercise_id, exercise_id, set_index, set_type, weight_kg, reps, is_completed, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, 'normal', 60, 8, 1, ?, ?, NULL)`,
+          [testUuid(), sessionId, seId, SEED_EXERCISE_IDS.benchPress, k, now, now]
+        );
+      }
+    }
+
+    const month = await getMonthlyCalendar(db, '2026-12');
+    const dec19 = month.find((d) => d.localDate === '2026-12-19');
+    expect(dec19?.sessionCount).toBe(2);
+    expect(dec19?.workingSetCount).toBe(20);
+    expect(dec19?.summaryTitles).toEqual(['高组数训练-1', '高组数训练-2']);
   });
 });

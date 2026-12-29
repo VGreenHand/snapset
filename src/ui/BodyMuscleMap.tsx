@@ -55,7 +55,7 @@ const PRIMARY_GROUPS: readonly PrimaryMuscleGroup[] = [
 ];
 
 /** colors 数组按 intensity 1..6 顺序与 6 大肌群主色一一对应 */
-const BODY_COLORS: ReadonlyArray<string> = PRIMARY_GROUPS.map(
+const BODY_COLORS: readonly string[] = PRIMARY_GROUPS.map(
   (group) => getMuscleColor(group).text
 );
 

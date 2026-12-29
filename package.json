@@ -11,7 +11,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "jest"
+    "test": "jest",
+    "test:perf": "node -e \"require('child_process').execSync('npx jest src/__tests__/backup.test.ts src/__tests__/batch2.scalability-and-parity.test.ts --runInBand --no-cache', { stdio: 'inherit', env: { ...process.env, SNAPSET_STRICT_PERF: '1' } })\""
   },
   "dependencies": {
     "expo": "~58.1.2",
@@ -40,6 +41,8 @@
     "@testing-library/react-native": "^14.1.1",
     "@types/jest": "^30.0.0",
     "@types/react": "~19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-expo": "~58.0.4",
     "jest": "^30.5.2",
     "jest-expo": "~58.0.0",
     "react-test-renderer": "^19.3.1",

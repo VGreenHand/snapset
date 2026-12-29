@@ -4,7 +4,6 @@ import type {
   ExerciseTrackingInfo,
   PlanExerciseTarget,
   ProgressionHintText,
-  SetType,
   TrainingPhaseKind,
   TrackingType,
   WorkoutSet,
@@ -31,7 +30,10 @@ export type SetCompletionInfo = Pick<
 export type SetPerformanceInfo = Pick<
   WorkoutSet,
   'setType' | 'isCompleted' | 'deletedAt' | 'weightKg' | 'reps' | 'durationSeconds' | 'assistWeightKg'
->;
+> & {
+  repsLeft?: number | null;
+  repsRight?: number | null;
+};
 
 /**
  * 按 YYYY-MM-DD 本地日期计算周一为起点的 ISO 自然周键（如 '2026-W51'）。
@@ -412,7 +414,15 @@ export function formatLastPerformance(
     isAssist ? set.assistWeightKg ?? null : set.weightKg ?? null
   );
   const hasWeight = weights.some((weight) => weight != null);
-  const repsList = completedSets.map((set) => set.reps ?? 0);
+  const repsList = completedSets.map((set) => {
+    if (
+      exercise.isUnilateral &&
+      (set.repsLeft != null || set.repsRight != null)
+    ) {
+      return Math.max(set.repsLeft ?? 0, set.repsRight ?? 0);
+    }
+    return set.reps ?? 0;
+  });
 
   if (!hasWeight) {
     if (allEqual(repsList)) {
@@ -507,3 +517,31 @@ export function defaultTargetRepsFor(
 
 /** 训练计划详情条目里的正交目标索引：键为训练周类型 id（与 PlanExerciseItem.targetsByWeekType 同形） */
 export type PlanExerciseTargetLookup = Record<string, PlanExerciseTarget>;
+
+/** 当前动作里已填的最大负重（优先已完成正式组；无已完成组时回落未完成组，使减脂期调低重量时能实时提示） */
+export function pickCurrentWorkingWeightKg(
+  sets: readonly WorkoutSet[],
+  exercise: ExerciseTrackingInfo
+): number | null {
+  if (exercise.trackingType === 'duration') {
+    return null;
+  }
+  const isAssist = exercise.trackingType === 'assist_reps';
+  let weighted: number | null = null;
+  let fallback: number | null = null;
+  for (const set of sets) {
+    if (set.deletedAt || set.setType !== 'normal') {
+      continue;
+    }
+    const value = isAssist ? set.assistWeightKg : set.weightKg;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      continue;
+    }
+    if (set.isCompleted) {
+      weighted = weighted == null ? value : Math.max(weighted, value);
+    } else {
+      fallback = fallback == null ? value : Math.max(fallback, value);
+    }
+  }
+  return weighted ?? fallback;
+}

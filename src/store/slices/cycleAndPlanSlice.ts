@@ -159,6 +159,7 @@ export function createCycleAndPlanSlice(
         cycleIndex: nextIndex,
         cycleSequenceIndex: nextIndex,
         currentWeekTypeId: nextWeekTypeId,
+        confirmedWeekKey: getIsoWeekKey(toLocalDate()),
       });
       const cycleSettings = await getCycleSettings();
       set({ cycleSettings, ...deriveEffectiveWeekState(cycleSettings) });

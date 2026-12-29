@@ -45,6 +45,7 @@ import {
   formatClock,
   formatKg,
   formatSessionDate,
+  formatWeightOrBodyweight,
   trackingTypeLabel,
 } from '../../../src/ui/format';
 import { colors, radius, spacing } from '../../../src/ui/theme';
@@ -308,8 +309,14 @@ function PRSummarySection({
       <View style={styles.prRow}>
         <PrStatCard
           label="最大重量 PR"
-          value={maxWeight ? formatKg(maxWeight.weightKg) : '—'}
-          unit={maxWeight ? 'kg' : undefined}
+          value={
+            maxWeight
+              ? maxWeight.weightKg === 0
+                ? '自重'
+                : formatKg(maxWeight.weightKg)
+              : '—'
+          }
+          unit={maxWeight && maxWeight.weightKg > 0 ? 'kg' : undefined}
           date={maxWeight?.localDate ?? null}
           detail={maxWeight?.reps != null ? `${formatKg(maxWeight.reps)} 次` : null}
         />
@@ -332,7 +339,7 @@ function PRSummarySection({
           {prs.maxWeightByReps.map((item) => (
             <View key={item.reps} style={styles.prChip}>
               <Text style={styles.prChipText}>
-                {`${item.reps}次 ${formatKg(item.weightKg)}kg`}
+                {`${item.reps}次 ${formatWeightOrBodyweight(item.weightKg, true)}`}
               </Text>
             </View>
           ))}
@@ -653,7 +660,7 @@ export default function ExerciseStatsScreen() {
     [chartWeekTypes]
   );
 
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/(tabs)/stats'));
 
   if (loading) {
     return (
@@ -694,7 +701,7 @@ export default function ExerciseStatsScreen() {
               <SecondaryButton
                 label="返回统计"
                 onPress={() =>
-                  router.canGoBack() ? router.back() : router.replace('/stats')
+                  router.canGoBack() ? router.back() : router.replace('/(tabs)/stats')
                 }
               />
             }

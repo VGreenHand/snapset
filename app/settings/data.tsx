@@ -26,6 +26,7 @@ import {
   type FullBackupTableName,
 } from '../../src/db/repositories/backupRepo';
 import { useWorkoutStore } from '../../src/store/workoutStore';
+import { cleanupExportCacheFiles } from '../../src/services/exportCache';
 import {
   getExactAlarmPermissionState,
   requestExactAlarmPermissionState,
@@ -346,6 +347,7 @@ export default function DataBackupScreen() {
         limit: DIAGNOSTIC_LOG_MAX_ROWS,
         exactAlarmPermission,
       });
+      cleanupExportCacheFiles('snapset-diagnostic-', '.log');
       const file = new File(Paths.cache, buildDiagnosticLogFileName());
       file.create({ overwrite: true, intermediates: true });
       await file.write(text);
@@ -373,6 +375,7 @@ export default function DataBackupScreen() {
     try {
       const payload = await exportFullBackup();
       const json = JSON.stringify(payload, null, 2);
+      cleanupExportCacheFiles('snapset-backup-', '.json');
       const file = new File(Paths.cache, buildBackupFileName());
       file.create({ overwrite: true, intermediates: true });
       await file.write(json);
@@ -394,6 +397,14 @@ export default function DataBackupScreen() {
 
   const handlePickImport = async () => {
     if (pickingImport || importing) {
+      return;
+    }
+    if (useWorkoutStore.getState().activeSession != null) {
+      Alert.alert(
+        '请先结束当前训练',
+        '当前有进行中的训练日志，请先完成或放弃本次训练后再导入备份，避免产生多条进行中记录。',
+        [{ text: '知道了', style: 'cancel' }]
+      );
       return;
     }
     setPickingImport(true);
@@ -424,6 +435,14 @@ export default function DataBackupScreen() {
 
   const handleConfirmImport = async () => {
     if (!pendingImport || importing) {
+      return;
+    }
+    if (useWorkoutStore.getState().activeSession != null) {
+      Alert.alert(
+        '请先结束当前训练',
+        '当前有进行中的训练日志，请先完成或放弃本次训练后再导入备份，避免产生多条进行中记录。',
+        [{ text: '知道了', style: 'cancel' }]
+      );
       return;
     }
     setImporting(true);

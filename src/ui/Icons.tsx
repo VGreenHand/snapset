@@ -119,16 +119,6 @@ export function PlusIcon(props: IconProps) {
   );
 }
 
-/** 闪电：快捷 / 开练强调 */
-export function BoltIcon(props: IconProps) {
-  const { size, strokeProps } = resolveIconProps(props);
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24">
-      <Path d="M13 2.5 5.5 13.5H11L10 21.5l8.5-11H13Z" {...strokeProps} />
-    </Svg>
-  );
-}
-
 /** 个人 / 我的：圆头 + 肩弧 */
 export function UserIcon(props: IconProps) {
   const { size, strokeProps } = resolveIconProps(props);

@@ -793,10 +793,16 @@ const CLEAR_TABLE_ORDER: readonly FullBackupTableName[] = [
  * 「导出 → 清库 → 导入 → 再导出」使用；清空后不重新写入内置种子。
  */
 export async function clearAllDataForRestoreTest(db?: SQLiteDatabase): Promise<void> {
-  const database = db ?? (await getDatabase());
-  await database.withTransactionAsync(async () => {
+  const run = async (database: SQLiteDatabase): Promise<void> => {
     for (const table of CLEAR_TABLE_ORDER) {
       await database.runAsync(`DELETE FROM ${table}`);
     }
-  });
+  };
+  if (db) {
+    await db.withTransactionAsync(async () => {
+      await run(db);
+    });
+    return;
+  }
+  await withTransactionAsync(run);
 }

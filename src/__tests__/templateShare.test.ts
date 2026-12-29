@@ -240,7 +240,7 @@ describe('DoD #7：模板导出导入双干净环境一致性', () => {
         SEED_EXERCISE_IDS.bulgarianSplitSquat,
         SEED_EXERCISE_IDS.plank,
       ];
-      const addedItems: Array<Awaited<ReturnType<typeof addPlanExercise>>> = [];
+      const addedItems: Awaited<ReturnType<typeof addPlanExercise>>[] = [];
       for (const exerciseId of exerciseIds) {
         addedItems.push(await addPlanExercise({ planId: plan.id, exerciseId }, dbA));
       }

@@ -21,6 +21,7 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import { exportPlanTemplate } from '../../src/db/repositories/templateShareRepo';
+import { cleanupExportCacheFiles } from '../../src/services/exportCache';
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
 import type {
@@ -47,7 +48,7 @@ import {
 import {
   trackingTypeLabel,
 } from '../../src/ui/format';
-import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
+import { colors, radius, spacing } from '../../src/ui/theme';
 
 /** 周期模式开启时可切换的训练周类型（不含内置 plain） */
 const CYCLE_WEEK_TYPES: readonly { id: string; label: string }[] = [
@@ -319,6 +320,8 @@ export default function PlanDetailScreen() {
     []
   );
 
+  const focusMountedRef = useRef(false);
+
   useEffect(() => {
     if (!planId) {
       setLoaded(true);
@@ -328,9 +331,13 @@ export default function PlanDetailScreen() {
     void refresh(planId);
   }, [planId, refresh]);
 
-  // 从开练页返回时重新读取，避免看到过期数据
+  // 从开练页返回时重新读取，避免看到过期数据；首次挂载由上方 useEffect 读取，不重复查库
   useFocusEffect(
     useCallback(() => {
+      if (!focusMountedRef.current) {
+        focusMountedRef.current = true;
+        return;
+      }
       if (planId) {
         void refresh(planId);
       }
@@ -451,8 +458,23 @@ export default function PlanDetailScreen() {
       }
     };
     const previous = targetSaveChainsRef.current[key] ?? Promise.resolve();
-    targetSaveChainsRef.current[key] = previous.then(runSave, runSave);
+    const nextChain: Promise<void> = previous.then(runSave, runSave).finally(() => {
+      if (targetSaveChainsRef.current[key] === nextChain) {
+        delete targetSaveChainsRef.current[key];
+      }
+    });
+    targetSaveChainsRef.current[key] = nextChain;
   };
+
+  const flushPendingTargetSaves = useCallback(async () => {
+    while (true) {
+      const pending = Object.values(targetSaveChainsRef.current);
+      if (pending.length === 0) {
+        break;
+      }
+      await Promise.allSettled(pending);
+    }
+  }, []);
 
   const handleRemove = (item: PlanExerciseItem) => {
     if (!planId) {
@@ -614,13 +636,14 @@ export default function PlanDetailScreen() {
     );
   };
 
-  const handleBack = () => {
-    // 先收起键盘，让数字输入失焦并按最新目标值对齐显示
+  const handleBack = async () => {
+    // 先收起键盘，让数字输入失焦并按最新目标值对齐显示，并等待在途目标写入落盘
     Keyboard.dismiss();
+    await flushPendingTargetSaves();
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/plans');
+      router.replace('/(tabs)/plans');
     }
   };
 
@@ -634,7 +657,7 @@ export default function PlanDetailScreen() {
       if (router.canGoBack()) {
         router.back();
       } else {
-        router.replace('/plans');
+        router.replace('/(tabs)/plans');
       }
     } catch {
       showFailure('删除训练计划失败，请重试。');
@@ -661,12 +684,13 @@ export default function PlanDetailScreen() {
     );
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     Keyboard.dismiss();
+    await flushPendingTargetSaves();
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/plans');
+      router.replace('/(tabs)/plans');
     }
   };
 
@@ -683,8 +707,10 @@ export default function PlanDetailScreen() {
     setShareBusy('file');
     setShareError(null);
     try {
+      await flushPendingTargetSaves();
       const template = await exportPlanTemplate(undefined, planId);
       const json = JSON.stringify(template, null, 2);
+      cleanupExportCacheFiles('snapset-template-', '.json');
       const file = new File(Paths.cache, buildTemplateFileName(planId));
       file.create({ overwrite: true, intermediates: true });
       await file.write(json);
@@ -711,6 +737,7 @@ export default function PlanDetailScreen() {
     setShareBusy('clipboard');
     setShareError(null);
     try {
+      await flushPendingTargetSaves();
       const template = await exportPlanTemplate(undefined, planId);
       const json = JSON.stringify(template, null, 2);
       await Clipboard.setStringAsync(json);
@@ -740,6 +767,7 @@ export default function PlanDetailScreen() {
     }
     setStarting(true);
     try {
+      await flushPendingTargetSaves();
       const session = await startWorkoutFromPlan(
         planId,
         cycleModeEnabled ? selectedWeekTypeId : undefined
@@ -768,7 +796,7 @@ export default function PlanDetailScreen() {
       <Screen>
         <TopBar
           title="训练计划"
-          onBack={handleBack}
+          onBack={() => void handleBack()}
         />
         <EmptyState
           title="找不到这个训练计划"
@@ -777,7 +805,7 @@ export default function PlanDetailScreen() {
             <PrimaryButton
               label="返回训练计划列表"
               onPress={() =>
-                router.canGoBack() ? router.back() : router.replace('/plans')
+                router.canGoBack() ? router.back() : router.replace('/(tabs)/plans')
               }
             />
           }
@@ -793,14 +821,14 @@ export default function PlanDetailScreen() {
       <TopBar
         title={plan.name}
         subtitle={plan.isArchived ? '已归档' : plan.note?.trim() || '模板不存重量'}
-        onBack={handleBack}
+        onBack={() => void handleBack()}
       />
 
       <View style={styles.actionBar}>
         <View style={styles.actionBarHeader}>
           <Text style={styles.autoSaveHint}>修改自动保存</Text>
           <Pressable
-            onPress={handleSave}
+            onPress={() => void handleSave()}
             accessibilityRole="button"
             accessibilityLabel="完成并返回训练计划列表"
             style={({ pressed }) => [styles.saveButton, pressed && styles.pressed]}

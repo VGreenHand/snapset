@@ -12,10 +12,7 @@
  * - `consumeLastRestNotificationResponse` 冷启动兜底 + notificationId 去重防止重复跳转。
  */
 import {
-  consumeLastRestNotificationResponse,
-  installNotificationResponseListener,
   parseRestNotificationPayload,
-  resetConsumedNotificationResponses,
   resolveRestNotificationTarget,
 } from '../services/restTimer';
 

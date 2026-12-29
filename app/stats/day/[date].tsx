@@ -71,12 +71,14 @@ export default function DayStatsScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/stats');
+      router.replace('/(tabs)/stats');
     }
   }, [router]);
 
   useFocusEffect(
     useCallback(() => {
+      // reloadTick 用于用户点击「重试」时主动触发重新读取
+      void reloadTick;
       let cancelled = false;
       setLoading(true);
       setError(null);

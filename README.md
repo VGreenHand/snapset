@@ -6,13 +6,14 @@
 
 本仓库包含 Expo (React Native + TypeScript) 客户端源码（`app/` 路由页面、`src/` 本地 SQLite 数据层与领域逻辑）及架构设计文档。
 
-- 本地安装与校验：`npm install --legacy-peer-deps`、`npm run typecheck`、`npm test`、`npm start`
+- 本地安装与校验：`npm ci`（或 `npm install`）、`npm run lint`、`npm run typecheck`、`npm test`、`npm start`
 
 - 领域术语：[GLOSSARY.md](./GLOSSARY.md)
 - 架构决策：[docs/adr/](./docs/adr/)
   - [0001 训练计划 × 周类型正交矩阵，重量按同次数继承](./docs/adr/0001-orthogonal-plan-week-type-matrix.md)
   - [0002 Expo + 本地 SQLite 原生 App](./docs/adr/0002-expo-sqlite-local-first-app.md)
   - [0003 本地主库 + 可选后台同步 + 轻量服务器](./docs/adr/0003-local-first-async-sync-and-lightweight-server.md)
+  - [0004 M4 降级为整包 JSON 快照云备份与在线模板短码分享](./docs/adr/0004-snapshot-cloud-backup-and-template-share-codes.md)（取代 0003 实体级增量同步与 `server_seq` 游标条款）
 
 ## 背景
 

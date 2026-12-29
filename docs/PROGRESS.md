@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；已完成 **Issue #5** 实现、补齐 `CHANGELOG.md` 并打标发布 `v0.3.15-m3` 触发云端双架构打包（诊断日志最新在前与复制 150 条 / 导出 800 条拆分、CI 注入发版版本号与展示、精确闹钟权限及超期取消 `overdueSeconds` 埋点、相同休息时长短路跳过重调度，来源：流水 38）；**Issue #6** 经用户确认保持 `OPEN` 观察、暂不改动；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（`v0.3.15-m3` / Issue #5 已提交打标并触发云端双架构打包，待出包与实测后验收关闭 Issue #5，来源：流水 38）；`v0.3.14-m3` ✅ 已验收（来源：流水 37）；M3 ✅ 已验收；M4 ⬜ 未开始
-- 最近刷新：流水 38（来源：流水 38）
-- 最新基线：代码基线 `785a65d`（发版标签 `v0.3.15-m3` 指向本账本收尾提交，前序已验收标签 `v0.3.14-m3` 指向 `742cec3`）；`npm run typecheck` 退出码 `0`，`npm test` **35 套件 / 309 用例**全通过（来源：流水 38）
-- 下一步：跟踪 GitHub Actions `v0.3.15-m3` 双架构打包结果，下载验证 APK 内版本号、诊断日志倒序与精确闹钟埋点后验收关闭 Issue #5；Issue #6 保持 `OPEN` 观察；或待 DuckDNS 与服务器高位端口就绪后启动 M4（来源：流水 38）
-- 阻塞项 / 去向：无（等待 `v0.3.15-m3` 云端出包与实测验收；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 38）
+- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；已完成 **Issue #5** 实现并打标 `v0.3.15-m3`（来源：流水 38）；已按 `docs/AUDIT-2026-12-29.md` 完成**第一、二、三批全仓体检修复（`P0-1`~`P0-5`、`P1-1`~`P1-7`、`P2-1`~`P2-4` 文档同步）与 ESLint/CI 护栏接入**（`P2-4` 动作库改名/归档 UI 待用户另行决定）（来源：流水 39、流水 40、流水 41）；**Issue #6** 保持 `OPEN` 观察；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（体检三批修复与全部回归测试已通过，待外层确认提交与真机验收；`v0.3.15-m3` / Issue #5 待实测验收关闭，来源：流水 38、流水 40、流水 41）；`v0.3.14-m3` ✅ 已验收（来源：流水 37）；M3 ✅ 已验收；M4 ⬜ 未开始
+- 最近刷新：流水 41（来源：流水 41）
+- 最新基线：代码基线 `20be3f3`（`v0.3.15-m3`）+ 本机未提交第一至三批修复与测试；`npm run lint` **0 errors / 0 warnings**，`npm run typecheck` 退出码 `0`，`npm run test:perf` 2 套件/9 用例通过（`4.28s`），`npm test -- --runInBand --no-cache` **38 套件 / 326 用例**全通过（`23.839s`，来源：流水 41）
+- 下一步：由用户确认本机改动提交、决定是否补齐 `P2-4` 动作库「改名 / 归档」入口，并按需触发真机/云端出包实测验收（含关闭 Issue #5）；M4 待 DuckDNS 与服务器高位端口就绪后启动（来源：流水 38、流水 41）
+- 阻塞项 / 去向：等待用户确认提交改动及决定是否增补 `P2-4` 动作库改名/归档按钮（以及等待 `v0.3.15-m3` 实测验收关闭 Issue #5；M4 部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 38、流水 41）
 
 ## 2. 里程碑任务清单
 
@@ -1330,3 +1330,108 @@
 ### 交接说明
 
 - 本次补齐 `CHANGELOG.md`、提交、打标 `v0.3.15-m3` 与推送均已获用户明确指令授权；Issue #6 按确认保持 `OPEN` 观察。
+
+## 流水 39 — 2026-12-29 同步至 v0.3.15-m3 并完成全仓深度体检与通俗化改进方案归档（待选批执行）
+
+**类型**：只读审计与文档交接（不改变业务代码与既定状态；`v0.3.15-m3` / Issue #5 保持 `🔶 待验收`，`v0.3.14-m3` 与 M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **同步本地仓库至最新远端主干**：执行 `git fetch origin --tags` 并将本地误基于滞后基线 `aaa512b` 修改的 `docs/PROGRESS.md` 还原后快进拉取至 `origin/main`（`20be3f3` / `v0.3.15-m3`，含 `v0.3.14-m3` 的 Issue #2 / #3 / #4 与 `v0.3.15-m3` 的 Issue #5 全部改动）。
+- **基于 `v0.3.15-m3` 重新全仓核对并更新体检报告**：
+  - 复核原 16 项排查结论并同步审查 `v0.3.14-m3` / `v0.3.15-m3` 增量改动：确认原 `P0-5` 的 `${{ inputs.label }}` 命令插值风险已在 `v0.3.15-m3` 中通过环境变量隔离消除（剩余工作流最小权限收窄与白名单正则校验）；其余 15 项（含 `P0-1`~`P0-4`、`P1-1`~`P1-7`、`P2-1`~`P2-4`）均仍存在，且 `P0-2` 单侧次数口径问题同样影响 `v0.3.14-m3` 新增的多训练周类型趋势图。
+  - 刷新 `docs/AUDIT-2026-12-29.md` 全部基线、测试数据、准确文件行号与新增增量注记，工作区未改动任何业务代码。
+
+### 证据指针
+
+- 同步基线：`20be3f3`（标签 `v0.3.15-m3`，业务代码基线 `785a65d`）
+- 体检报告归档：`docs/AUDIT-2026-12-29.md`（按「人话速查总表 → P0/P1/P2 逐项说明 → 增量附注 → 3 批推荐组合」组织，含 16 项精确行号与方案）
+- 基线只读验证（2026-12-29 在 `20be3f3` 上执行）：
+  - 类型检查：`npm run typecheck`（`tsc --noEmit`）→ 退出码 `0`
+  - 串行全量测试：`npm test -- --runInBand --no-cache` → 退出码 `0`（**35 套件 / 309 用例全通过**，`19.575s`）
+  - Lint 检查：只读核对 `package.json` 与仓库根目录无 `eslint` 依赖及配置文件（未运行 `expo lint` 以免自动改写 `package.json`）
+  - 术语合规：扫描 `app/` 与 `src/`（排除 `__tests__`）未检出 `GLOSSARY.md` `_Avoid_` 禁用词违规
+- 未验证 / 待拍板项：
+  1. 16 项改进条目（含 `P0-5` 剩余收窄与校验）尚未修改业务代码，待用户拍板选批后按「先补复现单测再修复」实施；
+  2. 待拍板小决定：`P1-7` 是否安装 `eslint` + `eslint-config-expo` 至 `devDependencies`；`P1-3` 训练进行中导入全量备份是否弹窗拦截；`P2-4` 是否在动作库页面补齐「改名 / 归档」入口。
+
+### 交接说明
+
+- 按 `AGENTS.md` 附加纪律，本会话未自行执行 `git commit` / `git push`，留待外层提交（收尾提交建议：`docs(ledger): 流水 39 — 同步至 v0.3.15-m3 并完成全仓深度体检归档`）。
+
+## 流水 40 — 2026-12-29 完成全仓体检第一批修复（P0-1 ~ P0-5）与回归测试
+
+**类型**：实现方收尾（第一批 `P0-1` ~ `P0-5` → `🔶 待验收`；`v0.3.15-m3` / Issue #5 保持 `🔶 待验收`，`v0.3.14-m3` 与 M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+按 `docs/AUDIT-2026-12-29.md` 推荐方案实施第一批 `P0-1` ~ `P0-5` 修复并补齐回归单测（零 UI 布局改动、严格遵守 ADR 0001 与 `GLOSSARY.md`）：
+
+- **`P0-1`（首页切换第 N 周后直接开练对齐）**：`src/store/slices/cycleAndPlanSlice.ts:150-165` 的 `setCycleStepIndex` 同步写入 `confirmedWeekKey: getIsoWeekKey(toLocalDate())`，使首次开启或跨自然周点选第 N 周后立即确认并按该周类型开练（保留 `setCycleSequence` 兼容断言）。
+- **`P0-2`（单侧动作次数读写一致性与单侧计时清理）**：
+  - 写侧：`src/db/repositories/sessionRepo.ts` `buildPrefilledSet` 在 `trackingType === 'duration'` 时强制 `repsLeft: null, repsRight: null`（消除「侧平板支撑」预填虚假次数）；`src/store/workoutStore.ts` 的 `updateSetFields` 与 `completeSet` 在写入单侧 `repsLeft`/`repsRight` 时同步维护派生 `reps`（不改写 `targetReps`，不修改 `computeFollowForwardUpdates` 纯函数返回结构）；
+  - 读侧自愈老数据：`src/domain/stats.ts` `getSetWorkingReps` 与 `src/db/repositories/statsRepo.ts` `WORKING_REPS_SQL` 改为单侧优先取左右次数较大值、`aggregateChartDay` 对计时动作恒设 `totalReps = 0`（同步修复旧单线与 `v0.3.14-m3` 多周类型趋势图）；`src/domain/plan.ts` `formatLastPerformance` 与 `src/db/repositories/inheritanceRepo.ts` `queryOtherWeekTypeHint` 同步优先读取单侧 `repsLeft`/`repsRight`。
+- **`P0-3`（8 处本地写库统一串行队列）**：未传入外部 `db` 时，将 `templateShareRepo.ts`（`importPlanTemplate`）、`backupRepo.ts`（`clearAllDataForRestoreTest`）、`cycleRepo.ts`（`setActiveTrainingPhaseKind`）、`settingsRepo.ts`（`saveCustomCyclePreset` / `deleteCustomCyclePreset`）纳入 `withTransactionAsync`，将 `exerciseRepo.ts`（`createExercise` / `updateExercise` / `softDeleteExercise`）、`planRepo.ts`（`updatePlan`）、`sessionRepo.ts`（`createSession`）、`src/services/logger.ts`（`clearDiagnosticLogs`）纳入 `runSerializedDbWrite`。
+- **`P0-4`（`completeSet` 异步返回后复检当前会话）**：`src/store/workoutStore.ts` `completeSet` 在 `await updateSetsBatch` 返回后及 `await setRestTimerState` / `logDiagnostic` 返回后复检 `get().activeSession?.id !== session.id`，若训练已结束或切换立即清理残留倒计时并中止调度与续组，防止幽灵倒计时或抛错。
+- **`P0-5`（CI 工作流权限收窄与 `INPUT_LABEL` 格式校验）**：`.github/workflows/release-apk.yml` 顶层 `permissions` 缩窄为 `contents: read`，仅在 `publish-release` job 声明 `permissions: contents: write`，并在 `Resolve release version` 中增加 `^[A-Za-z0-9._-]+$` 字符白名单校验。
+
+### 证据指针
+
+- 业务修改文件（15 个）：`src/store/slices/cycleAndPlanSlice.ts`、`src/store/workoutStore.ts`、`src/db/repositories/sessionRepo.ts`、`src/db/repositories/statsRepo.ts`、`src/db/repositories/inheritanceRepo.ts`、`src/db/repositories/templateShareRepo.ts`、`src/db/repositories/backupRepo.ts`、`src/db/repositories/exerciseRepo.ts`、`src/db/repositories/planRepo.ts`、`src/db/repositories/cycleRepo.ts`、`src/db/repositories/settingsRepo.ts`、`src/domain/stats.ts`、`src/domain/plan.ts`、`src/services/logger.ts`、`.github/workflows/release-apk.yml`
+- 新增 / 更新测试文件（3 个）：`src/__tests__/audit.batch1-p0.test.ts`（新增 P0-1 / P0-2 回归 5 条）、`src/__tests__/batch1.stability-and-semantics.test.ts`（新增 P0-3 并发冲突回归 1 条）、`src/__tests__/restTimer.store-regression.test.ts`（新增 P0-4 并发 finish/discard 回归 2 条）
+- 类型检查：`npm run typecheck` → 退出码 `0`
+- 专项回归测试：`npx jest src/__tests__/audit.batch1-p0.test.ts src/__tests__/batch1.stability-and-semantics.test.ts src/__tests__/restTimer.store-regression.test.ts src/__tests__/batch2.scalability-and-parity.test.ts src/__tests__/m4.optimizations.test.ts --runInBand --no-cache` → 退出码 `0`（**5 套件 / 37 用例全通过**，`8.152s`）
+- 全量串行单测：`npm test -- --runInBand --no-cache` → 退出码 `0`（**36 套件 / 317 用例全通过**，`26.311s`）
+- 术语合规扫描：扫描 `app/` 与 `src/`（排除 `__tests__`）未检出 `GLOSSARY.md` `_Avoid_` 禁用词违规
+- 更新文档：`docs/AUDIT-2026-12-29.md`、`docs/PROGRESS.md`
+- 未验证项：
+  1. `.github/workflows/release-apk.yml` 权限收窄与 `INPUT_LABEL` 校验需下次云端触发时验证；
+  2. 第二批（`P1-1` / `P1-2` / `P1-4` / `P1-5` / `P1-6`）与第三批（`P1-7` / `P2-1`~`P2-4` / `P1-3`）尚待确认与实施。
+
+### 交接说明
+
+- 按 `AGENTS.md` 附加纪律，本会话未自行执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 41 — 完成全仓体检第二批与第三批修复与账本刷新`）。
+
+## 流水 41 — 2026-12-29 完成全仓体检第二批与第三批修复（P1-1~P1-7、P2-1~P2-4）与 ESLint 接入
+
+**类型**：实现方收尾（第二批 & 第三批 → `🔶 待验收`；`v0.3.15-m3` / Issue #5 保持 `🔶 待验收`，`v0.3.14-m3` 与 M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+经用户同意按推荐方案推进，完成 [docs/AUDIT-2026-12-29.md](./AUDIT-2026-12-29.md) 第二批与第三批全部修复、`ESLint` 接入 CI 及回归验证（零 `git commit` / `git push`）：
+
+- **`P1-1`（`SetRow` 自重/负重状态同步）**：`src/ui/SetRow.tsx` 通过 `prevWeightKgRef` 监听外部 `set.weightKg` 变更（`> 0` 切负重，折叠态或 `null -> 0` 切自重，保留展开态手清为 `0` 不跳走）。
+- **`P1-2`（模板导入静默重载）**：`src/ui/plans/ImportTemplateSheet.tsx` 改用 `reloadFromDatabase()`，不再重置 `initialized: false` 或写假冷启动日志。
+- **`P1-3`（进行中训练拦截全量导入）**：`app/settings/data.tsx` 在 `handlePickImport` 与 `handleConfirmImport` 入口检测到 `activeSession != null` 时弹窗拦截，提示先完成或放弃当前训练。
+- **`P1-4`（计划详情页等待落盘 & 去重查库）**：`app/plans/[id].tsx` 增加 `flushPendingTargetSaves()` 在开练/分享/保存/返回前等待在途 `targetSaveChainsRef` 完成，并用 `focusMountedRef` 跳过首进 `useFocusEffect` 重复刷新。
+- **`P1-5`（计划列表 O(1) 批量摘要 & 日历标题去重 SQL）**：`src/db/repositories/planRepo.ts` 新增 `listPlanExerciseSummaries` 并在 `app/plans/index.tsx` 替换逐计划 `loadPlanDetail`；`src/db/repositories/statsRepo.ts` `getMonthlyCalendar` 标题改为按 `month_sessions` 子查询去重 `GROUP_CONCAT`。
+- **`P1-6`（深链兜底、过渡态防闪与跨零点刷新）**：`app/workout/exercise/[sessionExerciseId].tsx`、`app/plans/[id].tsx`、`app/stats/day/[date].tsx`、`app/stats/exercise/[id].tsx` 统一兜底回到 `/(tabs)/...` 或对应会话；`app/workout/[id].tsx` 新增 `leavingActiveSession` 阻止离开瞬间翻转 `historyMode` 误查 `getSessionReview`；`app/stats/index.tsx` `todayDate` 改为状态并在 `useFocusEffect` 与 `goToday` 中感知跨零点刷新。
+- **`P1-7`（ESLint 接入 CI & 性能测试稳定化）**：`package.json` `devDependencies` 安装 `eslint` + `eslint-config-expo` 并新增 `test:perf` 串行基准脚本；新增 `eslint.config.js`（保留 `rules-of-hooks` / `exhaustive-deps` / 未使用变量与类型护栏，关闭未启用的 React Compiler 5 条规则与 `import/namespace` 误报，测试目录放宽 `require`/mock 顺序），清零全仓 25+ 处真实警告并接入 `.github/workflows/release-apk.yml` `verify`；`src/__tests__/backup.test.ts` 串行 `SNAPSET_STRICT_PERF=1` 保留 `5s` 严限、并发放宽至 `15s`。
+- **`P2-1` / `P2-2` / `P2-3` / `P2-4`（体验打磨、死代码清理与文档同步）**：
+  - `src/ui/format.ts`、`app/stats/index.tsx`、`app/stats/exercise/[id].tsx` 对 `weightKg === 0` 统一展示「自重」；
+  - 清理 `SummaryStat` 与废弃抽屉样式、`Stepper` / `normalizeStepperDraft`、`BoltIcon`、`formatRestClock`、`typography` 与冗余 `!set.isCompleted`，将 `pickCurrentWorkingWeightKg` 收拢至 `src/domain/plan.ts`、`formatExercisePreview` 收拢至 `src/ui/format.ts`；
+  - `app/exercises.tsx` 内置数量改为动态计算；新增 `src/services/exportCache.ts` 在备份/诊断日志/模板导出前清理同类旧缓存（保留 `snapset-pre-import-backup.json`）；
+  - 同步 `README.md`、`AGENTS.md`（更新至 4 份 ADR 与流水 41）及 `app/_layout.tsx` 注释（`P2-4` 动作库改名/归档按钮暂保留未改，待确认）。
+
+### 证据指针
+
+- 新增文件（4 个）：`eslint.config.js`、`src/services/exportCache.ts`、`src/__tests__/audit.batch2-p1.test.tsx`、`src/__tests__/audit.batch3-p2.test.tsx`
+- 修改文件（主要）：`package.json`、`package-lock.json`、`.github/workflows/release-apk.yml`、`README.md`、`AGENTS.md`、`app/_layout.tsx`、`app/(tabs)/index.tsx`、`app/exercises.tsx`、`app/plans/index.tsx`、`app/plans/[id].tsx`、`app/settings/data.tsx`、`app/stats/index.tsx`、`app/stats/day/[date].tsx`、`app/stats/exercise/[id].tsx`、`app/workout/[id].tsx`、`app/workout/exercise/[sessionExerciseId].tsx`、`src/db/repositories/{planRepo,sessionRepo,statsRepo}.ts`、`src/domain/{plan,workout}.ts`、`src/ui/{BodyMuscleMap,ExerciseSummaryCard,Icons,SetRow,components,format,theme}.ts(x)`、`src/ui/plans/ImportTemplateSheet.tsx`、及 `src/__tests__/{backup,batch2.scalability-and-parity,m2.perf,m2.plan-matrix,m3.fixes,m4.optimizations,restNotificationRouting,templateShare,ui.numberField,ui.setRow,ui.workoutZeroSetDiscard}.test.ts(x)` + `helpers/nodeSqliteAdapter.ts`
+- 更新文档：`docs/AUDIT-2026-12-29.md`、`docs/PROGRESS.md`
+- `npm run lint` → 退出码 `0`（**0 errors / 0 warnings**）
+- `npm run typecheck` → 退出码 `0`
+- `npm run test:perf` → 退出码 `0`（**2 套件 / 9 用例全通过**，`4.28s`）
+- 并发全量测试：连续 3 次 `npm test` → 全部退出码 `0`
+- 串行全量测试：`npm test -- --runInBand --no-cache` → 退出码 `0`（**38 套件 / 326 用例全通过**，`23.839s`）
+- 术语合规扫描：扫描 `app/` 与 `src/`（排除 `__tests__`）及更新文档无 `GLOSSARY.md` `_Avoid_` 禁用词违规
+- 未验证项：
+  1. CI `.github/workflows/release-apk.yml` 新增 `Lint` 步骤需下次云端触发时验证；
+  2. 第二、三批 UI 改动与缓存清理需在真机或模拟器实测确认；
+  3. `P2-4` 动作库页面是否补齐「改名 / 归档」入口待用户另行拍板。
+
+### 交接说明
+
+- 按 `AGENTS.md` 附加纪律，本会话未自行执行 `git commit` / `git push`，留待外层统一提交（收尾提交建议：`docs(ledger): 流水 41 — 完成全仓体检第二批与第三批修复与账本刷新`）。

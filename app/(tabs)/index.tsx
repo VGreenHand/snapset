@@ -28,6 +28,7 @@ import {
 } from '../../src/ui/Icons';
 import {
   filterExercises,
+  formatExercisePreview,
   trackingTypeLabel,
   type MuscleFilter,
 } from '../../src/ui/format';
@@ -48,8 +49,6 @@ const HOME_WEEK_TYPE_OPTIONS: readonly { id: string; label: string }[] = [
   { id: WEEK_TYPE_IDS.deload, label: '减载周' },
 ];
 
-const MAX_PREVIEW_EXERCISES = 5;
-
 /** 把 ISO 时间戳格式化为本地 MM/DD HH:mm，供自动结束轻提示展示最后一组完成时间 */
 function formatAutoFinishTime(iso: string | null): string {
   if (!iso) {
@@ -61,17 +60,6 @@ function formatAutoFinishTime(iso: string | null): string {
   }
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/** 动作名称清单：超过 5 个展示前 5 个 + 等 N 个动作 */
-function formatExercisePreview(names: readonly string[]): string {
-  if (names.length === 0) {
-    return '';
-  }
-  if (names.length <= MAX_PREVIEW_EXERCISES) {
-    return names.join(' · ');
-  }
-  return `${names.slice(0, MAX_PREVIEW_EXERCISES).join(' · ')} 等 ${names.length} 个动作`;
 }
 
 function resolvePhaseLabel(name: string | null | undefined, kind: string | null | undefined): string {

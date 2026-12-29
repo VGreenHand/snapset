@@ -15,9 +15,13 @@ import {
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  listPlanExerciseSummaries,
+  type PlanExerciseSummaryItem,
+} from '../../src/db/repositories/planRepo';
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
-import type { Plan, PlanDetail } from '../../src/types/domain';
+import type { Plan } from '../../src/types/domain';
 import {
   EmptyState,
   Screen,
@@ -42,20 +46,8 @@ import {
   sameCycleSequence,
 } from '../../src/ui/plans/CycleSettingsSheet';
 import { ImportTemplateSheet } from '../../src/ui/plans/ImportTemplateSheet';
+import { formatExercisePreview } from '../../src/ui/format';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
-
-const MAX_PREVIEW_EXERCISES = 5;
-
-/** 动作名称清单：超过 5 个展示前 5 个 + 等 N 个动作 */
-function formatPlanExercisePreview(names: readonly string[]): string {
-  if (names.length === 0) {
-    return '';
-  }
-  if (names.length <= MAX_PREVIEW_EXERCISES) {
-    return names.join(' · ');
-  }
-  return `${names.slice(0, MAX_PREVIEW_EXERCISES).join(' · ')} 等 ${names.length} 个动作`;
-}
 
 /**
  * 训练计划列表 + 周期模式与训练阶段配置。
@@ -84,7 +76,6 @@ export function PlansIndexScreenContent({
   const archivePlan = useWorkoutStore((state) => state.archivePlan);
   const deletePlan = useWorkoutStore((state) => state.deletePlan);
   const startWorkoutFromPlan = useWorkoutStore((state) => state.startWorkoutFromPlan);
-  const loadPlanDetail = useWorkoutStore((state) => state.loadPlanDetail);
   const setCycleModeEnabled = useWorkoutStore((state) => state.setCycleModeEnabled);
   const selectWeekTypeForCurrentWeek = useWorkoutStore(
     (state) => state.selectWeekTypeForCurrentWeek
@@ -101,7 +92,9 @@ export function PlansIndexScreenContent({
   const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
   const [archivingPlanId, setArchivingPlanId] = useState<string | null>(null);
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
-  const [planDetails, setPlanDetails] = useState<Record<string, PlanDetail>>({});
+  const [planSummaries, setPlanSummaries] = useState<
+    Record<string, PlanExerciseSummaryItem[]>
+  >({});
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const focusLoadedRef = useRef(false);
@@ -185,35 +178,25 @@ export function PlansIndexScreenContent({
       .filter((plan) => !plan.isArchived)
       .map((plan) => plan.id);
     if (activeIds.length === 0) {
-      setPlanDetails({});
+      setPlanSummaries({});
       return;
     }
     void (async () => {
-      const loaded = await Promise.all(
-        activeIds.map(async (planId) => {
-          try {
-            const detail = await loadPlanDetail(planId);
-            return { planId, detail };
-          } catch {
-            return { planId, detail: null };
-          }
-        })
-      );
-      if (cancelled) {
-        return;
-      }
-      const next: Record<string, PlanDetail> = {};
-      for (const entry of loaded) {
-        if (entry.detail) {
-          next[entry.planId] = entry.detail;
+      try {
+        const summaries = await listPlanExerciseSummaries(activeIds);
+        if (!cancelled) {
+          setPlanSummaries(summaries);
+        }
+      } catch {
+        if (!cancelled) {
+          setPlanSummaries({});
         }
       }
-      setPlanDetails(next);
     })();
     return () => {
       cancelled = true;
     };
-  }, [detailRefreshTick, loadPlanDetail, plans]);
+  }, [detailRefreshTick, plans]);
 
   const cycleModeEnabled = cycleSettings.cycleModeEnabled;
   const customSequenceIds = useMemo(
@@ -455,15 +438,15 @@ export function PlansIndexScreenContent({
                 const deleting = deletingPlanId === plan.id;
                 const busy = starting || archiving || deleting;
                 const note = plan.note?.trim();
-                const detail = planDetails[plan.id];
-                const summaryItems =
-                  detail?.plan.id === plan.id ? detail.items : [];
-                const summaryMuscleGroups = Array.from(
-                  new Set(summaryItems.map((item) => item.exercise.muscleGroup))
-                );
-                const summaryExercisePreview = formatPlanExercisePreview(
-                  summaryItems.map((item) => item.exercise.name)
-                );
+                const summaryItems = planSummaries[plan.id];
+                const summaryMuscleGroups = summaryItems
+                  ? Array.from(new Set(summaryItems.map((item) => item.muscleGroup)))
+                  : [];
+                const summaryExercisePreview = summaryItems
+                  ? formatExercisePreview(
+                      summaryItems.map((item) => item.exerciseName)
+                    )
+                  : '';
                 return (
                   <View key={plan.id} style={styles.planCard}>
                     <View style={styles.planHeader}>
@@ -476,7 +459,7 @@ export function PlansIndexScreenContent({
                         </Text>
                       ) : null}
                     </View>
-                    {detail ? (
+                    {summaryItems ? (
                       summaryItems.length > 0 ? (
                         <View style={styles.planSummary}>
                           <View style={styles.muscleTagRow}>

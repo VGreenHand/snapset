@@ -158,4 +158,104 @@ describe('workoutStore：单事务 completeSet 与前台归零取消通知', () 
     expect(restTimer.triggerSuccessHaptic).toHaveBeenCalledTimes(1);
     expect(restTimer.cancelRestNotifications).toHaveBeenCalledTimes(1);
   });
+
+  it('P0-4 回归：completeSet 落盘期间并发 finishWorkout，不写幽灵倒计时、不调度通知、不抛错', async () => {
+    const store = await bootStoreAndStartBlank();
+    const sessionExercise = await store
+      .getState()
+      .addExerciseToSession(SEED_EXERCISE_IDS.benchPress);
+    const firstSet =
+      store.getState().setsBySessionExercise[sessionExercise.id]?.[0];
+    expect(firstSet).toBeDefined();
+
+    const setRepo = require('../db/repositories/setRepo') as typeof import('../db/repositories/setRepo');
+    const settingsRepo = require('../db/repositories/settingsRepo') as typeof import('../db/repositories/settingsRepo');
+    const restTimer = require('../services/restTimer') as RestTimerMock;
+
+    let releaseBatch!: (rows: Awaited<ReturnType<typeof setRepo.updateSetsBatch>>) => void;
+    const originalUpdateSetsBatch = setRepo.updateSetsBatch;
+    const batchSpy = jest
+      .spyOn(setRepo, 'updateSetsBatch')
+      .mockImplementationOnce(async (updates) => {
+        const result = await originalUpdateSetsBatch(updates);
+        await new Promise<void>((resolve) => {
+          const prev = releaseBatch;
+          void prev;
+          releaseBatch = () => resolve();
+        });
+        return result;
+      });
+
+    restTimer.scheduleRestNotification.mockClear();
+
+    const completePromise = store.getState().completeSet(firstSet!.id);
+    // 让 completeSet 执行到 await updateSetsBatch 挂起
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 趁 completeSet 尚未落盘返回时立刻结束训练
+    await store.getState().finishWorkout();
+    expect(store.getState().activeSession).toBeNull();
+    expect(store.getState().restEndTimestampMs).toBeNull();
+
+    // 放行落盘结果，completeSet 应检测会话已结束并立即收手
+    releaseBatch([]);
+    const completed = await completePromise;
+    batchSpy.mockRestore();
+
+    expect(completed).not.toBeNull();
+    expect(store.getState().activeSession).toBeNull();
+    expect(store.getState().restEndTimestampMs).toBeNull();
+    expect(store.getState().remainingRestSeconds).toBe(0);
+    expect(restTimer.scheduleRestNotification).not.toHaveBeenCalled();
+
+    const persistedTimer = await settingsRepo.getRestTimerState(seeded);
+    expect(persistedTimer.restEndTimestamp).toBeNull();
+  });
+
+  it('P0-4 回归：completeSet 落盘期间并发 discardWorkout，不写幽灵倒计时、不调度通知、不抛错', async () => {
+    const store = await bootStoreAndStartBlank();
+    const sessionExercise = await store
+      .getState()
+      .addExerciseToSession(SEED_EXERCISE_IDS.benchPress);
+    const firstSet =
+      store.getState().setsBySessionExercise[sessionExercise.id]?.[0];
+    expect(firstSet).toBeDefined();
+
+    const setRepo = require('../db/repositories/setRepo') as typeof import('../db/repositories/setRepo');
+    const settingsRepo = require('../db/repositories/settingsRepo') as typeof import('../db/repositories/settingsRepo');
+    const restTimer = require('../services/restTimer') as RestTimerMock;
+
+    let releaseBatch!: () => void;
+    const originalUpdateSetsBatch = setRepo.updateSetsBatch;
+    const batchSpy = jest
+      .spyOn(setRepo, 'updateSetsBatch')
+      .mockImplementationOnce(async (updates) => {
+        const result = await originalUpdateSetsBatch(updates);
+        await new Promise<void>((resolve) => {
+          releaseBatch = resolve;
+        });
+        return result;
+      });
+
+    restTimer.scheduleRestNotification.mockClear();
+
+    const completePromise = store.getState().completeSet(firstSet!.id);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await store.getState().discardWorkout();
+    expect(store.getState().activeSession).toBeNull();
+
+    releaseBatch();
+    await expect(completePromise).resolves.not.toThrow();
+
+    batchSpy.mockRestore();
+    expect(store.getState().activeSession).toBeNull();
+    expect(store.getState().restEndTimestampMs).toBeNull();
+    expect(restTimer.scheduleRestNotification).not.toHaveBeenCalled();
+
+    const persistedTimer = await settingsRepo.getRestTimerState(seeded);
+    expect(persistedTimer.restEndTimestamp).toBeNull();
+  });
 });

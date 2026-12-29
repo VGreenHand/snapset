@@ -71,39 +71,5 @@ export const shadows = {
   },
 } as const;
 
-/** 四级排版阶梯与等宽数字令牌 */
-export const typography = {
-  pageTitle: {
-    fontSize: 26,
-    lineHeight: 32,
-    fontWeight: '800' as const,
-    color: colors.text,
-  },
-  cardTitle: {
-    fontSize: 19,
-    lineHeight: 25,
-    fontWeight: '800' as const,
-    color: colors.text,
-  },
-  body: {
-    fontSize: 15,
-    lineHeight: 21,
-    fontWeight: '500' as const,
-    color: colors.text,
-  },
-  caption: {
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '600' as const,
-    color: colors.textMuted,
-  },
-  metric: {
-    fontSize: 22,
-    fontWeight: '800' as const,
-    fontVariant: ['tabular-nums'] as const,
-    color: colors.text,
-  },
-} as const;
-
 /** 单手拇指可达的最小命中区域，所有关键控件都不得低于它 */
 export const MIN_TOUCH_SIZE = 44;

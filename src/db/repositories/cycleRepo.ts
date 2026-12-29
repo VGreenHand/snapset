@@ -6,7 +6,7 @@ import type {
   WeekType,
   WeekTypeCode,
 } from '../../types/domain';
-import { getDatabase } from '../database';
+import { getDatabase, withTransactionAsync } from '../database';
 import { newId, nowIso } from '../ids';
 import { getActivePhaseId, setActivePhaseId } from './settingsRepo';
 
@@ -144,51 +144,56 @@ export async function setActiveTrainingPhaseKind(
   kind: SelectablePhaseKind | null,
   db?: SQLiteDatabase
 ): Promise<TrainingPhase | null> {
-  const database = db ?? (await getDatabase());
+  const run = async (database: SQLiteDatabase): Promise<TrainingPhase | null> => {
+    if (kind === null) {
+      await setActivePhaseId(null, database);
+      return null;
+    }
 
-  if (kind === null) {
-    await setActivePhaseId(null, database);
-    return null;
-  }
-
-  let row = await database.getFirstAsync<TrainingPhaseRow>(
-    `SELECT * FROM training_phases
-     WHERE kind = ? AND deleted_at IS NULL
-     ORDER BY created_at ASC, id ASC
-     LIMIT 1`,
-    [kind]
-  );
-
-  if (!row) {
-    const timestamp = nowIso();
-    const phase: TrainingPhase = {
-      id: newId(),
-      name: PHASE_NAMES_BY_KIND[kind],
-      kind,
-      startedAt: null,
-      endedAt: null,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      deletedAt: null,
-      serverSeq: 0,
-    };
-    await database.runAsync(
-      `INSERT INTO training_phases (
-         id, name, kind, started_at, ended_at,
-         created_at, updated_at, deleted_at, server_seq
-       ) VALUES (?, ?, ?, NULL, NULL, ?, ?, NULL, 0)`,
-      [phase.id, phase.name, phase.kind, phase.createdAt, phase.updatedAt]
+    let row = await database.getFirstAsync<TrainingPhaseRow>(
+      `SELECT * FROM training_phases
+       WHERE kind = ? AND deleted_at IS NULL
+       ORDER BY created_at ASC, id ASC
+       LIMIT 1`,
+      [kind]
     );
-    row = await database.getFirstAsync<TrainingPhaseRow>(
-      'SELECT * FROM training_phases WHERE id = ?',
-      [phase.id]
-    );
-  }
 
-  if (!row) {
-    return null;
+    if (!row) {
+      const timestamp = nowIso();
+      const phase: TrainingPhase = {
+        id: newId(),
+        name: PHASE_NAMES_BY_KIND[kind],
+        kind,
+        startedAt: null,
+        endedAt: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        deletedAt: null,
+        serverSeq: 0,
+      };
+      await database.runAsync(
+        `INSERT INTO training_phases (
+           id, name, kind, started_at, ended_at,
+           created_at, updated_at, deleted_at, server_seq
+         ) VALUES (?, ?, ?, NULL, NULL, ?, ?, NULL, 0)`,
+        [phase.id, phase.name, phase.kind, phase.createdAt, phase.updatedAt]
+      );
+      row = await database.getFirstAsync<TrainingPhaseRow>(
+        'SELECT * FROM training_phases WHERE id = ?',
+        [phase.id]
+      );
+    }
+
+    if (!row) {
+      return null;
+    }
+    const phase = mapTrainingPhaseRow(row);
+    await setActivePhaseId(phase.id, database);
+    return phase;
+  };
+
+  if (db) {
+    return run(db);
   }
-  const phase = mapTrainingPhaseRow(row);
-  await setActivePhaseId(phase.id, database);
-  return phase;
+  return withTransactionAsync(run);
 }

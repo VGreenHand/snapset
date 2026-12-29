@@ -42,7 +42,6 @@ import {
 } from './helpers/nodeSqliteAdapter';
 
 const TEST_DATE = '2026-06-10';
-const TEST_STARTED_AT = '2026-06-10T09:00:00.000Z';
 const TEST_ENDED_AT = '2026-06-10T10:00:00.000Z';
 
 async function createBenchPlan(

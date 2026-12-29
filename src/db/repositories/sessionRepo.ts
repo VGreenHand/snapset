@@ -8,15 +8,13 @@ import type {
   WorkoutSession,
   WorkoutSet,
 } from '../../types/domain';
-import { getDatabase, withTransactionAsync } from '../database';
+import { getDatabase, runSerializedDbWrite, withTransactionAsync } from '../database';
 import { newId, nowIso, toLocalDate } from '../ids';
 import { WEEK_TYPE_IDS } from '../schema';
 import { getWeekTypeById } from './cycleRepo';
 import {
   getExerciseById,
   listExercisesByIds,
-  mapExerciseRow,
-  type ExerciseRow,
 } from './exerciseRepo';
 import { queryInheritedWeight } from './inheritanceRepo';
 import { getPlanWithDetails } from './planRepo';
@@ -125,46 +123,52 @@ export async function createSession(
   input: CreateSessionInput = {},
   db?: SQLiteDatabase
 ): Promise<WorkoutSession> {
-  const database = db ?? (await getDatabase());
-  const timestamp = nowIso();
-  const session: WorkoutSession = {
-    id: newId(),
-    planId: input.planId ?? null,
-    weekTypeId: input.weekTypeId ?? null,
-    phaseId: input.phaseId ?? null,
-    title: input.title ?? null,
-    status: 'active',
-    localDate: input.localDate ?? toLocalDate(),
-    startedAt: input.startedAt ?? timestamp,
-    endedAt: null,
-    note: input.note ?? null,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    deletedAt: null,
-    serverSeq: 0,
+  const run = async (database: SQLiteDatabase): Promise<WorkoutSession> => {
+    const timestamp = nowIso();
+    const session: WorkoutSession = {
+      id: newId(),
+      planId: input.planId ?? null,
+      weekTypeId: input.weekTypeId ?? null,
+      phaseId: input.phaseId ?? null,
+      title: input.title ?? null,
+      status: 'active',
+      localDate: input.localDate ?? toLocalDate(),
+      startedAt: input.startedAt ?? timestamp,
+      endedAt: null,
+      note: input.note ?? null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      deletedAt: null,
+      serverSeq: 0,
+    };
+
+    await database.runAsync(
+      `INSERT INTO workout_sessions (
+         id, plan_id, week_type_id, phase_id, title, status, local_date,
+         started_at, ended_at, note, created_at, updated_at, deleted_at, server_seq
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, 0)`,
+      [
+        session.id,
+        session.planId,
+        session.weekTypeId,
+        session.phaseId,
+        session.title,
+        session.status,
+        session.localDate,
+        session.startedAt,
+        session.note,
+        session.createdAt,
+        session.updatedAt,
+      ]
+    );
+
+    return session;
   };
 
-  await database.runAsync(
-    `INSERT INTO workout_sessions (
-       id, plan_id, week_type_id, phase_id, title, status, local_date,
-       started_at, ended_at, note, created_at, updated_at, deleted_at, server_seq
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, 0)`,
-    [
-      session.id,
-      session.planId,
-      session.weekTypeId,
-      session.phaseId,
-      session.title,
-      session.status,
-      session.localDate,
-      session.startedAt,
-      session.note,
-      session.createdAt,
-      session.updatedAt,
-    ]
-  );
-
-  return session;
+  if (db) {
+    return run(db);
+  }
+  return runSerializedDbWrite(run);
 }
 
 export async function getSessionById(
@@ -1472,8 +1476,18 @@ function buildPrefilledSet(input: {
     reps: input.trackingType === 'duration' ? null : input.targetReps,
     durationSeconds: input.trackingType === 'duration' ? input.targetReps : null,
     assistWeightKg: input.inheritedAssistWeightKg,
-    repsLeft: input.isUnilateral ? input.targetReps : null,
-    repsRight: input.isUnilateral ? input.targetReps : null,
+    repsLeft:
+      input.trackingType === 'duration'
+        ? null
+        : input.isUnilateral
+          ? input.targetReps
+          : null,
+    repsRight:
+      input.trackingType === 'duration'
+        ? null
+        : input.isUnilateral
+          ? input.targetReps
+          : null,
     isCompleted: false,
     completedAt: null,
     createdAt: input.timestamp,

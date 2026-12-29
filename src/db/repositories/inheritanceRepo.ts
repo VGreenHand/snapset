@@ -230,7 +230,12 @@ export async function queryOtherWeekTypeHint(
 
   const isAssist = input.exercise.trackingType === 'assist_reps';
   const weight = isAssist ? set.assistWeightKg : set.weightKg;
-  const repsPart = set.reps == null ? '' : `${set.reps}次 `;
+  const effectiveReps =
+    input.exercise.isUnilateral &&
+    (set.repsLeft != null || set.repsRight != null)
+      ? Math.max(set.repsLeft ?? 0, set.repsRight ?? 0)
+      : set.reps;
+  const repsPart = effectiveReps == null ? '' : `${effectiveReps}次 `;
   if (!isAssist && weight === 0) {
     return `其他周类型最近：${weekTypeName} ${repsPart}· 自重`;
   }

@@ -261,12 +261,12 @@ describe('字段级向后跟随纯判定：次数 / 时长且保持 targetReps �
 async function createPlanWithTargets(
   db: SeededTestDb,
   name: string,
-  items: Array<{
+  items: {
     exerciseId: string;
     targetSets: number;
     targetReps: number;
     restSeconds: number;
-  }>
+  }[]
 ): Promise<string> {
   const plan = await createPlan({ name, note: null }, db);
   for (const item of items) {

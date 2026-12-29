@@ -137,7 +137,7 @@ export default function ExercisesScreen() {
     <Screen>
       <TopBar
         title="动作库"
-        subtitle={`内置 ${EXERCISE_SEEDS.length} 个 · 自定义 ${customCount} 个`}
+        subtitle={`内置 ${Math.max(0, exercises.length - customCount)} 个 · 自定义 ${customCount} 个`}
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
       />
 

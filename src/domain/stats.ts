@@ -213,25 +213,21 @@ function isWorkingRow(row: ExerciseHistoryRow): boolean {
 
 /**
  * 单组「次数」口径（图表 / PR 用，单侧动作为每侧次数）：
- * 优先取 reps；未填 reps 且为单侧动作时回落到左右侧次数的较大值。
+ * 单侧动作且填了左右侧次数时优先取左右侧较大值（自愈未同步 reps 的历史数据），
+ * 否则回落到 reps。
  */
 function getSetWorkingReps(
   row: Pick<ExerciseHistoryRow, 'reps' | 'repsLeft' | 'repsRight'>,
   isUnilateral: boolean
 ): number | null {
-  const reps = asFiniteNumber(row.reps);
-  if (reps != null) {
-    return reps;
+  if (isUnilateral) {
+    const left = asFiniteNumber(row.repsLeft);
+    const right = asFiniteNumber(row.repsRight);
+    if (left != null || right != null) {
+      return Math.max(left ?? 0, right ?? 0);
+    }
   }
-  if (!isUnilateral) {
-    return null;
-  }
-  const left = asFiniteNumber(row.repsLeft);
-  const right = asFiniteNumber(row.repsRight);
-  if (left == null && right == null) {
-    return null;
-  }
-  return Math.max(left ?? 0, right ?? 0);
+  return asFiniteNumber(row.reps);
 }
 
 /** 单组总次数（容量口径）：与 src/domain/workout.ts 的 getSetTotalReps 完全一致 */
@@ -363,10 +359,16 @@ function aggregateChartDay(
   }
 
   const totalWorkingSets = dayRows.length;
-  const totalReps = roundTo(
-    dayRows.reduce((sum, row) => sum + getSetTotalRepsForRow(row, isUnilateral), 0),
-    2
-  );
+  const totalReps =
+    trackingType === 'duration'
+      ? 0
+      : roundTo(
+          dayRows.reduce(
+            (sum, row) => sum + getSetTotalRepsForRow(row, isUnilateral),
+            0
+          ),
+          2
+        );
 
   const point: ExerciseChartPoint = {
     localDate,

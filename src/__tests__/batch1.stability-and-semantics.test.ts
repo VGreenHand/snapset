@@ -82,6 +82,94 @@ describe('Batch 1：并发事务串行化与日志隔离', () => {
     expect(settings).toHaveLength(10);
     expect(await countDiagnosticLogs(strictDb)).toBe(10);
   });
+
+  it('P0-3 回归：strictNoNestedTransactions 下 8 处写库路径与 logDiagnostic 混合并发零冲突且全部落盘', async () => {
+    const { importPlanTemplate } =
+      require('../db/repositories/templateShareRepo') as typeof import('../db/repositories/templateShareRepo');
+    const { createExercise: createExerciseProd, updateExercise: updateExerciseProd } =
+      require('../db/repositories/exerciseRepo') as typeof import('../db/repositories/exerciseRepo');
+    const { createPlan: createPlanProd, updatePlan: updatePlanProd } =
+      require('../db/repositories/planRepo') as typeof import('../db/repositories/planRepo');
+    const { setActiveTrainingPhaseKind } =
+      require('../db/repositories/cycleRepo') as typeof import('../db/repositories/cycleRepo');
+    const { createSession: createSessionProd } =
+      require('../db/repositories/sessionRepo') as typeof import('../db/repositories/sessionRepo');
+    const { saveCustomCyclePreset, getCustomCyclePresets } =
+      require('../db/repositories/settingsRepo') as typeof import('../db/repositories/settingsRepo');
+    const { clearDiagnosticLogs, logDiagnostic } =
+      require('../services/logger') as typeof import('../services/logger');
+
+    const basePlan = await createPlanProd({ name: '并发待改名计划' });
+    const baseEx = await createExerciseProd({
+      name: '并发待改名动作',
+      muscleGroup: '胸',
+      trackingType: 'weight_reps',
+    });
+
+    const template = {
+      kind: 'template' as const,
+      schema_version: 1 as const,
+      exported_at: '2026-12-29T00:00:00.000Z',
+      plan: {
+        name: '并发导入计划',
+        note: null,
+        week_types: [
+          {
+            code: 'plain',
+            name: '不分周',
+            default_rest_seconds: 120,
+            cycle_position: null,
+            sort_order: 0,
+          },
+        ],
+        exercises: [
+          {
+            name: '杠铃卧推',
+            muscle_group: '胸' as const,
+            tracking_type: 'weight_reps' as const,
+            is_unilateral: false,
+            default_rest_seconds: 120,
+            targets: [
+              {
+                week_type_name: '不分周',
+                target_sets: 3,
+                target_reps: 8,
+                rest_seconds: 120,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    await expect(
+      Promise.all([
+        importPlanTemplate(undefined, template),
+        createExerciseProd({
+          name: '并发新建动作',
+          muscleGroup: '背',
+          trackingType: 'weight_reps',
+        }),
+        updateExerciseProd(baseEx.id, { name: '并发已改名动作' }),
+        updatePlanProd(basePlan.id, { name: '并发已改名计划' }),
+        setActiveTrainingPhaseKind('bodybuilding'),
+        createSessionProd({ title: '并发空开练' }),
+        saveCustomCyclePreset('并发循环', [WEEK_TYPE_IDS.strength, WEEK_TYPE_IDS.endurance]),
+        saveCustomCyclePreset('并发循环2', [WEEK_TYPE_IDS.deload]),
+        clearDiagnosticLogs(),
+        logDiagnostic('concurrent_p03_1', { ok: true }),
+        logDiagnostic('concurrent_p03_2', { ok: true }),
+      ])
+    ).resolves.toBeDefined();
+
+    const presets = await getCustomCyclePresets(strictDb);
+    expect(presets).toHaveLength(2);
+    const updatedPlan = await strictDb.getFirstAsync<{ name: string }>(
+      'SELECT name FROM plans WHERE id = ?',
+      [basePlan.id]
+    );
+    expect(updatedPlan?.name).toBe('并发已改名计划');
+  });
 });
 
 describe('Batch 1：restTimer 队列串行化与 200ms 合并防抖', () => {

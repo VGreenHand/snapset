@@ -209,8 +209,14 @@ export async function countDiagnosticLogs(db?: SQLiteDatabase): Promise<number> 
 }
 
 export async function clearDiagnosticLogs(db?: SQLiteDatabase): Promise<void> {
-  const database = db ?? (await getDatabase());
-  await database.runAsync(`DELETE FROM ${DIAGNOSTIC_LOG_TABLE}`);
+  const run = async (database: SQLiteDatabase): Promise<void> => {
+    await database.runAsync(`DELETE FROM ${DIAGNOSTIC_LOG_TABLE}`);
+  };
+  if (db) {
+    await run(db);
+    return;
+  }
+  await runSerializedDbWrite(run);
 }
 
 /**

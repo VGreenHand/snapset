@@ -219,7 +219,6 @@ describe('M2 DoD #7：1 万组数据集上的继承查询与开练性能', () =>
     const elapsedMs = await measureMinMs(async () => {
       await queryInheritedWeight(input, db);
     });
-    // eslint-disable-next-line no-console
     console.log(`[perf] queryInheritedWeight（10,000 组）: ${elapsedMs.toFixed(3)} ms`);
     expect(elapsedMs).toBeLessThanOrEqual(PERF_LIMIT_MS);
   });
@@ -259,7 +258,6 @@ describe('M2 DoD #7：1 万组数据集上的继承查询与开练性能', () =>
       ...capturedParams
     );
     const details = plan.map((row) => row.detail);
-    // eslint-disable-next-line no-console
     console.log(`[perf] EXPLAIN QUERY PLAN: ${details.join(' | ')}`);
     expect(details.some((detail) => detail.includes('ix_sets_inheritance'))).toBe(true);
     // 不出现对 workout_sets 的全表扫描（SCAN workout_sets ... USING INDEX 属于索引扫描，允许；
@@ -290,7 +288,6 @@ describe('M2 DoD #7：1 万组数据集上的继承查询与开练性能', () =>
     const elapsedMs = await measureMinMs(async () => {
       await getExerciseSessionContext(contextInput, db);
     });
-    // eslint-disable-next-line no-console
     console.log(`[perf] getExerciseSessionContext（10,000 组）: ${elapsedMs.toFixed(3)} ms`);
     expect(elapsedMs).toBeLessThanOrEqual(PERF_LIMIT_MS);
   });
@@ -332,7 +329,6 @@ describe('M2 DoD #7：1 万组数据集上的继承查询与开练性能', () =>
       );
       expect(result.sets).toHaveLength(24);
     });
-    // eslint-disable-next-line no-console
     console.log(`[perf] startSessionFromPlan（6 动作 × 4 组 = 24 组，10,000 组历史）: ${elapsedMs.toFixed(3)} ms`);
     expect(elapsedMs).toBeLessThanOrEqual(START_SESSION_LIMIT_MS);
   });

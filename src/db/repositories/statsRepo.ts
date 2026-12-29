@@ -90,13 +90,13 @@ const SET_DURATION_SQL = `CASE WHEN e.tracking_type = 'duration'
 /**
  * 单组「次数」口径 SQL（图表 / PR 用，单侧动作为每侧次数）：
  * 与 src/domain/stats.ts 的 getSetWorkingReps 完全一致：
- * 优先取 reps；未填 reps 且为单侧动作时回落到左右侧次数的较大值。
+ * 单侧动作且填了左右侧次数时优先取左右侧较大值，否则取 reps。
  */
 const WORKING_REPS_SQL = `(
   CASE
-    WHEN ws.reps IS NOT NULL THEN ws.reps
     WHEN e.is_unilateral = 1 AND (ws.reps_left IS NOT NULL OR ws.reps_right IS NOT NULL)
       THEN MAX(COALESCE(ws.reps_left, 0), COALESCE(ws.reps_right, 0))
+    WHEN ws.reps IS NOT NULL THEN ws.reps
     ELSE NULL
   END
 )`;
@@ -289,10 +289,14 @@ export async function getMonthlyCalendar(
        COUNT(ws.id) AS working_set_count,
        COALESCE(ROUND(SUM(${SET_VOLUME_SQL}), 2), 0) AS total_volume_kg,
        COALESCE(SUM(${SET_DURATION_SQL}), 0) AS total_duration_seconds,
-       GROUP_CONCAT(
-         COALESCE(NULLIF(TRIM(ms.title), ''), '空白训练'),
-         CHAR(31)
-       ) AS summary_titles_raw,
+       COALESCE((
+         SELECT GROUP_CONCAT(
+           COALESCE(NULLIF(TRIM(ms2.title), ''), '空白训练'),
+           CHAR(31)
+         )
+         FROM month_sessions ms2
+         WHERE ms2.local_date = ms.local_date
+       ), '') AS summary_titles_raw,
        COALESCE((
          SELECT GROUP_CONCAT(dm.muscle_group || ':' || dm.cnt, CHAR(30))
          FROM day_muscle dm

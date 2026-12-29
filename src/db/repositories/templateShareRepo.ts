@@ -10,7 +10,7 @@ import {
   type PlanTemplateWeekType,
 } from '../../domain/templateShare';
 import type { MuscleGroup, TrackingType } from '../../types/domain';
-import { getDatabase } from '../database';
+import { getDatabase, withTransactionAsync } from '../database';
 import { newId, nowIso } from '../ids';
 import { BUILTIN_WEEK_TYPES } from '../schema';
 
@@ -298,10 +298,7 @@ export async function importPlanTemplate(
       ? overridePlanName.trim()
       : null;
   const planName = overridden ?? normalized.plan.name;
-  const database = db ?? (await getDatabase());
-
-  let newPlanId = '';
-  await database.withTransactionAsync(async () => {
+  const run = async (database: SQLiteDatabase): Promise<string> => {
     const timestamp = nowIso();
 
     const localExerciseRows = await database.getAllAsync<{
@@ -507,8 +504,17 @@ export async function importPlanTemplate(
       }
     }
 
-    newPlanId = planId;
-  });
+    return planId;
+  };
+
+  let newPlanId = '';
+  if (db) {
+    await db.withTransactionAsync(async () => {
+      newPlanId = await run(db);
+    });
+  } else {
+    newPlanId = await withTransactionAsync(run);
+  }
 
   if (!newPlanId) {
     throw new Error('模板导入事务未产生新训练计划');

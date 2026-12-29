@@ -39,6 +39,7 @@ import {
   formatClock,
   formatKg,
   formatSessionDate,
+  formatWeightOrBodyweight,
   trackingTypeLabel,
   type MuscleFilter,
 } from '../../src/ui/format';
@@ -117,7 +118,7 @@ function prSummaryText(prs: ExercisePRs, trackingType: TrackingType): string {
   }
 
   if (prs.maxWeight) {
-    return `最大重量 ${formatKg(prs.maxWeight.weightKg)} kg · ${formatSessionDate(
+    return `最大重量 ${formatWeightOrBodyweight(prs.maxWeight.weightKg)} · ${formatSessionDate(
       prs.maxWeight.localDate
     )}`;
   }
@@ -176,26 +177,6 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
   );
 }
 
-function SummaryStat({
-  label,
-  value,
-  unit,
-}: {
-  label: string;
-  value: string;
-  unit: string;
-}) {
-  return (
-    <View style={styles.summaryStat}>
-      <Text style={styles.summaryLabel}>{label}</Text>
-      <Text style={styles.summaryValue} numberOfLines={1}>
-        {value}
-        <Text style={styles.summaryUnit}> {unit}</Text>
-      </Text>
-    </View>
-  );
-}
-
 /**
  * 统计页：训练日历（按月聚合 + 选中日期训练日志卡片）与动作曲线列表。
  * 页面只读本地 SQLite；断网、未登录、服务端停机时仍可完整使用。
@@ -214,7 +195,9 @@ export function StatsScreenContent({
   const swatchSize = Math.max(22, rs(23));
 
   const [activeTab, setActiveTab] = useState<StatsTab>('calendar');
-  const todayDate = useMemo(() => toLocalDateString(new Date()), []);
+  const [todayDate, setTodayDate] = useState(() => toLocalDateString(new Date()));
+  const todayDateRef = useRef(todayDate);
+  todayDateRef.current = todayDate;
   const [visibleMonth, setVisibleMonth] = useState(() => todayDate.slice(0, 7));
   const [selectedDate, setSelectedDate] = useState<string>(todayDate);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -234,9 +217,19 @@ export function StatsScreenContent({
     Record<string, boolean>
   >({});
 
-  // 从训练日志复盘或动作详情返回时刷新，首次聚焦不重复加载
+  // 从训练日志复盘或动作详情返回时刷新（并感知跨零点日期变化），首次聚焦不重复加载
   useFocusEffect(
     useCallback(() => {
+      const latestToday = toLocalDateString(new Date());
+      if (latestToday !== todayDateRef.current) {
+        const prevToday = todayDateRef.current;
+        todayDateRef.current = latestToday;
+        setTodayDate(latestToday);
+        setSelectedDate((current) => (current === prevToday ? latestToday : current));
+        setVisibleMonth((current) =>
+          current === prevToday.slice(0, 7) ? latestToday.slice(0, 7) : current
+        );
+      }
       if (!mountedRef.current) {
         mountedRef.current = true;
         return;
@@ -434,7 +427,10 @@ export function StatsScreenContent({
 
   const goToday = () => {
     const today = toLocalDateString(new Date());
+    todayDateRef.current = today;
+    setTodayDate(today);
     setVisibleMonth(today.slice(0, 7));
+    setSelectedDate(today);
   };
 
   const monthTitle = `${monthGrid.year}年${String(monthGrid.month).padStart(2, '0')}月`;
@@ -1020,39 +1016,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.accent,
   },
-  summaryCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  summaryStat: {
-    flex: 1,
-  },
-  summaryLabel: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  summaryValue: {
-    marginTop: 2,
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: colors.text,
-    fontVariant: ['tabular-nums'],
-  },
-  summaryUnit: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.textMuted,
-  },
   summaryStrip: {
     marginHorizontal: spacing.xs,
     paddingVertical: spacing.xs + 2,
@@ -1206,146 +1169,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.md,
-  },
-  daySection: {
-    gap: spacing.sm,
-  },
-  dayHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
-  },
-  dayDateTitle: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 20,
-    lineHeight: 26,
-    fontWeight: '800',
-    color: colors.text,
-  },
-  dayCountLabel: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: colors.textMuted,
-    fontVariant: ['tabular-nums'],
-  },
-  sessionList: {
-    gap: spacing.md,
-  },
-  sessionCard: {
-    padding: spacing.lg,
-    borderRadius: radius.xl,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    gap: spacing.md,
-  },
-  sessionCardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  sessionTitle: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 19,
-    lineHeight: 26,
-    fontWeight: '800',
-    color: colors.text,
-  },
-  sessionTags: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.xs,
-  },
-  sessionPill: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceMuted,
-  },
-  sessionPillActive: {
-    backgroundColor: colors.warmupSoft,
-  },
-  sessionPillAccent: {
-    backgroundColor: colors.accentSoft,
-  },
-  sessionPillLabel: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: colors.textMuted,
-  },
-  sessionPillLabelActive: {
-    color: colors.warmup,
-  },
-  sessionPillLabelAccent: {
-    color: colors.accent,
-  },
-  sessionMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.lg,
-  },
-  sessionMeta: {
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: '700',
-    color: colors.text,
-    fontVariant: ['tabular-nums'],
-  },
-  sessionDuration: {
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: '700',
-    color: colors.text,
-    fontVariant: ['tabular-nums'],
-  },
-  muscleTagsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
-  muscleTagsLabel: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: colors.textMuted,
-  },
-  muscleTags: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.xs,
-  },
-  musclePill: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  musclePillLabel: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: colors.accent,
-  },
-  reviewBar: {
-    minHeight: 48,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  reviewHint: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: colors.surface,
-    textAlign: 'center',
   },
   exercisesRoot: {
     flex: 1,

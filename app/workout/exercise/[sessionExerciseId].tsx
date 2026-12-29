@@ -14,7 +14,10 @@ import {
 } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { evaluateProgressionHint } from '../../../src/domain/plan';
+import {
+  evaluateProgressionHint,
+  pickCurrentWorkingWeightKg,
+} from '../../../src/domain/plan';
 import { findNextUncompletedSetForExercise } from '../../../src/domain/workout';
 import { useWorkoutStore } from '../../../src/store/workoutStore';
 import type { Exercise, WorkoutSet } from '../../../src/types/domain';
@@ -50,35 +53,6 @@ function visibleSortedSets(
         left.setIndex - right.setIndex ||
         left.createdAt.localeCompare(right.createdAt)
     );
-}
-
-/** 当前组里已填的最大负重（含未完成组，使减脂期调低重量时能实时提示） */
-function pickCurrentWorkingWeightKg(
-  sets: readonly WorkoutSet[],
-  exercise: Exercise
-): number | null {
-  if (exercise.trackingType === 'duration') {
-    return null;
-  }
-  const isAssist = exercise.trackingType === 'assist_reps';
-  let weighted: number | null = null;
-  let fallback: number | null = null;
-  for (const set of sets) {
-    if (set.deletedAt || set.setType !== 'normal') {
-      continue;
-    }
-    const value = isAssist ? set.assistWeightKg : set.weightKg;
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      continue;
-    }
-    // 已完成的正式组优先，保证与渐进提示口径一致；没有已完成组时回落到已填的最大值
-    if (set.isCompleted) {
-      weighted = weighted == null ? value : Math.max(weighted, value);
-    } else {
-      fallback = fallback == null ? value : Math.max(fallback, value);
-    }
-  }
-  return weighted ?? fallback;
 }
 
 /**
@@ -193,6 +167,18 @@ export default function SessionExerciseScreen() {
     routeSessionId != null &&
     activeSession?.id !== routeSessionId &&
     resolvedSessionId !== routeSessionId;
+
+  const goBackToSession = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    if (activeSession?.id) {
+      router.replace(`/workout/${activeSession.id}`);
+      return;
+    }
+    router.replace('/(tabs)');
+  }, [activeSession?.id, router]);
 
   const exerciseById = useMemo(() => {
     const map = new Map<string, Exercise>();
@@ -442,7 +428,7 @@ export default function SessionExerciseScreen() {
   if (!initialized || waitingForSession) {
     return (
       <Screen>
-        <TopBar title="动作记录" onBack={() => router.back()} />
+        <TopBar title="动作记录" onBack={goBackToSession} />
         <View style={styles.center}>
           <ActivityIndicator color={colors.accent} />
           <Text style={styles.loadingLabel}>正在恢复训练日志…</Text>
@@ -454,14 +440,14 @@ export default function SessionExerciseScreen() {
   if (!sessionExercise || !exercise) {
     return (
       <Screen>
-        <TopBar title="动作记录" onBack={() => router.back()} />
+        <TopBar title="动作记录" onBack={goBackToSession} />
         <EmptyState
           title="没有找到这个动作"
           body="它可能已不在当前训练日志中，请返回动作清单重新选择。"
           action={
             <PrimaryButton
               label="返回动作清单"
-              onPress={() => router.back()}
+              onPress={goBackToSession}
             />
           }
         />
@@ -555,7 +541,7 @@ export default function SessionExerciseScreen() {
       if (firstUncompletedSetId) {
         setExpandedSetId(firstUncompletedSetId);
       } else {
-        router.back();
+        goBackToSession();
       }
       return;
     }
@@ -593,7 +579,7 @@ export default function SessionExerciseScreen() {
         subtitle={`${exercise.muscleGroup} · ${trackingTypeLabel(
           exercise.trackingType
         )}`}
-        onBack={() => router.back()}
+        onBack={goBackToSession}
       />
       <ScrollView
         style={styles.scroll}
@@ -808,7 +794,7 @@ export default function SessionExerciseScreen() {
         onClose={() => setRestModalVisible(false)}
         onReturnToExerciseList={() => {
           setRestModalVisible(false);
-          router.back();
+          goBackToSession();
         }}
         allExercisesCompleted={allExercisesCompleted}
         nextSet={nextSet}

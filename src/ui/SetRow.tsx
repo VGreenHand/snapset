@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Exercise, WorkoutSet } from '../types/domain';
@@ -154,8 +154,23 @@ export function SetRow({
       : Math.max(0, Math.round((timerNow - timerStartedAt) / 1000));
   const durationSeconds = liveSeconds ?? set.durationSeconds ?? 0;
 
-  // 自重 / 负重本地态：仅由用户切换或初始负重为 0 时决定，负重态临时清成 0 不跳走
+  // 自重 / 负重本地态：仅由用户切换或初始负重为 0 时决定，负重态临时清成 0 不跳走；
+  // 外部更新（如第 1 组完成后自动跟随到第 2 组）同步刷新开关状态。
   const [isBodyweight, setIsBodyweight] = useState(set.weightKg === 0);
+  const prevWeightKgRef = useRef<number | null>(set.weightKg);
+
+  useEffect(() => {
+    const prev = prevWeightKgRef.current;
+    if (prev === set.weightKg) {
+      return;
+    }
+    prevWeightKgRef.current = set.weightKg;
+    if (set.weightKg != null && set.weightKg > 0) {
+      setIsBodyweight(false);
+    } else if (set.weightKg === 0 && (!isExpanded || prev == null)) {
+      setIsBodyweight(true);
+    }
+  }, [isExpanded, set.weightKg]);
 
   const handleCompletePress = () => {
     if (readOnly || set.isCompleted) {

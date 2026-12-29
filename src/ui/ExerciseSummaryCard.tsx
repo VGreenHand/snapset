@@ -1,6 +1,9 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { evaluateProgressionHint } from '../domain/plan';
+import {
+  evaluateProgressionHint,
+  pickCurrentWorkingWeightKg,
+} from '../domain/plan';
 import type {
   Exercise,
   ExerciseInheritanceContext,
@@ -14,34 +17,6 @@ import { useResponsive } from './responsive';
 import { colors, radius, shadows, spacing } from './theme';
 
 const EMPTY_SETS: readonly WorkoutSet[] = [];
-
-/** 当前训练组里已填的最大负重（含未完成组，使减脂期调低重量时能实时提示） */
-function pickCurrentWorkingWeightKg(
-  sets: readonly WorkoutSet[],
-  exercise: Exercise
-): number | null {
-  if (exercise.trackingType === 'duration') {
-    return null;
-  }
-  const isAssist = exercise.trackingType === 'assist_reps';
-  let weighted: number | null = null;
-  let fallback: number | null = null;
-  for (const set of sets) {
-    if (set.deletedAt || set.setType !== 'normal') {
-      continue;
-    }
-    const value = isAssist ? set.assistWeightKg : set.weightKg;
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      continue;
-    }
-    if (set.isCompleted) {
-      weighted = weighted == null ? value : Math.max(weighted, value);
-    } else {
-      fallback = fallback == null ? value : Math.max(fallback, value);
-    }
-  }
-  return weighted ?? fallback;
-}
 
 /**
  * 一级今日动作清单卡片：只展示动作摘要，不原地展开训练组。

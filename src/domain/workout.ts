@@ -120,7 +120,7 @@ export function calculateSessionStats(items: readonly SessionStatsItem[]): Sessi
     stats.normalSetCount += 1;
     stats.totalVolumeKg += calculateSetVolume(set, exercise);
 
-    if (!set.isCompleted || exercise.trackingType !== 'weight_reps' || set.weightKg == null) {
+    if (exercise.trackingType !== 'weight_reps' || set.weightKg == null) {
       continue;
     }
     const previous = stats.maxWeightByExercise[set.exerciseId];

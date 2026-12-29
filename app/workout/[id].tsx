@@ -30,7 +30,7 @@ import {
 } from '../../src/db/repositories/sessionRepo';
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
-import type { Exercise, WorkoutSet } from '../../src/types/domain';
+import type { Exercise } from '../../src/types/domain';
 import {
   ExercisePickerSheet,
   type CreateExerciseInput,
@@ -47,7 +47,6 @@ import {
   PrimaryButton,
   Screen,
   StatBlock,
-  Tag,
   TopBar,
 } from '../../src/ui/components';
 import { formatKg, formatSessionDate } from '../../src/ui/format';
@@ -141,6 +140,7 @@ export default function WorkoutScreen() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [deletingHistory, setDeletingHistory] = useState(false);
+  const [leavingActiveSession, setLeavingActiveSession] = useState(false);
   const createAttemptedRef = useRef(false);
   const bypassAutoDiscardRef = useRef(false);
   const autoDiscardingRef = useRef(false);
@@ -149,10 +149,19 @@ export default function WorkoutScreen() {
     void bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (routeId != null && activeSession?.id === routeId) {
+      setLeavingActiveSession(false);
+    }
+  }, [activeSession?.id, routeId]);
+
   // 路由 id 不是进行中的训练日志时，按 id 读取历史 / 已完成日志的只读复盘，
-  // 绝不清空或覆盖 activeSession。
+  // 绝不清空或覆盖 activeSession。离开进行中训练的过渡态不翻转进入历史复盘，避免触发无意义查库。
   const historyMode =
-    initialized && routeId != null && activeSession?.id !== routeId;
+    initialized &&
+    !leavingActiveSession &&
+    routeId != null &&
+    activeSession?.id !== routeId;
 
   const activeWorkoutView =
     initialized && !historyMode && activeSession != null;
@@ -217,6 +226,7 @@ export default function WorkoutScreen() {
         return;
       }
       autoDiscardingRef.current = true;
+      setLeavingActiveSession(true);
       void (async () => {
         try {
           await discardActiveWorkout();
@@ -242,6 +252,7 @@ export default function WorkoutScreen() {
       return;
     }
     autoDiscardingRef.current = true;
+    setLeavingActiveSession(true);
     void (async () => {
       try {
         await discardActiveWorkout();
@@ -533,12 +544,14 @@ export default function WorkoutScreen() {
       return;
     }
     setFinishing(true);
+    setLeavingActiveSession(true);
     try {
       await finishWorkout();
       bypassAutoDiscardRef.current = true;
       disablePreventRemove();
       router.replace('/');
     } catch {
+      setLeavingActiveSession(false);
       Alert.alert('操作失败', '结束训练失败，请重试。');
     } finally {
       setFinishing(false);
@@ -550,12 +563,14 @@ export default function WorkoutScreen() {
       return;
     }
     setDiscarding(true);
+    setLeavingActiveSession(true);
     try {
       await discardActiveWorkout();
       bypassAutoDiscardRef.current = true;
       disablePreventRemove();
       router.replace('/');
     } catch {
+      setLeavingActiveSession(false);
       Alert.alert('操作失败', '放弃训练失败，请重试。');
     } finally {
       setDiscarding(false);

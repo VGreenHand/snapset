@@ -230,7 +230,7 @@ export function createTestSqliteDb(options: CreateTestSqliteDbOptions = {}): Nod
   }
   const DatabaseSync = loadNodeDatabaseSync();
   const database = new DatabaseSync(':memory:');
-  const name = options.name ?? 'snapset-test.db';
+  void options.name;
 
   // 显式计数：兼容旧版嵌入 SQLite 没有 `isTransaction` 字段的情况
   let depth = 0;

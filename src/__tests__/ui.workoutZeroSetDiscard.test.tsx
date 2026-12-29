@@ -64,6 +64,7 @@ jest.mock('../db/repositories/sessionRepo', () => ({
 }));
 
 import WorkoutSessionScreen from '../../app/workout/[id]';
+import { getSessionReview } from '../db/repositories/sessionRepo';
 import { useWorkoutStore } from '../store/workoutStore';
 
 describe('UI 回归：workout/[id] 0 组返回自动静默放弃训练', () => {
@@ -82,7 +83,13 @@ describe('UI 回归：workout/[id] 0 组返回自动静默放弃训练', () => {
   });
 
   const setupStore = (isCompleted: boolean) => {
-    const discardWorkout = jest.fn(async () => undefined);
+    const discardWorkout = jest.fn(async () => {
+      useWorkoutStore.setState({
+        activeSession: null,
+        sessionExercises: [],
+        setsBySessionExercise: {},
+      });
+    });
     resetWorkoutStore({
       initialized: true,
       activeSession: session,
@@ -140,6 +147,7 @@ describe('UI 回归：workout/[id] 0 组返回自动静默放弃训练', () => {
       expect(mockDisablePreventRemove).toHaveBeenCalled();
       expect(mockRouter.back).toHaveBeenCalledTimes(1);
     });
+    expect(getSessionReview).not.toHaveBeenCalled();
     expect(alertSpy).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
@@ -160,6 +168,7 @@ describe('UI 回归：workout/[id] 0 组返回自动静默放弃训练', () => {
       expect(discardActiveWorkout).toHaveBeenCalledTimes(1);
       expect(repeat).toHaveBeenCalledTimes(1);
     });
+    expect(getSessionReview).not.toHaveBeenCalled();
     expect(alertSpy).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });

@@ -143,8 +143,7 @@ export function ImportTemplateSheet({
     setImportError(null);
     try {
       const newPlanId = await importPlanTemplate(undefined, importTemplate, name);
-      useWorkoutStore.setState({ initialized: false });
-      await useWorkoutStore.getState().bootstrap();
+      await useWorkoutStore.getState().reloadFromDatabase();
       onClose();
       onImported(newPlanId);
     } catch (error) {

@@ -44,6 +44,33 @@ export function formatKg(value: number | null | undefined): string {
   return fraction ? `${sign}${grouped}.${fraction}` : `${sign}${grouped}`;
 }
 
+/** 重量或自重文案：weightKg === 0 返回「自重」，其余带 kg 单位 */
+export function formatWeightOrBodyweight(
+  weightKg: number,
+  compact: boolean = false
+): string {
+  if (weightKg === 0) {
+    return '自重';
+  }
+  return compact ? `${formatKg(weightKg)}kg` : `${formatKg(weightKg)} kg`;
+}
+
+const DEFAULT_MAX_PREVIEW_EXERCISES = 5;
+
+/** 动作名称清单摘要：超过上限展示前 N 个 + 等 M 个动作 */
+export function formatExercisePreview(
+  names: readonly string[],
+  maxCount: number = DEFAULT_MAX_PREVIEW_EXERCISES
+): string {
+  if (names.length === 0) {
+    return '';
+  }
+  if (names.length <= maxCount) {
+    return names.join(' · ');
+  }
+  return `${names.slice(0, maxCount).join(' · ')} 等 ${names.length} 个动作`;
+}
+
 /** mm:ss；剩余倒计时与手动计时共用 */
 export function formatClock(totalSeconds: number | null | undefined): string {
   const safe =
@@ -54,8 +81,6 @@ export function formatClock(totalSeconds: number | null | undefined): string {
   const seconds = safe % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
-
-export const formatRestClock = formatClock;
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 

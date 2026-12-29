@@ -516,7 +516,30 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
     },
 
     updateSetFields: async (setId, patch) => {
-      const updated = await updateSet(setId, patch);
+      const existing = findSet(get().setsBySessionExercise, setId);
+      const exercise = existing
+        ? get().exercises.find((item) => item.id === existing.exerciseId)
+        : undefined;
+      let effectivePatch = patch;
+      if (
+        existing &&
+        exercise?.isUnilateral &&
+        exercise.trackingType !== 'duration' &&
+        patch.reps === undefined &&
+        (patch.repsLeft !== undefined || patch.repsRight !== undefined)
+      ) {
+        const nextLeft =
+          patch.repsLeft !== undefined ? patch.repsLeft : existing.repsLeft;
+        const nextRight =
+          patch.repsRight !== undefined ? patch.repsRight : existing.repsRight;
+        const derivedReps =
+          nextLeft != null || nextRight != null
+            ? Math.max(nextLeft ?? 0, nextRight ?? 0)
+            : null;
+        effectivePatch = { ...patch, reps: derivedReps };
+      }
+
+      const updated = await updateSet(setId, effectivePatch);
       if (updated) {
         // 按字段粒度记录手改：后续正式组完成时只覆盖未被手改过的字段（空值仍补齐）。
         if (patch.weightKg !== undefined || patch.assistWeightKg !== undefined) {
@@ -586,28 +609,71 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
         // 当前组完成 + 同动作后续正式组字段级跟随先做纯函数判定，再合并进单次 SQLite 事务，
         // 避免多次事务往返拖慢倒计时起跳。
         // 仅正式组触发跟随；绝不改写 targetReps；用户手动改过的非空字段保留原值。
+        const allSessionSets = Object.values(get().setsBySessionExercise).flat();
+        const setById = new Map(allSessionSets.map((item) => [item.id, item]));
         const completedDraft: WorkoutSet = { ...existing, isCompleted: true };
         const followForwardUpdates = exercise
           ? computeFollowForwardUpdates({
               completedSet: completedDraft,
               trackingType: exercise.trackingType,
               isUnilateral: exercise.isUnilateral,
-              sets: Object.values(get().setsBySessionExercise).flat(),
+              sets: allSessionSets,
               manuallyEditedFields: manuallyEditedFieldsBySetId,
             })
           : [];
+        const selfPatch: SetUpdate = { isCompleted: true };
+        if (
+          exercise?.isUnilateral &&
+          exercise.trackingType !== 'duration' &&
+          (existing.repsLeft != null || existing.repsRight != null)
+        ) {
+          const selfDerivedReps = Math.max(
+            existing.repsLeft ?? 0,
+            existing.repsRight ?? 0
+          );
+          if (existing.reps !== selfDerivedReps) {
+            selfPatch.reps = selfDerivedReps;
+          }
+        }
         const batchUpdates: SetBatchUpdate[] = [
-          { id: setId, patch: { isCompleted: true } },
-          ...followForwardUpdates.map((update) => ({
-            id: update.setId,
-            patch: update.patch as SetUpdate,
-          })),
+          { id: setId, patch: selfPatch },
+          ...followForwardUpdates.map((update) => {
+            const patch: SetUpdate = { ...(update.patch as SetUpdate) };
+            if (
+              exercise?.isUnilateral &&
+              exercise.trackingType !== 'duration' &&
+              patch.reps === undefined &&
+              (patch.repsLeft !== undefined || patch.repsRight !== undefined)
+            ) {
+              const targetSet = setById.get(update.setId);
+              const nextLeft =
+                patch.repsLeft !== undefined
+                  ? patch.repsLeft
+                  : targetSet?.repsLeft ?? null;
+              const nextRight =
+                patch.repsRight !== undefined
+                  ? patch.repsRight
+                  : targetSet?.repsRight ?? null;
+              patch.reps =
+                nextLeft != null || nextRight != null
+                  ? Math.max(nextLeft ?? 0, nextRight ?? 0)
+                  : null;
+            }
+            return {
+              id: update.setId,
+              patch,
+            };
+          }),
         ];
 
         const savedSets = await updateSetsBatch(batchUpdates);
         const completed = savedSets.find((set) => set.id === setId) ?? null;
         if (!completed) {
           return null;
+        }
+        // 异步落盘期间若训练已结束或放弃，立即中止后续倒计时、通知调度与续组，防止幽灵倒计时或抛错
+        if (get().activeSession?.id !== session.id) {
+          return completed;
         }
         const syncedSets = savedSets.filter((set) => set.id !== setId);
         const syncedIds = new Set(syncedSets.map((set) => set.id));
@@ -668,6 +734,21 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
           restSeconds,
           followedFieldCount,
         });
+
+        // 落盘与写日志期间若训练已结束或切换，清理残留倒计时与通知并跳过续组
+        if (get().activeSession?.id !== session.id) {
+          if (get().restEndTimestampMs === restEndTimestampMs) {
+            set({
+              restEndTimestampMs: null,
+              restStartTimestamp: null,
+              restSessionExerciseId: null,
+              remainingRestSeconds: 0,
+            });
+          }
+          await clearRestTimerState();
+          void cancelRestNotification({ restEndTimestampMs });
+          return completed;
+        }
 
         // 该动作已无未完成组时，按目标组数决定是否自动追加下一组正式组：
         // 空白开练（无 targetSets）始终续组；有计划目标时仅当未删正式组数不足才补组，

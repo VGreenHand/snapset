@@ -6,15 +6,16 @@ import {
   getWeekTypePreset,
 } from '../../domain/plan';
 import type {
+  MuscleGroup,
   Plan,
   PlanDetail,
   PlanExercise,
   PlanExerciseItem,
   PlanExerciseTarget,
 } from '../../types/domain';
-import { getDatabase, withTransactionAsync } from '../database';
+import { getDatabase, runSerializedDbWrite, withTransactionAsync } from '../database';
 import { newId, nowIso } from '../ids';
-import { BUILTIN_WEEK_TYPES, WEEK_TYPE_IDS } from '../schema';
+import { BUILTIN_WEEK_TYPES } from '../schema';
 import { getExerciseById, listExercisesByIds } from './exerciseRepo';
 
 export interface PlanRow {
@@ -295,33 +296,39 @@ export async function updatePlan(
   patch: PlanUpdate,
   db?: SQLiteDatabase
 ): Promise<Plan | null> {
-  const database = db ?? (await getDatabase());
-  const assignments: string[] = [];
-  const params: (string | number | null)[] = [];
+  const run = async (database: SQLiteDatabase): Promise<Plan | null> => {
+    const assignments: string[] = [];
+    const params: (string | number | null)[] = [];
 
-  for (const key of Object.keys(patch) as (keyof PlanUpdate)[]) {
-    const value = patch[key];
-    if (value === undefined) {
-      continue;
+    for (const key of Object.keys(patch) as (keyof PlanUpdate)[]) {
+      const value = patch[key];
+      if (value === undefined) {
+        continue;
+      }
+      assignments.push(`${PLAN_UPDATE_COLUMNS[key]} = ?`);
+      if (typeof value === 'boolean') {
+        params.push(value ? 1 : 0);
+      } else {
+        params.push(value);
+      }
     }
-    assignments.push(`${PLAN_UPDATE_COLUMNS[key]} = ?`);
-    if (typeof value === 'boolean') {
-      params.push(value ? 1 : 0);
-    } else {
-      params.push(value);
+
+    if (assignments.length > 0) {
+      assignments.push('updated_at = ?');
+      params.push(nowIso(), planId);
+      await database.runAsync(
+        `UPDATE plans SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`,
+        params
+      );
     }
-  }
 
-  if (assignments.length > 0) {
-    assignments.push('updated_at = ?');
-    params.push(nowIso(), planId);
-    await database.runAsync(
-      `UPDATE plans SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`,
-      params
-    );
-  }
+    return getPlanById(planId, database);
+  };
 
-  return getPlanById(planId, database);
+  if (db) {
+    return run(db);
+  }
+  return runSerializedDbWrite(run);
 }
 
 /** 软删除：只写墓碑，同步层仍可感知删除；同时软删除动作清单及其正交目标 */
@@ -612,4 +619,70 @@ export async function upsertPlanExerciseTarget(
     return run(db);
   }
   return withTransactionAsync(run);
+}
+
+/** 计划列表页摘要条目（仅含动作 id / 名称 / 肌群，不查正交目标矩阵） */
+export interface PlanExerciseSummaryItem {
+  exerciseId: string;
+  exerciseName: string;
+  muscleGroup: MuscleGroup;
+}
+
+interface PlanExerciseSummarySqlRow {
+  plan_id: string;
+  exercise_id: string;
+  exercise_name: string;
+  muscle_group: MuscleGroup;
+}
+
+/**
+ * 批量读取多个训练计划的动作名称与肌群摘要（按 plan_exercises.position 升序），
+ * 单条 SQL 联表查询替代 N+1 逐计划 loadPlanDetail。
+ */
+export async function listPlanExerciseSummaries(
+  planIds: readonly string[],
+  db?: SQLiteDatabase
+): Promise<Record<string, PlanExerciseSummaryItem[]>> {
+  const uniqueIds = Array.from(
+    new Set(planIds.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+  const result: Record<string, PlanExerciseSummaryItem[]> = {};
+  for (const id of uniqueIds) {
+    result[id] = [];
+  }
+  if (uniqueIds.length === 0) {
+    return result;
+  }
+
+  const database = db ?? (await getDatabase());
+  const CHUNK_SIZE = 500;
+  for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = await database.getAllAsync<PlanExerciseSummarySqlRow>(
+      `SELECT
+         pe.plan_id AS plan_id,
+         pe.exercise_id AS exercise_id,
+         e.name AS exercise_name,
+         e.muscle_group AS muscle_group
+       FROM plan_exercises pe
+       JOIN exercises e ON e.id = pe.exercise_id
+       WHERE pe.deleted_at IS NULL
+         AND e.deleted_at IS NULL
+         AND pe.plan_id IN (${placeholders})
+       ORDER BY pe.plan_id ASC, pe.position ASC, pe.created_at ASC, pe.id ASC`,
+      chunk
+    );
+    for (const row of rows) {
+      const list = result[row.plan_id];
+      if (list) {
+        list.push({
+          exerciseId: row.exercise_id,
+          exerciseName: row.exercise_name,
+          muscleGroup: row.muscle_group,
+        });
+      }
+    }
+  }
+  return result;
 }

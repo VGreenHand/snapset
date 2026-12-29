@@ -3,10 +3,11 @@
  * 覆盖 docs/PLAN.md §4.3 M2 DoD #1 / #2 / #3。
  */
 import { WEEK_TYPE_IDS } from '../db/schema';
-import { getPlanWithDetails, reorderPlanExercises } from '../db/repositories/planRepo';
 import {
-  createPlan,
   addPlanExercise,
+  createPlan,
+  getPlanWithDetails,
+  reorderPlanExercises,
   upsertPlanExerciseTarget,
 } from '../db/repositories/planRepo';
 import { listSetsBySession } from '../db/repositories/setRepo';
@@ -396,7 +397,7 @@ describe('M2 DoD #3：开练后临时改目标组次 + 加动作并完成，模�
     expect(updated?.restSeconds).toBe(180);
 
     // 3) 当天加一个计划外动作（哑铃卧推 3×10）并完成全部组
-    const addedSessionExercise = await addSessionExerciseRow(db, sessionId, SEED_EXERCISE_IDS.dumbbellPress, 3);
+    await addSessionExerciseRow(db, sessionId, SEED_EXERCISE_IDS.dumbbellPress, 3);
     const allSessionExercises = await listSessionExercises(sessionId, db);
     expect(allSessionExercises.map((item) => item.exerciseId)).toEqual([
       SEED_EXERCISE_IDS.benchPress,

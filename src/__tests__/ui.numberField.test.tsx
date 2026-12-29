@@ -8,7 +8,7 @@ jest.mock('../services/restTimer', () => ({
 
 import './helpers/uiTestHelper';
 
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 import React from 'react';
 
 import { NumberField } from '../ui/components';
