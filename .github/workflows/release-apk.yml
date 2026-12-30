@@ -175,6 +175,11 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download all APK artifacts
         uses: actions/download-artifact@v4
         with:
@@ -182,9 +187,46 @@ jobs:
           merge-multiple: true
 
       - name: Generate release body
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            const tag = process.env.RELEASE_TAG;
+            let notes = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const lines = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n").split("\n");
+              const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const startRe = new RegExp(`^##\\s+${escaped}(?:$|\\s|—|-|（|\\()`);
+              const startIdx = lines.findIndex((l) => startRe.test(l));
+              if (startIdx !== -1) {
+                const body = [];
+                for (let i = startIdx + 1; i < lines.length; i++) {
+                  if (/^##\s+/.test(lines[i])) break;
+                  body.push(lines[i]);
+                }
+                notes = body.join("\n").trim();
+              }
+            }
+            if (!notes) {
+              let range = `${tag} -n 20`;
+              try {
+                const prev = execFileSync("git", ["describe", "--tags", "--abbrev=0", "--match", "v*", `${tag}^`], { encoding: "utf8" }).trim();
+                if (prev) range = `${prev}..${tag}`;
+              } catch {}
+              const args = range.includes("..")
+                ? ["log", range, "--no-merges", "--pretty=format:- %s (%h)"]
+                : ["log", tag, "-n", "20", "--no-merges", "--pretty=format:- %s (%h)"];
+              notes = execFileSync("git", args, { encoding: "utf8" }).trim();
+            }
+            fs.writeFileSync("release-notes.md", notes ? `## 更新内容\n\n${notes}\n\n` : "", "utf8");
+          '
           {
-            echo "Android Release APK（由 GitHub Actions 并行构建并通过 \`typecheck\` + Jest 单测）："
+            cat release-notes.md
+            echo "## 构建产物与校验"
+            echo ""
+            echo "Android Release APK（由 GitHub Actions 并行构建并通过 \`lint\` + \`typecheck\` + Jest 单测）："
             echo ""
             echo "- \`arm64-v8a\`：适用于绝大多数 Android 真机"
             echo "- \`x86_64\`：适用于 MuMu 等 x86_64 Android 模拟器自测"
