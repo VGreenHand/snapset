@@ -1157,13 +1157,13 @@ describe('M2 回归：formatLastPerformance 单侧标注与缺重量省略', () 
     expect(
       formatLastPerformance(noWeight, { trackingType: 'weight_reps', isUnilateral: true })
     ).toBe('上次：2×8(每侧)');
-    // 次数不一致且无重量：仅给组数
+    // 次数不一致且无重量：给组数与最高次数
     expect(
       formatLastPerformance(
         [perf({ weightKg: null, reps: 8 }), perf({ weightKg: null, reps: 6 })],
         { trackingType: 'weight_reps' }
       )
-    ).toBe('上次：2组');
+    ).toBe('上次：2组（最高 8次）');
     // 助力 × 次数缺助力同样不显示 助力0kg
     expect(
       formatLastPerformance(

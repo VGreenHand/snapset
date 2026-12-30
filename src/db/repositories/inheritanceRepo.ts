@@ -56,8 +56,13 @@ interface InheritedWeightRow {
   assist_weight_kg: number | null;
 }
 
-interface OtherWeekTypeSetRow extends WorkoutSetRow {
+interface OtherWeekTypeSessionRow {
+  session_id: string;
   week_type_name: string | null;
+}
+
+interface OtherWeekTypeSetRow extends WorkoutSetRow {
+  session_target_reps: number | null;
 }
 
 interface SessionExerciseContextRow {
@@ -176,9 +181,82 @@ export async function queryInheritedWeight(
   };
 }
 
+interface RepresentativeCandidate {
+  set: WorkoutSet;
+  sessionTargetReps: number | null;
+  order: number;
+}
+
+/** 从最近一场已完成训练日志的已完成正式组中选出代表组（优先达标组，避免尾组力竭拉低参考） */
+function pickRepresentativeSet(
+  rows: readonly OtherWeekTypeSetRow[],
+  trackingType: ExerciseTrackingInfo['trackingType'],
+  isUnilateral: boolean
+): WorkoutSet {
+  const candidates: RepresentativeCandidate[] = rows.map((row, order) => ({
+    set: mapWorkoutSetRow(row),
+    sessionTargetReps: row.session_target_reps,
+    order,
+  }));
+
+  if (trackingType === 'duration') {
+    return candidates.reduce((best, item) => {
+      const bestDuration = best.set.durationSeconds ?? -Infinity;
+      const duration = item.set.durationSeconds ?? -Infinity;
+      return duration >= bestDuration ? item : best;
+    }).set;
+  }
+
+  const effectiveRepsOf = (item: RepresentativeCandidate): number | null => {
+    const { set } = item;
+    return isUnilateral && (set.repsLeft != null || set.repsRight != null)
+      ? Math.max(set.repsLeft ?? 0, set.repsRight ?? 0)
+      : set.reps;
+  };
+
+  const reachesTarget = (item: RepresentativeCandidate): boolean => {
+    const { set, sessionTargetReps } = item;
+    const target = set.targetReps ?? sessionTargetReps;
+    if (target == null || target <= 0) {
+      return false;
+    }
+    if (isUnilateral && set.repsLeft != null && set.repsRight != null) {
+      return set.repsLeft >= target && set.repsRight >= target;
+    }
+    const reps = effectiveRepsOf(item);
+    return reps != null && reps >= target;
+  };
+
+  const metTargets = candidates.filter(reachesTarget);
+  const pool = metTargets.length > 0 ? metTargets : candidates;
+
+  return pool.reduce((best, item) => {
+    if (trackingType === 'assist_reps') {
+      const bestAssist = best.set.assistWeightKg ?? Infinity;
+      const assist = item.set.assistWeightKg ?? Infinity;
+      if (assist !== bestAssist) {
+        return assist < bestAssist ? item : best;
+      }
+    } else {
+      const bestWeight = best.set.weightKg ?? -Infinity;
+      const weight = item.set.weightKg ?? -Infinity;
+      if (weight !== bestWeight) {
+        return weight > bestWeight ? item : best;
+      }
+    }
+    const bestReps = effectiveRepsOf(best) ?? -Infinity;
+    const reps = effectiveRepsOf(item) ?? -Infinity;
+    if (reps !== bestReps) {
+      return reps > bestReps ? item : best;
+    }
+    return item.order > best.order ? item : best;
+  }).set;
+}
+
 /**
  * 其他训练周类型最近记录的灰字提示（ADR 0001:16）：
- * 查询 `COALESCE(s.week_type_id, plain) != ?` 的最近一条已完成正式组，格式化返回
+ * 先定位 `COALESCE(s.week_type_id, plain) != ?` 最近一场已完成训练日志，再从该场全部已完成
+ * 正式组中选代表组（优先达标组，再按强度 / 最高次数择优，避免尾组力竭拉低参考），格式化返回
  * `其他周类型最近：力量周 5次 @ 80kg`（助力 / 计时对应文案）；负重 × 次数且负重为 0
  * 时返回 `其他周类型最近：力量周 5次 · 自重`，不显示 `@ 0kg`；无记录返回 null。
  */
@@ -200,8 +278,8 @@ export async function queryOtherWeekTypeHint(
     params.push(input.excludeSessionId);
   }
 
-  const row = await database.getFirstAsync<OtherWeekTypeSetRow>(
-    `SELECT ws.*, wt.name AS week_type_name
+  const sessionRow = await database.getFirstAsync<OtherWeekTypeSessionRow>(
+    `SELECT s.id AS session_id, wt.name AS week_type_name
      FROM workout_sets ws
      JOIN workout_sessions s ON s.id = ws.session_id
      LEFT JOIN week_types wt ON wt.id = s.week_type_id
@@ -212,17 +290,34 @@ export async function queryOtherWeekTypeHint(
        AND s.status = 'done'
        AND s.deleted_at IS NULL
        AND COALESCE(s.week_type_id, ?) != ?${excludeClause}
-     ORDER BY ws.completed_at DESC, ws.updated_at DESC
+     ORDER BY COALESCE(s.ended_at, s.started_at) DESC, ws.completed_at DESC, ws.updated_at DESC
      LIMIT 1`,
     params
   );
 
-  if (!row) {
+  if (!sessionRow) {
     return null;
   }
 
-  const set = mapWorkoutSetRow(row);
-  const weekTypeName = row.week_type_name ?? '不分周';
+  const rows = await database.getAllAsync<OtherWeekTypeSetRow>(
+    `SELECT ws.*, se.target_reps AS session_target_reps
+     FROM workout_sets ws
+     LEFT JOIN session_exercises se ON se.id = ws.session_exercise_id
+     WHERE ws.session_id = ?
+       AND ws.exercise_id = ?
+       AND ws.set_type = 'normal'
+       AND ws.is_completed = 1
+       AND ws.deleted_at IS NULL
+     ORDER BY ws.set_index ASC, ws.completed_at ASC`,
+    [sessionRow.session_id, exerciseId]
+  );
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const { trackingType, isUnilateral } = input.exercise;
+  const set = pickRepresentativeSet(rows, trackingType, isUnilateral);
+  const weekTypeName = sessionRow.week_type_name ?? '不分周';
 
   if (input.exercise.trackingType === 'duration') {
     return `其他周类型最近：${weekTypeName} ${set.durationSeconds ?? 0}s`;

@@ -380,12 +380,14 @@ function repsAtMaxWeight(
  * 动作旁灰字「上次实际执行情况」（ADR 0001:16）：
  * - 只统计未软删除、已完成、`setType === 'normal'` 的正式组；无则返回 null；
  * - 负重 × 次数：组次与重量完全一致时 `上次：3×3 @ 90kg`，
- *   所有组负重均为 0（自重）时 `上次：3×10 · 自重`（次数不一致时 `上次：3组 · 自重`），不显示 `@ 0kg`；
+ *   所有组负重均为 0（自重）时 `上次：3×10 · 自重`（次数不一致时 `上次：3组 · 自重（最高 10次）`，
+ *   最高次数为 0 时省略最高次数），不显示 `@ 0kg`；
  *   其余不一致场景 `上次：4组（最高 90kg × 3）`；
  * - 助力 × 次数：一致时 `上次：3×6 @ 助力10kg`，否则同样按最高重量汇总；
  * - 计时：一致时 `上次：3×60s`，否则 `上次：4组（最长 60s）`；
  * - 单侧动作在次数后标注 `(每侧)`：`上次：3×8(每侧) @ 20kg`；
- * - 所有组重量都缺失时省略 `@ 重量` 段，不显示 `@ 0kg`。
+ * - 所有组重量都缺失时省略 `@ 重量` 段，不显示 `@ 0kg`；次数不一致时汇总最高次数
+ *   `上次：3组（最高 10次）`（最高次数为 0 时仅给组数）。
  * 不一致场景的汇总文案只提最高重量与对应次数，不出现任何额外表述。
  */
 export function formatLastPerformance(
@@ -428,6 +430,10 @@ export function formatLastPerformance(
     if (allEqual(repsList)) {
       return `上次：${count}×${repsList[0]}${unilateralSuffix}`;
     }
+    const maxReps = Math.max(...repsList);
+    if (maxReps > 0) {
+      return `上次：${groupCountLabel(count)}（最高 ${maxReps}次${unilateralSuffix}）`;
+    }
     return `上次：${groupCountLabel(count)}`;
   }
 
@@ -437,6 +443,10 @@ export function formatLastPerformance(
   if (isBodyweight) {
     if (allEqual(repsList)) {
       return `上次：${count}×${repsList[0]}${unilateralSuffix} · 自重`;
+    }
+    const maxReps = Math.max(...repsList);
+    if (maxReps > 0) {
+      return `上次：${groupCountLabel(count)} · 自重（最高 ${maxReps}次${unilateralSuffix}）`;
     }
     return `上次：${groupCountLabel(count)} · 自重`;
   }

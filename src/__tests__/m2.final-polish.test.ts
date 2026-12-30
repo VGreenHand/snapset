@@ -166,10 +166,10 @@ describe('M2 回归：自重展示与单独加练', () => {
     expect(
       formatLastPerformance(sets, { trackingType: 'weight_reps', isUnilateral: true })
     ).toBe('上次：3×10(每侧) · 自重');
-    // 次数不一致的自重组只给组数与自重，不出现 0kg
+    // 次数不一致的自重组给组数、自重与最高次数，不出现 0kg
     expect(
       formatLastPerformance([perf(0, 10), perf(0, 8)], { trackingType: 'weight_reps' })
-    ).toBe('上次：2组 · 自重');
+    ).toBe('上次：2组 · 自重（最高 10次）');
     // 缺少重量仍沿用省略重量的旧口径
     expect(
       formatLastPerformance([perf(null, 10), perf(null, 10)], { trackingType: 'weight_reps' })
