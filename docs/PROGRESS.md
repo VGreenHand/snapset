@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；已完成 **Issue #5** 实现并打标 `v0.3.15-m3`（来源：流水 38）；已完成全仓体检第一至三批修复与 ESLint/CI 护栏并合入 `main`（来源：流水 39~41）；已完成双架构（`arm64-v8a` + `x86_64`）云端建包（Run `52460831218`）与 MuMu Android 15 全链路自测及纯自重趋势点修复复测（来源：流水 42）；已建档 **Issue #7**（正式软件名称与应用图标），并完成四泳道并行实施详细蓝图归档至 `docs/PARALLEL-BLUEPRINT-2026-12-29.md`（覆盖 M4 Go 服务端、M4 客户端云同步与短码接入、Issue #7、P2-4 动作库改名/归档，待用户拍板启动）（来源：流水 43）；**Issue #6** 保持 `OPEN` 观察；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（体检三批修复、Issue #5 与纯自重趋势点修复已完成云端双架构建包与 MuMu Android 15 自测，待实体真机验收与关闭 Issue #5；下一阶段四泳道并行蓝图已就绪待拍板，来源：流水 38、流水 42、流水 43）；`v0.3.14-m3` ✅ 已验收（来源：流水 37）；M3 ✅ 已验收；M4 ⬜ 未开始
-- 最近刷新：流水 43（来源：流水 43）
-- 最新基线：代码基线 `98488bd`（`main`）；GitHub Actions 双架构构建 Run `52460831218` 通过（`Typecheck & Unit Tests` 含 `lint`/`typecheck`/单测 `1m3s`，`arm64-v8a` `8m57s`，`x86_64` `8m29s`）；本地 `npm run lint` 0 errors / 0 warnings，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **38 套件 / 326 用例**全通过（`23.635s`）；MuMu Android 15 复测全项 PASS 且 `logcat` 零崩溃（来源：流水 42、流水 43）
-- 下一步：由用户按 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节拍板 5 项决策并启动对应并行泳道；同步按需用 Run `52460831218` 的 `arm64-v8a` APK 完成实体真机验收并关闭 Issue #5；M4 公网部署待 DuckDNS 与服务器高位端口就绪（来源：流水 38、流水 42、流水 43）
-- 阻塞项 / 去向：等待用户拍板 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节（启动组合、M4 快照格式、Issue #7 定名/图标风格、P2-4 动作库边界）以及实体真机验收关闭 Issue #5（M4 公网部署前置的 DuckDNS 子域名与服务器端口放行尚未准备）（来源：流水 38、流水 42、流水 43）
+- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；**Issue #5** 及全仓体检修复基线（`main-98488bd`）已完成 Android 16 实体真机验收并关闭远端 Issue #5（来源：流水 44）；**Issue #6** 已确认不做并关闭（`not planned`）；已完成 **Issue #8**（往日参考偏移修复，`4e932af`）代码实现与全量单元测试，待出包真机验收（来源：流水 45）；已完成云端 CI 自动提取 `CHANGELOG.md` 版本说明（含 `git log` 兜底，`dfe411f`）并补齐 `v0.3.11-m3`~`v0.3.15-m3` 历史 GitHub Release 说明（来源：流水 46）；**Issue #7**（正式名称与应用图标）归入 M4 大型任务分支暂缓一并处理，四泳道并行蓝图归档于 `docs/PARALLEL-BLUEPRINT-2026-12-29.md`（来源：流水 43、流水 45）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（**Issue #8** 已完成实现与本地全量 lint / typecheck / 39 套件 337 用例回归，待出包与真机验收关闭 Issue #8，来源：流水 45、流水 46）；Issue #5 ✅ 已验收（来源：流水 44）；Issue #6 已关闭（`not planned`，来源：流水 45）；M3 ✅ 已验收；M4 ⬜ 未开始
+- 最近刷新：流水 46（来源：流水 46）
+- 最新基线：代码基线 `4e932af`（含 CI 自动提取版本说明 `dfe411f` 与 Issue #8 修复 `4e932af`）；本地 `npm run lint` 退出码 `0`，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **39 套件 / 337 用例**全通过（`24.951s`）；术语合规扫描 `0` 违规（来源：流水 45、流水 46）
+- 下一步：按需触发云端构建并用真机验收关闭 Issue #8；待用户启动 M4 大型任务分支时按 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节一并推进 M4 与 Issue #7（来源：流水 43、流水 45、流水 46）
+- 阻塞项 / 去向：Issue #8 待云端出包与真机验收；M4 与 Issue #7 暂搁置，待用户拍板 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节及准备 DuckDNS 与服务器高位端口后统一启动（来源：流水 43、流水 45）
 
 ## 2. 里程碑任务清单
 
@@ -1485,3 +1485,87 @@
 - 远端 Issue：`https://github.com/VGreenHand/snapset/issues/7`
 - 规划文档：`docs/PARALLEL-BLUEPRINT-2026-12-29.md`（含第 6 节 5 项开工前待拍板清单）
 - 代码基线未变：仍为 `98488bd`（Run `52460831218`）
+
+## 流水 44 — 2026-12-30 完成 Issue #5 真机验收并关闭远端 Issue
+
+**类型**：验收方通过（Issue #5 与全仓体检三批修复基线 `main-98488bd` → `✅ 已验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **Android 16 实体真机实测与日志核验通过**：
+  - 用户在 Android 16（API 36，`320×707dp`，`fontScale=1.3`）真机覆盖安装 GitHub Actions Run `52460831218` 产出的 `arm64-v8a` APK（`main-98488bd`），完成完整训练并导出诊断日志（800/800 条）。
+  - 逐项核对 **Issue #5** 验收点全部实证生效：
+    1. **诊断日志倒序与条数上限**：文件头输出 `order: newest-first（最新在前）`、`条数: 800/800（导出上限 800）`，最新记录位于顶部；
+    2. **发版版本号注入**：环境头与 `app_cold_start` 均正确写入 `"appVersion":"main-98488bd"`（升级前同机日志仍为 `"1.0.0"`）；
+    3. **精确闹钟与超期取消埋点**：环境头、`app_cold_start`、`rest_permission_check` 均输出 `"exactAlarmPermission":"granted"`，`rest_cancel` 完整记录 `targetRestEndTimestampMs`、`wasOverdue`、`overdueSeconds`；
+    4. **运行健康度**：全量 800 条日志 `0 warn / 0 error`，冷启动 `dbOpenMs: 34ms / coldStartMs: 94ms`，覆盖安装后进行中训练无缝接续，全程 `rest_foreground_resync` 偏差 `deviationSeconds: 0`，用户确认休息提醒均准时触发且版本展示与复制 150 条日志体验正常。
+- **关闭远端 Issue #5**：经用户确认，已通过 `gh issue close 5 --reason completed` 正式关闭远端 [Issue #5](https://github.com/VGreenHand/snapset/issues/5)。
+- **备注（非阻塞观察）**：`src/services/restTimer.ts:387-418` 中 `cancelRestNotificationsUnlocked` 会把内存缓存的 `scheduledNotificationId` 无条件计入 `cancelledCount += 1`，因此通知准时响过后用户延迟切回 App 也会记录 `cancelledCount: 1, wasOverdue: true`；属埋点粒度现象，不影响功能，后续顺手拆分 `stillPendingInOs` 即可。
+
+### 证据指针
+
+- 验收基线：代码 `98488bd`（Run `52460831218`），真机环境 Android 16（API 36，`320×707dp`，`fontScale=1.3`）
+- 远端 Issue 状态：Issue #5 已关闭（`CLOSED`，`https://github.com/VGreenHand/snapset/issues/5`）；剩余 Open Issues 为 Issue #6（观察中）与 Issue #7（纳入四泳道蓝图待拍板）
+- 修改文件：`docs/PROGRESS.md`（仅账本收尾，零业务代码改动）
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`，留待外层统一提交 `docs(ledger): 流水 44 — 完成 Issue #5 真机验收并关闭远端 Issue`。
+
+## 流水 45 — 2026-12-30 关闭 Issue #6、搁置 Issue #7 并实现 Issue #8（往日参考偏移修复）
+
+**类型**：实现方收尾（Issue #8 → `🔶 待验收`；Issue #6 → 关闭 `not planned`；Issue #7 → 归入 M4 大型任务分支暂缓；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **Issue 处置决策落地**：
+  - **Issue #6**：经用户拍板保持首页切换训练计划的极简交互，已通过 `gh issue close 6 --reason "not planned"` 关闭远端 [Issue #6](https://github.com/VGreenHand/snapset/issues/6)。
+  - **Issue #7**：按用户决策归入 M4 大型任务分支暂缓，保持 `OPEN` 后续一并处理。
+- **实现 Issue #8（往日参考偏移：尾组力竭未达标导致下次参考偏低）**：
+  - 只读核查 `app/workout/exercise/[sessionExerciseId].tsx`、`src/db/repositories/sessionRepo.ts`、`src/store/workoutStore.ts`，确认开练/加组默认次数与同次数重量继承（`queryInheritedWeight`）均不被尾组力竭污染，偏移源集中在 `queryOtherWeekTypeHint` 与 `formatLastPerformance`。
+  - `src/db/repositories/inheritanceRepo.ts`（L59-66、L184-254、L263-340）：重写 `queryOtherWeekTypeHint` 为两步查询——先定位其他周类型最近一场包含该动作的已完成训练日志，再通过 `pickRepresentativeSet` 从该场全部已完成正式组中选取代表组（`duration` 取最长时长；`weight_reps` / `assist_reps` 优先取达到 `targetReps ?? session_target_reps` 的达标组，再按强度与最高有效次数择优），避免尾组力竭拉偏灰字提示；返回文案格式与 ADR 0001 约束保持不变。
+  - `src/domain/plan.ts`（L380-458）：升级 `formatLastPerformance`，在纯自重（`weightKg = 0`）与无重量记录各组次数不一致时补出最高次数（`上次：N组 · 自重（最高 X次）` / `上次：N组（最高 X次）`，含单侧 `(每侧)` 后缀）。
+  - 单元测试：新增 `src/__tests__/issue8.reference-bias.test.ts`（11 条用例，覆盖 `queryOtherWeekTypeHint` 负重/自重/单侧/计时/助力/全未达标/多场不跨场回溯，及 `formatLastPerformance` 自重/无重量/负重场景），并同步更新 `src/__tests__/m2.final-polish.test.ts` 与 `src/__tests__/m2.inheritance-progression.test.ts` 中 2 处旧文案断言。
+
+### 证据指针
+
+- 远端 Issue 状态：Issue #6 已关闭（`CLOSED / NOT_PLANNED`，`https://github.com/VGreenHand/snapset/issues/6`）；Issue #8 保持 `OPEN` 待真机验收（`https://github.com/VGreenHand/snapset/issues/8`）；Issue #7 保持 `OPEN` 随 M4 推进（`https://github.com/VGreenHand/snapset/issues/7`）
+- 修改 / 新增文件（6 个）：`src/db/repositories/inheritanceRepo.ts`、`src/domain/plan.ts`、`src/__tests__/issue8.reference-bias.test.ts`、`src/__tests__/m2.final-polish.test.ts`、`src/__tests__/m2.inheritance-progression.test.ts`、`docs/PROGRESS.md`
+- 静态检查与全量回归：
+  - `npm run lint` → 退出码 `0`
+  - `npm run typecheck` → 退出码 `0`
+  - `npm test -- --runInBand --no-cache` → 退出码 `0`，**39 套件 / 337 用例**全通过（`24.951s`）
+  - 术语合规扫描：`GLOSSARY.md` 禁用词 `0` 处
+- 未验证项：
+  1. 云端出包与真机实测 Issue #8 场景（确认尾组力竭后「其他周类型最近」与自重「上次：…」展示符合预期后关闭 Issue #8）。
+
+### 交接说明
+
+- 按 `AGENTS.md` 纪律，本次未自行执行 `git commit` / `git push`，留待外层统一提交业务改动与 `docs(ledger): 流水 45 — 关闭 Issue #6、搁置 Issue #7 并实现 Issue #8（往日参考偏移修复）`。
+
+## 流水 46 — 2026-12-30 修复云端发版缺失版本说明、补齐历史 Release 与精简知识库 Hook
+
+**类型**：CI / 文档与流程（不改变业务功能状态；Issue #8 保持 `🔶 待验收`，M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+- **定位并修复云端建包发布缺失版本说明**：
+  - 根因：`publish-release` 任务未 `checkout` 读取 `CHANGELOG.md`，且 `softprops/action-gh-release@v2` 的 `generate_release_notes: true` 仅汇总已合并 PR，对本仓库直推 `main` 打 tag 模式几乎不生成变更条目（只剩 `Full Changelog` 链接）。
+  - 改造 `.github/workflows/release-apk.yml`（L173-L251）：增加 `actions/checkout@v4`（`fetch-depth: 0`），按 `github.ref_name` 自动从 `CHANGELOG.md` 截取对应 `## <tag>` 章节正文拼至 `release-body.md` 顶部（`## 更新内容`），缺失章节时自动降级输出上一个 `v*` tag 至当前 tag 的 `git log --no-merges` 摘要兜底，其后保留 `## 构建产物与校验`（双架构 SHA256 与签名说明）。
+- **补齐历史 GitHub Release 说明**：
+  - 通过 `gh release edit --notes-file` 将 `CHANGELOG.md` 对应中文更新说明补回 `v0.3.11-m3` ~ `v0.3.15-m3` 共 5 个已发布 Release（保留原有 APK 附件、SHA256 校验与 `Full Changelog` 链接不变），并抽查核验 `v0.3.15-m3` 正文排版与 UTF-8 编码无误。
+- **沉淀知识库经验与精简 Hook 注入**：
+  - 将本次云端发布版本说明排障与自动提取方案合并入 Obsidian 经验卡 `Expo云端CI双架构建包避坑.md` 及症状索引 `INDEX.md`（`my-doc` commit `9267c61`），并同步本机所有 Agent。
+  - 按用户反馈精简 `kb-hook.ps1` 的 `SessionStart` / `PreInvocation` 注入格式（截断症状预览、限制条数上限、压缩尾部文案，`my-doc` commit `92359af`）。
+
+### 证据指针
+
+- CI 改动提交：`dfe411f`（`.github/workflows/release-apk.yml`，已推送至 `origin/main`）
+- Issue #8 业务代码与单测提交：`4e932af`（随本轮统一提交并推送至 `origin/main`）
+- 历史 Release 补齐验证：`v0.3.11-m3` ~ `v0.3.15-m3` 均已更新，`gh release view v0.3.15-m3` 抽查正文完整
+- 提取脚本本地验证：实测 `v0.3.11-m3` ~ `v0.3.15-m3` 全部命中对应章节，缺失 tag 兜底分支正确输出提交摘要
+- 知识库同步：`my-doc` commit `9267c61`、`92359af` 及项目卡 `10-Projects/SnapSet.md` 已同步推送至远端
+- 未验证项：下次真实打 tag 触发 `publish-release` 的云端实跑待下次发版时自动验证。
