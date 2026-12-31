@@ -255,6 +255,48 @@ export function countUncompletedSetsInStartedExercises(
   return uncompletedCount;
 }
 
+/** 完成训练前弹窗判定所需的输入（StartedExerciseSets 基础上补充目标组数） */
+export interface BlockingUncompletedExerciseSets extends StartedExerciseSets {
+  /** 目标正式组数；null 表示自由训练 / 无计划动作 */
+  targetSets?: number | null;
+  /** 动作快照软删除时间；非空跳过 */
+  deletedAt?: string | null;
+}
+
+/**
+ * 统计「完成训练」前需要弹窗提醒的未完成组数量（方案 2A）：
+ * - 已软删除快照、已略过（skippedIds）的动作不计入；
+ * - 自由训练 / 无计划动作（targetSets == null）且已有至少 1 组完成时，自动续出的占位未完成组不计入；
+ * - 其余情况（有计划目标 targetSets != null 的未完成组，或无计划动作但 0 组完成的未完成组）正常计入。
+ */
+export function countBlockingUncompletedSets(
+  exercises: readonly BlockingUncompletedExerciseSets[],
+  skippedIds?: readonly string[] | ReadonlySet<string>
+): number {
+  let uncompletedCount = 0;
+  for (const exercise of exercises) {
+    if (
+      exercise.deletedAt != null ||
+      isSkippedExerciseId(skippedIds, exercise.id)
+    ) {
+      continue;
+    }
+    const visibleSets = exercise.sets.filter((set) => set.deletedAt == null);
+    if (exercise.targetSets == null) {
+      const hasCompletedSet = visibleSets.some(
+        (set) => set.isCompleted === true
+      );
+      if (hasCompletedSet) {
+        continue;
+      }
+    }
+    uncompletedCount += visibleSets.filter(
+      (set) => set.isCompleted !== true
+    ).length;
+  }
+  return uncompletedCount;
+}
+
 /** 重量向后跟进判定所需的最小组信息 */
 export interface WeightFollowForwardSet {
   id: string;

@@ -31,7 +31,7 @@ export interface QueryInheritedWeightInput {
 }
 
 export interface InheritedWeightResult {
-  /** 同目标次数历史正式组的最近重量；无记录为 null */
+  /** 最近一场同目标次数已完成正式组的最大负重；无记录为 null */
   weightKg: number | null;
   /** 助力 × 次数动作的继承助力重量；无记录为 null */
   assistWeightKg: number | null;
@@ -54,6 +54,10 @@ export interface ExerciseInheritanceContextInput extends QueryOtherWeekTypeHintI
 interface InheritedWeightRow {
   weight_kg: number | null;
   assist_weight_kg: number | null;
+}
+
+interface InheritedSessionRow {
+  session_id: string;
 }
 
 interface OtherWeekTypeSessionRow {
@@ -116,8 +120,9 @@ function maxWeightOfCompletedNormal(
 }
 
 /**
- * 同次数重量继承（ADR 0001:16）：
- * 在已完成的训练日志里，取同一 (动作, 训练周类型) 下最近一次「同目标次数」的正式组重量。
+ * 同次数重量继承（ADR 0001:16，方案 A 同场最大重量继承）：
+ * 在已完成的训练日志里，先定位同一 (动作, 训练周类型) 下最近一场包含「同目标次数」已完成正式组的训练日志，
+ * 再在该场内取 MAX(weight_kg)（负重取最大，含 0 自重）与 MIN(assist_weight_kg)（助力取最小）。
  * 正式组 = set_type='normal'、is_completed=1、未软删除；训练周类型为空按内置 plain 处理；
  * 单侧动作优先按左右侧次数匹配（两侧都等于目标次数），未分侧填写时回落到 reps。
  * targetReps 为空时直接返回空结果，不查库。
@@ -131,11 +136,7 @@ export async function queryInheritedWeight(
   }
 
   const database = db ?? (await getDatabase());
-  const params: (string | number)[] = [
-    input.exerciseId,
-    WEEK_TYPE_IDS.plain,
-    input.weekTypeId,
-  ];
+  const repsParams: (string | number)[] = [];
   let repsClause: string;
   if (input.isUnilateral) {
     repsClause = `(
@@ -143,20 +144,29 @@ export async function queryInheritedWeight(
         AND ws.reps_left = ? AND ws.reps_right = ?)
       OR (ws.reps_left IS NULL AND ws.reps_right IS NULL AND ws.reps = ?)
     )`;
-    params.push(input.targetReps, input.targetReps, input.targetReps);
+    repsParams.push(input.targetReps, input.targetReps, input.targetReps);
   } else {
     repsClause = 'ws.reps = ?';
-    params.push(input.targetReps);
+    repsParams.push(input.targetReps);
   }
 
   let excludeClause = '';
   if (input.excludeSessionId != null) {
     excludeClause = ' AND s.id != ?';
-    params.push(input.excludeSessionId);
   }
 
-  const row = await database.getFirstAsync<InheritedWeightRow>(
-    `SELECT ws.weight_kg, ws.assist_weight_kg
+  const sessionParams: (string | number)[] = [
+    input.exerciseId,
+    WEEK_TYPE_IDS.plain,
+    input.weekTypeId,
+    ...repsParams,
+  ];
+  if (input.excludeSessionId != null) {
+    sessionParams.push(input.excludeSessionId);
+  }
+
+  const sessionRow = await database.getFirstAsync<InheritedSessionRow>(
+    `SELECT s.id AS session_id
      FROM workout_sets ws
      JOIN workout_sessions s ON s.id = ws.session_id
      WHERE ws.exercise_id = ?
@@ -167,11 +177,29 @@ export async function queryInheritedWeight(
        AND s.deleted_at IS NULL
        AND COALESCE(s.week_type_id, ?) = ?
        AND ${repsClause}${excludeClause}
-     ORDER BY ws.completed_at DESC, ws.updated_at DESC
+     ORDER BY COALESCE(s.ended_at, s.started_at) DESC, ws.completed_at DESC, ws.updated_at DESC
      LIMIT 1`,
-    params
+    sessionParams
   );
 
+  if (!sessionRow) {
+    return { weightKg: null, assistWeightKg: null };
+  }
+
+  const aggregateRows = await database.getAllAsync<InheritedWeightRow>(
+    `SELECT MAX(ws.weight_kg) AS weight_kg,
+            MIN(ws.assist_weight_kg) AS assist_weight_kg
+     FROM workout_sets ws
+     WHERE ws.session_id = ?
+       AND ws.exercise_id = ?
+       AND ws.set_type = 'normal'
+       AND ws.is_completed = 1
+       AND ws.deleted_at IS NULL
+       AND ${repsClause}`,
+    [sessionRow.session_id, input.exerciseId, ...repsParams]
+  );
+
+  const row = aggregateRows[0];
   if (!row) {
     return { weightKg: null, assistWeightKg: null };
   }

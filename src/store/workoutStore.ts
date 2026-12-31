@@ -494,13 +494,69 @@ export const useWorkoutStore = create<WorkoutStore>()((set, get) => {
       const sessionExercise = get().sessionExercises.find(
         (item) => item.id === sessionExerciseId
       );
+      const targetReps = sessionExercise?.targetReps ?? null;
+
+      let inheritedFields: {
+        weightKg?: number | null;
+        assistWeightKg?: number | null;
+        durationSeconds?: number | null;
+        reps?: number | null;
+        repsLeft?: number | null;
+        repsRight?: number | null;
+      } = {};
+      if (setType === 'normal') {
+        const normalSets = (get().setsBySessionExercise[sessionExerciseId] ?? [])
+          .filter((item) => !item.deletedAt && item.setType === 'normal')
+          .sort(
+            (left, right) =>
+              left.setIndex - right.setIndex ||
+              left.createdAt.localeCompare(right.createdAt)
+          );
+        const lastCompletedNormal = normalSets.filter(
+          (item) => item.isCompleted
+        );
+        const prevSet =
+          lastCompletedNormal[lastCompletedNormal.length - 1] ??
+          normalSets[normalSets.length - 1];
+
+        if (prevSet) {
+          inheritedFields = {
+            weightKg: prevSet.weightKg ?? null,
+            assistWeightKg: prevSet.assistWeightKg ?? null,
+            durationSeconds: prevSet.durationSeconds ?? null,
+          };
+          if (targetReps == null) {
+            // 自由训练 / 无计划动作：连同实际次数与左右侧次数一起继承（保留 0）
+            inheritedFields.reps = prevSet.reps ?? null;
+            inheritedFields.repsLeft = prevSet.repsLeft ?? null;
+            inheritedFields.repsRight = prevSet.repsRight ?? null;
+          } else {
+            // 有计划动作：次数口径与 buildPrefilledSet 保持一致，不把目标次数改歪
+            const exercise = get().exercises.find(
+              (item) => item.id === exerciseId
+            );
+            const isDuration = exercise?.trackingType === 'duration';
+            const isUnilateral = exercise?.isUnilateral ?? false;
+            inheritedFields.reps = isDuration ? null : targetReps;
+            inheritedFields.repsLeft =
+              !isDuration && isUnilateral ? targetReps : null;
+            inheritedFields.repsRight =
+              !isDuration && isUnilateral ? targetReps : null;
+            if (isDuration) {
+              inheritedFields.durationSeconds =
+                prevSet.durationSeconds ?? targetReps;
+            }
+          }
+        }
+      }
 
       const created = await addSetRecord({
         sessionId: session.id,
         sessionExerciseId,
         exerciseId,
         setType,
-        targetReps: sessionExercise?.targetReps ?? null,
+        targetReps,
+        ...inheritedFields,
       });
 
       set((state) => ({

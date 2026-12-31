@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   calculateSessionStats,
-  countUncompletedSetsInStartedExercises,
+  countBlockingUncompletedSets,
   findNextUncompletedSetForExercise,
   shouldAutoDiscardWorkoutOnBack,
   type SessionStatsItem,
@@ -28,9 +28,15 @@ import {
   type PlanSyncCheckResult,
   type SessionReview,
 } from '../../src/db/repositories/sessionRepo';
+import {
+  addSet,
+  deleteSet as softDeleteSet,
+  updateSet,
+  type SetUpdate,
+} from '../../src/db/repositories/setRepo';
 import { WEEK_TYPE_IDS } from '../../src/db/schema';
 import { useWorkoutStore } from '../../src/store/workoutStore';
-import type { Exercise } from '../../src/types/domain';
+import type { Exercise, WorkoutSet } from '../../src/types/domain';
 import {
   ExercisePickerSheet,
   type CreateExerciseInput,
@@ -57,9 +63,14 @@ import { colors, MIN_TOUCH_SIZE, radius, spacing } from '../../src/ui/theme';
  * 其他 id 展示历史 / 已完成训练日志的只读复盘，不读写进行中的会话状态。
  */
 export default function WorkoutScreen() {
-  const params = useLocalSearchParams();
+  const params = useLocalSearchParams<{
+    id?: string | string[];
+    edit?: string | string[];
+  }>();
   const rawId = params.id;
   const routeId = typeof rawId === 'string' ? rawId : rawId?.[0];
+  const rawEdit = params.edit;
+  const editParam = Array.isArray(rawEdit) ? rawEdit[0] : rawEdit;
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
@@ -140,6 +151,9 @@ export default function WorkoutScreen() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [deletingHistory, setDeletingHistory] = useState(false);
+  const [isEditingHistory, setIsEditingHistory] = useState(
+    () => editParam === '1'
+  );
   const [leavingActiveSession, setLeavingActiveSession] = useState(false);
   const createAttemptedRef = useRef(false);
   const bypassAutoDiscardRef = useRef(false);
@@ -207,6 +221,10 @@ export default function WorkoutScreen() {
       cancelled = true;
     };
   }, [historyMode, historyRefreshTick, initialized, routeId]);
+
+  useEffect(() => {
+    setIsEditingHistory(editParam === '1');
+  }, [editParam, routeId]);
 
   const goBack = useCallback(
     () => (router.canGoBack() ? router.back() : router.replace('/')),
@@ -595,9 +613,11 @@ export default function WorkoutScreen() {
       .flat()
       .filter((set) => !set.deletedAt);
     const completedCount = allSets.filter((set) => set.isCompleted).length;
-    const uncompletedCount = countUncompletedSetsInStartedExercises(
+    const uncompletedCount = countBlockingUncompletedSets(
       sessionExercises.map((sessionExercise) => ({
         id: sessionExercise.id,
+        targetSets: sessionExercise.targetSets,
+        deletedAt: sessionExercise.deletedAt,
         sets: setsBySessionExercise[sessionExercise.id] ?? [],
       })),
       skippedExerciseIds
@@ -653,6 +673,111 @@ export default function WorkoutScreen() {
       ]
     );
   };
+
+  const refreshHistoryReview = useCallback(
+    async (id: string) => {
+      const review = await getSessionReview(id);
+      setHistory(review);
+      setHistoryLoadedId(id);
+    },
+    []
+  );
+
+  const handleUpdateHistorySet = useCallback(
+    async (setId: string, patch: SetUpdate) => {
+      if (!routeId) {
+        return;
+      }
+      try {
+        const existing = history?.sets.find((set) => set.id === setId);
+        const exercise = existing
+          ? history?.exercises.find((item) => item.id === existing.exerciseId)
+          : undefined;
+        let effectivePatch = patch;
+        if (
+          existing &&
+          exercise?.isUnilateral &&
+          exercise.trackingType !== 'duration' &&
+          patch.reps === undefined &&
+          (patch.repsLeft !== undefined || patch.repsRight !== undefined)
+        ) {
+          const nextLeft =
+            patch.repsLeft !== undefined ? patch.repsLeft : existing.repsLeft;
+          const nextRight =
+            patch.repsRight !== undefined ? patch.repsRight : existing.repsRight;
+          effectivePatch = {
+            ...patch,
+            reps:
+              nextLeft != null || nextRight != null
+                ? Math.max(nextLeft ?? 0, nextRight ?? 0)
+                : null,
+          };
+        }
+        await updateSet(setId, effectivePatch);
+        await refreshHistoryReview(routeId);
+      } catch {
+        Alert.alert('保存失败', '修改训练组失败，请稍后重试。');
+      }
+    },
+    [history, refreshHistoryReview, routeId]
+  );
+
+  const handleAddHistorySet = useCallback(
+    async (
+      sessionExerciseId: string,
+      exerciseId: string,
+      templateSet: WorkoutSet | undefined
+    ) => {
+      if (!history || !routeId) {
+        return;
+      }
+      try {
+        await addSet({
+          sessionId: history.session.id,
+          sessionExerciseId,
+          exerciseId,
+          setType: 'normal',
+          isCompleted: true,
+          completedAt: history.session.endedAt ?? history.session.startedAt,
+          weightKg: templateSet?.weightKg ?? null,
+          assistWeightKg: templateSet?.assistWeightKg ?? null,
+          reps: templateSet?.reps ?? null,
+          repsLeft: templateSet?.repsLeft ?? null,
+          repsRight: templateSet?.repsRight ?? null,
+          durationSeconds: templateSet?.durationSeconds ?? null,
+        });
+        await refreshHistoryReview(routeId);
+      } catch {
+        Alert.alert('操作失败', '补加训练组失败，请稍后重试。');
+      }
+    },
+    [history, refreshHistoryReview, routeId]
+  );
+
+  const handleDeleteHistorySet = useCallback(
+    (setId: string) => {
+      Alert.alert('删除训练组', '确定删除这一组记录吗？', [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              try {
+                await softDeleteSet(setId);
+                if (routeId) {
+                  await refreshHistoryReview(routeId);
+                }
+              } catch {
+                Alert.alert('操作失败', '删除训练组失败，请稍后重试。');
+              }
+            })();
+          },
+        },
+      ]);
+    },
+    [refreshHistoryReview, routeId]
+  );
 
   const performSwitchWeekType = async (weekTypeId: string) => {
     if (switchingWeekType) {
@@ -749,6 +874,11 @@ export default function WorkoutScreen() {
         onBack={goBack}
         onRetry={() => setHistoryRefreshTick((tick) => tick + 1)}
         onDeleteHistory={handleDeleteHistory}
+        editing={isEditingHistory}
+        onToggleEditing={() => setIsEditingHistory((prev) => !prev)}
+        onUpdateHistorySet={handleUpdateHistorySet}
+        onAddHistorySet={handleAddHistorySet}
+        onDeleteHistorySet={handleDeleteHistorySet}
       />
     );
   }

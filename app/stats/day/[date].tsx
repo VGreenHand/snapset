@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,10 +12,12 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDatabase } from '../../../src/db/database';
+import { softDeleteSession } from '../../../src/db/repositories/sessionRepo';
 import {
   getDaySessionSummaries,
   type DaySessionSummary,
 } from '../../../src/db/repositories/statsRepo';
+import { SwipeableRow } from '../../../src/ui/SwipeableRow';
 import {
   EmptyState,
   Screen,
@@ -124,6 +127,30 @@ export default function DayStatsScreen() {
     setReloadTick((tick) => tick + 1);
   }, []);
 
+  const confirmDeleteSession = useCallback((sessionId: string) => {
+    Alert.alert(
+      '删除训练日志',
+      '删除后该场训练记录将从统计与历史中移除，确定删除吗？',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '确认删除',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              try {
+                await softDeleteSession(sessionId);
+                setReloadTick((tick) => tick + 1);
+              } catch {
+                Alert.alert('操作失败', '删除训练日志失败，请稍后重试。');
+              }
+            })();
+          },
+        },
+      ]
+    );
+  }, []);
+
   const contentBottomPadding = Math.max(insets.bottom, spacing.xxl);
   const formattedDate = formatSessionDate(date);
 
@@ -182,23 +209,46 @@ export default function DayStatsScreen() {
             />
           </View>
 
+          <Text style={styles.swipeHint}>左滑单场记录可快捷编辑或删除</Text>
+
           <View style={styles.sessionList}>
             {sessions.map((session, index) => {
               const muscleGroups = Array.from(
                 new Set(session.mainMuscleGroups.filter(isMuscleGroup))
               );
               const title = session.planName?.trim() || '自由训练';
+              const isActive = session.status === 'active';
               return (
-                <Pressable
+                <SwipeableRow
                   key={session.sessionId}
-                  onPress={() => router.push(`/workout/${session.sessionId}`)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`查看复盘：${title}`}
-                  style={({ pressed }) => [
-                    styles.sessionCard,
-                    pressed && styles.pressed,
+                  disabled={isActive}
+                  actions={[
+                    {
+                      key: 'edit',
+                      label: '编辑',
+                      tone: 'accent',
+                      testID: `swipe-edit-${session.sessionId}`,
+                      onPress: () =>
+                        router.push(`/workout/${session.sessionId}?edit=1`),
+                    },
+                    {
+                      key: 'delete',
+                      label: '删除',
+                      tone: 'danger',
+                      testID: `swipe-delete-${session.sessionId}`,
+                      onPress: () => confirmDeleteSession(session.sessionId),
+                    },
                   ]}
                 >
+                  <Pressable
+                    onPress={() => router.push(`/workout/${session.sessionId}`)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`查看复盘：${title}`}
+                    style={({ pressed }) => [
+                      styles.sessionCard,
+                      pressed && styles.pressed,
+                    ]}
+                  >
                   <View style={styles.sessionHeader}>
                     <Text style={styles.sessionIndex}>第 {index + 1} 场</Text>
                     {session.status === 'active' ? (
@@ -280,7 +330,8 @@ export default function DayStatsScreen() {
                   ) : null}
 
                   <Text style={styles.reviewHint}>点击查看复盘 →</Text>
-                </Pressable>
+                  </Pressable>
+                </SwipeableRow>
               );
             })}
           </View>
@@ -346,6 +397,12 @@ const styles = StyleSheet.create({
   },
   sessionList: {
     gap: spacing.md,
+  },
+  swipeHint: {
+    marginBottom: -spacing.sm,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textMuted,
   },
   sessionCard: {
     padding: spacing.lg,
