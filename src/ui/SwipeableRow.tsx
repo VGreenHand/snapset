@@ -23,6 +23,7 @@ export interface SwipeableRowProps {
   disabled?: boolean;
   actions: SwipeAction[];
   actionWidth?: number;
+  borderRadius?: number;
 }
 
 const OPEN_THRESHOLD_PX = 32;
@@ -38,11 +39,20 @@ export function SwipeableRow({
   disabled = false,
   actions,
   actionWidth = 72,
+  borderRadius = 0,
 }: SwipeableRowProps) {
   const maxSwipe = Math.max(0, actions.length * actionWidth);
   const translateX = useRef(new Animated.Value(0)).current;
   const isOpenRef = useRef(false);
   const startOffsetRef = useRef(0);
+  const actionsOpacity =
+    maxSwipe === 0
+      ? 0
+      : translateX.interpolate({
+          inputRange: [-12, 0],
+          outputRange: [1, 0],
+          extrapolate: 'clamp',
+        });
 
   useEffect(() => {
     if (disabled) {
@@ -118,9 +128,12 @@ export function SwipeableRow({
   };
 
   return (
-    <View style={styles.container}>
-      <View
-        style={[styles.actionsBar, { width: maxSwipe }]}
+    <View style={[styles.container, { borderRadius }]}>
+      <Animated.View
+        style={[
+          styles.actionsBar,
+          { width: maxSwipe, opacity: actionsOpacity },
+        ]}
         testID="swipeable-actions"
       >
         {actions.map((action) => (
@@ -151,7 +164,7 @@ export function SwipeableRow({
             </Text>
           </Pressable>
         ))}
-      </View>
+      </Animated.View>
       <Animated.View
         style={{ transform: [{ translateX }] }}
         {...panResponder.panHandlers}

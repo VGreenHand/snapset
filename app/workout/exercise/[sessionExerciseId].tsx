@@ -24,7 +24,11 @@ import type { Exercise, WorkoutSet } from '../../../src/types/domain';
 import { RestCountdownBar } from '../../../src/ui/RestCountdownBar';
 import { RestDurationPicker } from '../../../src/ui/RestDurationPicker';
 import { RestTimerModal } from '../../../src/ui/RestTimerModal';
-import { SetRow, type WorkoutSetPatch } from '../../../src/ui/SetRow';
+import {
+  SetRow,
+  type ExerciseWeightMode,
+  type WorkoutSetPatch,
+} from '../../../src/ui/SetRow';
 import {
   EmptyState,
   NumberField,
@@ -53,6 +57,28 @@ function visibleSortedSets(
         left.setIndex - right.setIndex ||
         left.createdAt.localeCompare(right.createdAt)
     );
+}
+
+/** 按当前未删除正式组的重量记录推导初始负重 / 自重模式 */
+function deriveInitialExerciseWeightMode(
+  sets: readonly WorkoutSet[]
+): ExerciseWeightMode {
+  const normalSets = sets.filter(
+    (set) => !set.deletedAt && set.setType === 'normal'
+  );
+  if (normalSets.some((set) => set.weightKg != null && set.weightKg > 0)) {
+    return 'weighted';
+  }
+  const weightRecordedSets = normalSets.filter(
+    (set) => set.weightKg != null
+  );
+  if (
+    weightRecordedSets.length > 0 &&
+    weightRecordedSets.every((set) => set.weightKg === 0)
+  ) {
+    return 'bodyweight';
+  }
+  return 'weighted';
 }
 
 /**
@@ -216,6 +242,24 @@ export default function SessionExerciseScreen() {
     [sessionExerciseId, setsBySessionExercise]
   );
 
+  const [exerciseWeightMode, setExerciseWeightMode] =
+    useState<ExerciseWeightMode>(() =>
+      deriveInitialExerciseWeightMode(sortedVisibleSets)
+    );
+  const weightModeInitExerciseIdRef = useRef<string | null>(sessionExerciseId);
+
+  // 首次进入或切换动作时按正式组推导一次，后续用户切换不被组内输入覆盖
+  useEffect(() => {
+    if (
+      !sessionExerciseId ||
+      weightModeInitExerciseIdRef.current === sessionExerciseId
+    ) {
+      return;
+    }
+    weightModeInitExerciseIdRef.current = sessionExerciseId;
+    setExerciseWeightMode(deriveInitialExerciseWeightMode(sortedVisibleSets));
+  }, [sessionExerciseId, sortedVisibleSets]);
+
   const firstUncompletedSetId = useMemo(
     () => sortedVisibleSets.find((set) => !set.isCompleted)?.id ?? null,
     [sortedVisibleSets]
@@ -332,6 +376,24 @@ export default function SessionExerciseScreen() {
     [updateSetFields]
   );
 
+  const handleExerciseWeightModeChange = (mode: ExerciseWeightMode) => {
+    setExerciseWeightMode(mode);
+    const targets = sortedVisibleSets.filter(
+      (item) =>
+        !item.isCompleted &&
+        (mode === 'bodyweight' || item.weightKg === 0)
+    );
+    void Promise.all(
+      targets.map((item) =>
+        Promise.resolve(
+          updateSetFields(item.id, {
+            weightKg: mode === 'bodyweight' ? 0 : null,
+          })
+        ).catch(() => undefined)
+      )
+    );
+  };
+
   const handleToggleWarmup = useCallback(
     (setId: string) => {
       void toggleSetWarmup(setId).catch(() => undefined);
@@ -351,6 +413,17 @@ export default function SessionExerciseScreen() {
         sessionExercise.exerciseId,
         'normal'
       );
+      if (exercise?.trackingType === 'weight_reps') {
+        if (exerciseWeightMode === 'bodyweight' && created.weightKg !== 0) {
+          await updateSetFields(created.id, { weightKg: 0 }).catch(
+            () => undefined
+          );
+        } else if (exerciseWeightMode === 'weighted' && created.weightKg === 0) {
+          await updateSetFields(created.id, { weightKg: null }).catch(
+            () => undefined
+          );
+        }
+      }
       setExpandedSetId(created.id);
       setActiveTimer(null);
     } catch {
@@ -708,6 +781,65 @@ export default function SessionExerciseScreen() {
               </View>
             ) : null}
           </View>
+
+          {exercise.trackingType === 'weight_reps' ? (
+            <View style={styles.weightModeSwitch}>
+              <Pressable
+                onPress={() => handleExerciseWeightModeChange('weighted')}
+                accessibilityRole="button"
+                accessibilityLabel="负重"
+                accessibilityState={{
+                  selected: exerciseWeightMode === 'weighted',
+                }}
+                testID="exercise-weight-mode-weighted"
+                style={({ pressed }) => [
+                  styles.weightModeOption,
+                  exerciseWeightMode === 'weighted' &&
+                    styles.weightModeOptionSelected,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weightModeLabel,
+                    exerciseWeightMode === 'weighted' &&
+                      styles.weightModeLabelSelected,
+                  ]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  负重
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleExerciseWeightModeChange('bodyweight')}
+                accessibilityRole="button"
+                accessibilityLabel="自重"
+                accessibilityState={{
+                  selected: exerciseWeightMode === 'bodyweight',
+                }}
+                testID="exercise-weight-mode-bodyweight"
+                style={({ pressed }) => [
+                  styles.weightModeOption,
+                  exerciseWeightMode === 'bodyweight' &&
+                    styles.weightModeOptionSelected,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weightModeLabel,
+                    exerciseWeightMode === 'bodyweight' &&
+                      styles.weightModeLabelSelected,
+                  ]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  自重
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.sets}>
@@ -726,6 +858,11 @@ export default function SessionExerciseScreen() {
               expanded={expandedSetId === set.id}
               onToggleExpanded={() => handleToggleSetExpanded(set.id)}
               hideCompleteButton
+              exerciseWeightMode={
+                exercise.trackingType === 'weight_reps'
+                  ? exerciseWeightMode
+                  : undefined
+              }
               onTimerStartedAtChange={(startedAt) =>
                 handleTimerStartedAtChange(set.id, startedAt)
               }
@@ -951,6 +1088,35 @@ const styles = StyleSheet.create({
   targetHint: {
     fontSize: 12,
     color: colors.textMuted,
+  },
+  weightModeSwitch: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  weightModeOption: {
+    minHeight: 36,
+    minWidth: 64,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weightModeOptionSelected: {
+    backgroundColor: colors.text,
+  },
+  weightModeLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  weightModeLabelSelected: {
+    color: colors.surface,
   },
   sets: {
     gap: spacing.sm,

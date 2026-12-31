@@ -31,6 +31,8 @@ const mockGetSessionReview = jest.fn();
 const mockUpdateSet = jest.fn();
 const mockAddSet = jest.fn();
 const mockDeleteSet = jest.fn();
+const mockAddHistorySessionExercise = jest.fn();
+const mockSoftDeleteHistorySessionExercise = jest.fn();
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
@@ -88,6 +90,10 @@ jest.mock('../db/repositories/statsRepo', () => ({
 jest.mock('../db/repositories/sessionRepo', () => ({
   getSessionReview: (...args: unknown[]) => mockGetSessionReview(...args),
   softDeleteSession: (...args: unknown[]) => mockSoftDeleteSession(...args),
+  addHistorySessionExercise: (...args: unknown[]) =>
+    mockAddHistorySessionExercise(...args),
+  softDeleteHistorySessionExercise: (...args: unknown[]) =>
+    mockSoftDeleteHistorySessionExercise(...args),
 }));
 
 jest.mock('../db/repositories/setRepo', () => ({
@@ -181,7 +187,7 @@ function makeReview(
   };
 }
 
-function renderHistoryReview(
+function buildReviewElement(
   review: SessionReview,
   extraProps: Partial<React.ComponentProps<typeof WorkoutHistoryReview>> = {}
 ) {
@@ -199,7 +205,7 @@ function renderHistoryReview(
     ),
     maxWeightByExercise: {},
   };
-  return render(
+  return (
     <WorkoutHistoryReview
       routeId={review.session.id}
       history={review}
@@ -208,6 +214,7 @@ function renderHistoryReview(
       historyError={null}
       historyStats={stats}
       historyGroups={buildHistoryGroups(review)}
+      exercises={review.exercises}
       historyWeekTypeName={null}
       deletingHistory={false}
       onBack={jest.fn()}
@@ -216,6 +223,13 @@ function renderHistoryReview(
       {...extraProps}
     />
   );
+}
+
+function renderHistoryReview(
+  review: SessionReview,
+  extraProps: Partial<React.ComponentProps<typeof WorkoutHistoryReview>> = {}
+) {
+  return render(buildReviewElement(review, extraProps));
 }
 
 describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
@@ -235,6 +249,11 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
     ];
     mockGetDaySessionSummaries.mockImplementation(async () => mockDaySummaries);
     mockSoftDeleteSession.mockImplementation(async () => undefined);
+    mockAddHistorySessionExercise.mockResolvedValue({
+      sessionExerciseId: 'se-history-new',
+      initialSetId: 'set-history-new',
+    });
+    mockSoftDeleteHistorySessionExercise.mockResolvedValue(undefined);
 
     mockReview = makeReview();
     mockGetSessionReview.mockImplementation(async () =>
@@ -396,12 +415,26 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
   });
 
   describe('WorkoutHistoryReview 编辑态', () => {
-    it('只读态点「编辑」触发切换；编辑态修改重量/自重/次数、热身切换、补加与删除回调正确', async () => {
-      const review = makeReview();
+    it('只读切换编辑；编辑态默认全折叠、手风琴互斥展开/收起、进出编辑态重置展开组', async () => {
+      const review = makeReview({
+        sets: [
+          makeWorkoutSet({
+            id: 'set-1',
+            setIndex: 1,
+            weightKg: 60,
+            reps: 8,
+            isCompleted: true,
+          }),
+          makeWorkoutSet({
+            id: 'set-2',
+            setIndex: 2,
+            weightKg: 65,
+            reps: 6,
+            isCompleted: true,
+          }),
+        ],
+      });
       const onToggleEditing = jest.fn();
-      const onUpdateHistorySet = jest.fn();
-      const onAddHistorySet = jest.fn();
-      const onDeleteHistorySet = jest.fn();
 
       const screen = await renderHistoryReview(review, {
         editing: false,
@@ -409,33 +442,79 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
       });
 
       expect(screen.getByText('只读复盘')).toBeTruthy();
+      expect(screen.queryByTestId('history-edit-collapsed-set-1')).toBeNull();
       expect(screen.queryByTestId('history-weight-set-1')).toBeNull();
       await fireEvent.press(screen.getByTestId('history-edit-toggle'));
       expect(onToggleEditing).toHaveBeenCalledTimes(1);
 
       await screen.rerender(
-        <WorkoutHistoryReview
-          routeId={review.session.id}
-          history={review}
-          historyLoading={false}
-          historyLoadedId={review.session.id}
-          historyError={null}
-          historyStats={null}
-          historyGroups={buildHistoryGroups(review)}
-          historyWeekTypeName={null}
-          deletingHistory={false}
-          onBack={jest.fn()}
-          onRetry={jest.fn()}
-          onDeleteHistory={jest.fn()}
-          editing
-          onToggleEditing={onToggleEditing}
-          onUpdateHistorySet={onUpdateHistorySet}
-          onAddHistorySet={onAddHistorySet}
-          onDeleteHistorySet={onDeleteHistorySet}
-        />
+        buildReviewElement(review, { editing: true, onToggleEditing })
       );
 
       expect(screen.getByText('完成')).toBeTruthy();
+      expect(screen.queryByText('✓ 完成本组')).toBeNull();
+      // 默认全部折叠：显示紧凑摘要、数值摘要与「编辑」提示，不渲染输入框
+      expect(screen.getByTestId('history-edit-collapsed-set-1')).toBeTruthy();
+      expect(screen.getByTestId('history-edit-collapsed-set-2')).toBeTruthy();
+      expect(screen.getByText('60 kg × 8 次')).toBeTruthy();
+      expect(screen.getAllByText('编辑')).toHaveLength(2);
+      expect(screen.queryByTestId('history-edit-set-set-1')).toBeNull();
+      expect(screen.queryByTestId('history-weight-set-1')).toBeNull();
+
+      // 点击第 1 组展开
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-1'));
+      expect(screen.getByTestId('history-edit-set-set-1')).toBeTruthy();
+      expect(screen.getByTestId('history-weight-set-1')).toBeTruthy();
+      expect(screen.queryByTestId('history-edit-set-set-2')).toBeNull();
+
+      // 点击第 2 组自动收起第 1 组并展开第 2 组
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-2'));
+      expect(screen.queryByTestId('history-edit-set-set-1')).toBeNull();
+      expect(screen.queryByTestId('history-weight-set-1')).toBeNull();
+      expect(screen.getByTestId('history-edit-set-set-2')).toBeTruthy();
+      expect(screen.getByTestId('history-weight-set-2')).toBeTruthy();
+
+      // 「收起」按钮收起当前组
+      await fireEvent.press(screen.getByTestId('history-collapse-set-2'));
+      expect(screen.queryByTestId('history-edit-set-set-2')).toBeNull();
+      expect(screen.getByTestId('history-edit-collapsed-set-2')).toBeTruthy();
+
+      // 退出再进入编辑态时 expandedSetId 重置为 null
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-1'));
+      expect(screen.getByTestId('history-edit-set-set-1')).toBeTruthy();
+      await screen.rerender(
+        buildReviewElement(review, { editing: false, onToggleEditing })
+      );
+      await screen.rerender(
+        buildReviewElement(review, { editing: true, onToggleEditing })
+      );
+      expect(screen.queryByTestId('history-edit-set-set-1')).toBeNull();
+      expect(screen.getByTestId('history-edit-collapsed-set-1')).toBeTruthy();
+    });
+
+    it('展开组修改重量/次数/热身切换、删除回调正确；补加一组返回新 setId 后自动展开新组', async () => {
+      const baseReview = makeReview();
+      const onUpdateHistorySet = jest.fn();
+      const onDeleteHistorySet = jest.fn();
+      let resolveAdd: ((setId: string) => void) | undefined;
+      const onAddHistorySet = jest.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveAdd = resolve;
+          })
+      );
+
+      const screen = await renderHistoryReview(baseReview, {
+        editing: true,
+        onUpdateHistorySet,
+        onAddHistorySet,
+        onDeleteHistorySet,
+      });
+
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-1'));
+      // 组内不再渲染「自重 / 负重」切换按钮，也不显示「✓ 完成本组」
+      expect(screen.queryByTestId('history-bodyweight-set-1')).toBeNull();
+      expect(screen.queryByTestId('history-weighted-set-1')).toBeNull();
       expect(screen.queryByText('✓ 完成本组')).toBeNull();
 
       await fireEvent.changeText(
@@ -449,9 +528,6 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
       await fireEvent.changeText(screen.getByTestId('history-reps-set-1'), '10');
       expect(onUpdateHistorySet).toHaveBeenCalledWith('set-1', { reps: 10 });
 
-      await fireEvent.press(screen.getByTestId('history-bodyweight-set-1'));
-      expect(onUpdateHistorySet).toHaveBeenCalledWith('set-1', { weightKg: 0 });
-
       await fireEvent.press(screen.getByTestId('history-warmup-set-1'));
       expect(onUpdateHistorySet).toHaveBeenCalledWith('set-1', {
         setType: 'warmup',
@@ -464,11 +540,145 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
         expect.objectContaining({ id: 'set-1', weightKg: 60, reps: 8 })
       );
 
-      await fireEvent.press(screen.getByTestId('history-delete-set-set-1'));
+      const addedSet = makeWorkoutSet({
+        id: 'set-added-1',
+        setIndex: 2,
+        weightKg: 60,
+        reps: 8,
+        isCompleted: true,
+      });
+      const refreshedReview: SessionReview = {
+        ...baseReview,
+        sets: [...baseReview.sets, addedSet],
+      };
+      await screen.rerender(
+        buildReviewElement(refreshedReview, {
+          editing: true,
+          onUpdateHistorySet,
+          onAddHistorySet,
+          onDeleteHistorySet,
+        })
+      );
+      await act(async () => {
+        resolveAdd?.('set-added-1');
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('history-edit-set-set-added-1')).toBeTruthy();
+      expect(screen.queryByTestId('history-edit-set-set-1')).toBeNull();
+
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-1'));
+      await fireEvent.press(screen.getByTestId('history-delete-set-1'));
       expect(onDeleteHistorySet).toHaveBeenCalledWith('set-1');
     });
 
-    it('单侧动作在编辑态显示左右次数输入并分别回调', async () => {
+    it('动作级「负重 / 自重」分段切换批量更新、保留本地切换状态并支持逐组回退', async () => {
+      const buildWeightReview = (weights: [number, number]) =>
+        makeReview({
+          sets: [
+            makeWorkoutSet({
+              id: 'set-1',
+              setIndex: 1,
+              weightKg: weights[0],
+              reps: 10,
+              isCompleted: true,
+            }),
+            makeWorkoutSet({
+              id: 'set-2',
+              setIndex: 2,
+              weightKg: weights[1],
+              reps: 8,
+              isCompleted: true,
+            }),
+          ],
+        });
+
+      const initialReview = buildWeightReview([60, 0]);
+      const onBatchUpdateHistorySets = jest.fn();
+      const onUpdateHistorySet = jest.fn();
+      const screen = await renderHistoryReview(initialReview, {
+        editing: true,
+        onBatchUpdateHistorySets,
+        onUpdateHistorySet,
+      });
+
+      // 任一组重量 > 0 → 初始为负重态
+      expect(
+        screen.getByTestId('history-exercise-mode-weighted-se-1').props
+          .accessibilityState?.selected
+      ).toBe(true);
+
+      await fireEvent.press(
+        screen.getByTestId('history-exercise-mode-bodyweight-se-1')
+      );
+      expect(onBatchUpdateHistorySets).toHaveBeenCalledTimes(1);
+      expect(onBatchUpdateHistorySets).toHaveBeenCalledWith(
+        ['set-1', 'set-2'],
+        { weightKg: 0 }
+      );
+      expect(onUpdateHistorySet).not.toHaveBeenCalled();
+
+      // 外部重量刷新不覆盖用户本地切换：即便部分组仍非 0，仍保持自重选中态
+      await screen.rerender(
+        buildReviewElement(buildWeightReview([0, 30]), {
+          editing: true,
+          onBatchUpdateHistorySets,
+          onUpdateHistorySet,
+        })
+      );
+      expect(
+        screen.getByTestId('history-exercise-mode-bodyweight-se-1').props
+          .accessibilityState?.selected
+      ).toBe(true);
+
+      // 自重模式下展开组显示「自重」与次数输入，不显示重量输入框
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-1'));
+      expect(screen.queryByTestId('history-weight-set-1')).toBeNull();
+      expect(screen.getByTestId('history-reps-set-1')).toBeTruthy();
+      expect(screen.getByTestId('history-exercise-mode-bodyweight-se-1')).toBeTruthy();
+
+      // 切回负重：仅对 weightKg === 0 的组更新 weightKg: null
+      await fireEvent.press(
+        screen.getByTestId('history-exercise-mode-weighted-se-1')
+      );
+      expect(onBatchUpdateHistorySets).toHaveBeenLastCalledWith(['set-1'], {
+        weightKg: null,
+      });
+      await fireEvent.press(screen.getByTestId('history-collapse-set-1'));
+
+      // 未传 onBatchUpdateHistorySets 时回退逐条调用 onUpdateHistorySet
+      await screen.unmount();
+      const fallbackBatchMissingReview = buildWeightReview([0, 0]);
+      const fallbackUpdate = jest.fn();
+      const fallbackScreen = await renderHistoryReview(
+        fallbackBatchMissingReview,
+        {
+          editing: true,
+          onUpdateHistorySet: fallbackUpdate,
+        }
+      );
+      expect(
+        fallbackScreen.getByTestId('history-exercise-mode-bodyweight-se-1').props
+          .accessibilityState?.selected
+      ).toBe(true);
+
+      await fireEvent.press(
+        fallbackScreen.getByTestId('history-exercise-mode-weighted-se-1')
+      );
+      expect(fallbackUpdate).toHaveBeenCalledTimes(2);
+      expect(fallbackUpdate).toHaveBeenCalledWith('set-1', { weightKg: null });
+      expect(fallbackUpdate).toHaveBeenCalledWith('set-2', { weightKg: null });
+
+      fallbackUpdate.mockClear();
+      await fireEvent.press(
+        fallbackScreen.getByTestId('history-exercise-mode-bodyweight-se-1')
+      );
+      expect(fallbackUpdate).toHaveBeenCalledTimes(2);
+      expect(fallbackUpdate).toHaveBeenCalledWith('set-1', { weightKg: 0 });
+      expect(fallbackUpdate).toHaveBeenCalledWith('set-2', { weightKg: 0 });
+    });
+
+    it('单侧动作展开后显示紧凑左右次数输入并在自重/负重模式下均回调', async () => {
       const unilateralExercise = makeExercise({
         id: 'ex-row',
         name: '单臂哑铃划船',
@@ -496,6 +706,10 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
         onUpdateHistorySet,
       });
 
+      expect(screen.queryByTestId('history-reps-left-set-uni')).toBeNull();
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-uni'));
+      expect(screen.getByTestId('history-weight-set-uni')).toBeTruthy();
+
       await fireEvent.changeText(
         screen.getByTestId('history-reps-left-set-uni'),
         '12'
@@ -510,18 +724,106 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
       expect(onUpdateHistorySet).toHaveBeenCalledWith('set-uni', {
         repsRight: 11,
       });
+
+      await fireEvent.press(
+        screen.getByTestId('history-exercise-mode-bodyweight-se-1')
+      );
+      expect(screen.queryByTestId('history-weight-set-uni')).toBeNull();
+      expect(screen.getByTestId('history-reps-left-set-uni')).toBeTruthy();
+    });
+
+    it('计时与助力动作展开后显示紧凑时长/助力输入并回调，且不显示负重切换', async () => {
+      const plank = makeExercise({
+        id: 'ex-plank',
+        name: '平板支撑',
+        trackingType: 'duration',
+      });
+      const durationReview = makeReview({
+        exercise: plank,
+        sets: [
+          makeWorkoutSet({
+            id: 'set-dur',
+            exerciseId: plank.id,
+            durationSeconds: 60,
+            weightKg: null,
+            reps: null,
+            isCompleted: true,
+          }),
+        ],
+      });
+      const onUpdateHistorySet = jest.fn();
+      const durationScreen = await renderHistoryReview(durationReview, {
+        editing: true,
+        onUpdateHistorySet,
+      });
+      expect(
+        durationScreen.queryByTestId('history-exercise-mode-weighted-se-1')
+      ).toBeNull();
+      await fireEvent.press(
+        durationScreen.getByTestId('history-edit-collapsed-set-dur')
+      );
+      expect(durationScreen.queryByTestId('history-weight-set-dur')).toBeNull();
+      await fireEvent.changeText(
+        durationScreen.getByTestId('history-duration-set-dur'),
+        '90'
+      );
+      expect(onUpdateHistorySet).toHaveBeenCalledWith('set-dur', {
+        durationSeconds: 90,
+      });
+      await durationScreen.unmount();
+
+      const assistExercise = makeExercise({
+        id: 'ex-assist',
+        name: '助力引体向上',
+        trackingType: 'assist_reps',
+      });
+      const assistReview = makeReview({
+        exercise: assistExercise,
+        sets: [
+          makeWorkoutSet({
+            id: 'set-assist',
+            exerciseId: assistExercise.id,
+            assistWeightKg: 20,
+            reps: 10,
+            isCompleted: true,
+          }),
+        ],
+      });
+      const assistScreen = await renderHistoryReview(assistReview, {
+        editing: true,
+        onUpdateHistorySet,
+      });
+      expect(
+        assistScreen.queryByTestId('history-exercise-mode-weighted-se-1')
+      ).toBeNull();
+      await fireEvent.press(
+        assistScreen.getByTestId('history-edit-collapsed-set-assist')
+      );
+      expect(assistScreen.getByTestId('history-reps-set-assist')).toBeTruthy();
+      expect(assistScreen.queryByTestId('history-weight-set-assist')).toBeNull();
+      await fireEvent.changeText(
+        assistScreen.getByTestId('history-assist-set-assist'),
+        '25'
+      );
+      expect(onUpdateHistorySet).toHaveBeenCalledWith('set-assist', {
+        assistWeightKg: 25,
+      });
     });
   });
 
   describe('WorkoutScreen 历史轻量编辑持久化', () => {
-    it('路由 edit=1 默认进入编辑态，改重量落盘并重新加载复盘，删单组二次确认后落盘刷新', async () => {
+    it('路由 edit=1 默认进入编辑态且折叠单组，展开改重量落盘并重新加载复盘，删单组二次确认后落盘刷新', async () => {
       mockParams = { id: 'sess-done', edit: '1' };
       const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
 
       const screen = await render(<WorkoutScreen />);
 
-      await screen.findByTestId('history-weight-set-1');
+      await screen.findByTestId('history-edit-collapsed-set-1');
       expect(screen.getByText('完成')).toBeTruthy();
+      expect(screen.queryByTestId('history-weight-set-1')).toBeNull();
+
+      await fireEvent.press(screen.getByTestId('history-edit-collapsed-set-1'));
+      await screen.findByTestId('history-weight-set-1');
 
       await fireEvent.changeText(
         screen.getByTestId('history-weight-set-1'),
@@ -534,7 +836,9 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
         expect(mockGetSessionReview.mock.calls.length).toBeGreaterThanOrEqual(2);
       });
 
-      await fireEvent.press(screen.getByTestId('history-delete-set-set-1'));
+      // 父层刷新复盘数据但 editing 未变化，当前展开组保持展开
+      expect(screen.getByTestId('history-edit-set-set-1')).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('history-delete-set-1'));
       expect(alertSpy).toHaveBeenCalledWith(
         '删除训练组',
         '确定删除这一组记录吗？',
@@ -553,12 +857,13 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
       });
       await waitFor(() => {
         expect(screen.queryByTestId('history-edit-set-set-1')).toBeNull();
+        expect(screen.queryByTestId('history-edit-collapsed-set-1')).toBeNull();
       });
 
       alertSpy.mockRestore();
     });
 
-    it('补加一组继承最后一组正式组重量并直接落盘', async () => {
+    it('补加一组继承最后一组正式组重量直接落盘并自动展开新组', async () => {
       mockParams = { id: 'sess-done', edit: '1' };
       const screen = await render(<WorkoutScreen />);
 
@@ -580,8 +885,18 @@ describe('Issue #9 Part 2：左滑快捷操作与历史轻量编辑', () => {
         );
       });
       await waitFor(() => {
-        expect(screen.getAllByTestId(/^history-edit-set-/).length).toBe(2);
+        const editors = screen.getAllByTestId(/^history-edit-set-/);
+        expect(editors).toHaveLength(1);
+        const editorTestId = String(editors[0]?.props.testID ?? '');
+        const newSetId = editorTestId.replace('history-edit-set-', '');
+        expect(newSetId.startsWith('set-new-')).toBe(true);
+        expect(screen.getByTestId(`history-weight-${newSetId}`).props.value).toBe(
+          '60'
+        );
       });
+      // 同一时间最多展开一组：原第 1 组自动收起为折叠摘要
+      expect(screen.queryByTestId('history-edit-set-set-1')).toBeNull();
+      expect(screen.getByTestId('history-edit-collapsed-set-1')).toBeTruthy();
     });
   });
 });

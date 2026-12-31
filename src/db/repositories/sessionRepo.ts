@@ -19,6 +19,7 @@ import {
 import { queryInheritedWeight } from './inheritanceRepo';
 import { getPlanWithDetails } from './planRepo';
 import {
+  addSet,
   listSetsBySession,
   mapWorkoutSetRow,
   type WorkoutSetRow,
@@ -454,6 +455,96 @@ export async function softDeleteSession(
        SET deleted_at = ?, updated_at = ?
        WHERE session_id = ? AND deleted_at IS NULL`,
       [timestamp, timestamp, sessionId]
+    );
+  };
+
+  if (db) {
+    await run(db);
+    return;
+  }
+  await withTransactionAsync(run);
+}
+
+/**
+ * 历史复盘追加动作：单事务内按当前最大 position 追加动作快照（不设置目标），
+ * 并立即补入 1 组已完成的正式组，完成时间优先取训练结束时间。
+ */
+export async function addHistorySessionExercise(
+  sessionId: string,
+  exerciseId: string,
+  db?: SQLiteDatabase
+): Promise<{ sessionExerciseId: string; initialSetId: string }> {
+  const run = async (
+    database: SQLiteDatabase
+  ): Promise<{ sessionExerciseId: string; initialSetId: string }> => {
+    const now = nowIso();
+    const orderRow = await database.getFirstAsync<{ next_order: number }>(
+      `SELECT COALESCE(MAX(position), 0) + 1 AS next_order
+       FROM session_exercises
+       WHERE session_id = ? AND deleted_at IS NULL`,
+      [sessionId]
+    );
+    const nextOrder = orderRow?.next_order ?? 1;
+    const session = await database.getFirstAsync<{
+      ended_at: string | null;
+      started_at: string;
+    }>(
+      `SELECT ended_at, started_at
+       FROM workout_sessions
+       WHERE id = ? AND deleted_at IS NULL`,
+      [sessionId]
+    );
+
+    const sessionExerciseId = newId();
+    await database.runAsync(
+      `INSERT INTO session_exercises (
+         id, session_id, exercise_id, position, target_sets, target_reps, rest_seconds,
+         created_at, updated_at, deleted_at, server_seq
+       ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, 0)`,
+      [sessionExerciseId, sessionId, exerciseId, nextOrder, now, now]
+    );
+
+    const createdSet = await addSet(
+      {
+        sessionId,
+        sessionExerciseId,
+        exerciseId,
+        setType: 'normal',
+        isCompleted: true,
+        completedAt: session?.ended_at ?? session?.started_at ?? now,
+      },
+      database
+    );
+
+    return { sessionExerciseId, initialSetId: createdSet.id };
+  };
+
+  if (db) {
+    return run(db);
+  }
+  return withTransactionAsync(run);
+}
+
+/**
+ * 历史复盘移除动作：单事务内软删除动作快照，并级联软删除其下未删除的训练组。
+ */
+export async function softDeleteHistorySessionExercise(
+  sessionExerciseId: string,
+  db?: SQLiteDatabase
+): Promise<void> {
+  const run = async (database: SQLiteDatabase): Promise<void> => {
+    const timestamp = nowIso();
+    await database.runAsync(
+      `UPDATE session_exercises
+       SET deleted_at = ?, updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+      [timestamp, timestamp, sessionExerciseId]
+    );
+    await database.runAsync(
+      `UPDATE workout_sets
+       SET deleted_at = ?, updated_at = ?
+       WHERE session_exercise_id = ? AND deleted_at IS NULL`,
+      [timestamp, timestamp, sessionExerciseId]
     );
   };
 

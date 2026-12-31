@@ -222,6 +222,7 @@ export default function DayStatsScreen() {
                 <SwipeableRow
                   key={session.sessionId}
                   disabled={isActive}
+                  borderRadius={radius.xl}
                   actions={[
                     {
                       key: 'edit',
@@ -495,6 +496,6 @@ const styles = StyleSheet.create({
     color: colors.accent,
   },
   pressed: {
-    opacity: 0.6,
+    backgroundColor: colors.surfaceMuted,
   },
 });

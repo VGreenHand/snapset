@@ -14,8 +14,9 @@ export type WorkoutSetPatch = Partial<
   >
 >;
 
+export type ExerciseWeightMode = 'weighted' | 'bodyweight';
+
 function MetricField({
-  label,
   value,
   onValueChange,
   suffix,
@@ -24,7 +25,6 @@ function MetricField({
   testID,
   onFocus,
 }: {
-  label: string;
   value: number | null;
   onValueChange: (value: number | null) => void;
   suffix?: string;
@@ -35,13 +35,6 @@ function MetricField({
 }) {
   return (
     <View style={styles.metricField}>
-      <Text
-        style={styles.metricFieldLabel}
-        numberOfLines={1}
-        maxFontSizeMultiplier={1.2}
-      >
-        {label}
-      </Text>
       <NumberField
         value={value}
         onValueChange={onValueChange}
@@ -81,6 +74,7 @@ export function SetRow({
   onToggleExpanded,
   hideCompleteButton = false,
   onTimerStartedAtChange,
+  exerciseWeightMode,
 }: {
   set: WorkoutSet;
   exercise: Exercise;
@@ -104,6 +98,8 @@ export function SetRow({
   hideCompleteButton?: boolean;
   /** 计时开始 / 停止时上报时间戳，供父级底部主按钮结算时长 */
   onTimerStartedAtChange?: (startedAt: number | null) => void;
+  /** 动作级负重 / 自重模式：传入后隐藏组内切换并按该模式显示，未传入时保留组内切换 */
+  exerciseWeightMode?: ExerciseWeightMode;
 }) {
   const isWarmup = set.setType === 'warmup';
   const { rf } = useResponsive();
@@ -286,30 +282,37 @@ export function SetRow({
 
   const repsFields = exercise.isUnilateral ? (
     <>
-      <MetricField
-        label="左（次）"
-        value={set.repsLeft}
-        onValueChange={(reps) => onPatch({ repsLeft: reps })}
-        suffix="次"
-        accessibilityLabel="左侧次数"
-        integerOnly
-        testID={`set-reps-left-${set.id}`}
-        onFocus={onFieldFocus}
-      />
-      <MetricField
-        label="右（次）"
-        value={set.repsRight}
-        onValueChange={(reps) => onPatch({ repsRight: reps })}
-        suffix="次"
-        accessibilityLabel="右侧次数"
-        integerOnly
-        testID={`set-reps-right-${set.id}`}
-        onFocus={onFieldFocus}
-      />
+      <View style={styles.sideMetricField}>
+        <Text style={styles.inlineFieldLabel} maxFontSizeMultiplier={1.2}>
+          左
+        </Text>
+        <MetricField
+          value={set.repsLeft}
+          onValueChange={(reps) => onPatch({ repsLeft: reps })}
+          suffix="次"
+          accessibilityLabel="左侧次数"
+          integerOnly
+          testID={`set-reps-left-${set.id}`}
+          onFocus={onFieldFocus}
+        />
+      </View>
+      <View style={styles.sideMetricField}>
+        <Text style={styles.inlineFieldLabel} maxFontSizeMultiplier={1.2}>
+          右
+        </Text>
+        <MetricField
+          value={set.repsRight}
+          onValueChange={(reps) => onPatch({ repsRight: reps })}
+          suffix="次"
+          accessibilityLabel="右侧次数"
+          integerOnly
+          testID={`set-reps-right-${set.id}`}
+          onFocus={onFieldFocus}
+        />
+      </View>
     </>
   ) : (
     <MetricField
-      label="次数"
       value={set.reps}
       onValueChange={(reps) => onPatch({ reps })}
       suffix="次"
@@ -500,7 +503,7 @@ export function SetRow({
 
       {exercise.trackingType === 'weight_reps' ? (
         <View style={styles.controlGroup}>
-          <View style={styles.weightHeader}>
+          {exerciseWeightMode === undefined ? (
             <View style={styles.weightModeSwitch}>
               <Pressable
                 onPress={() => {
@@ -550,26 +553,36 @@ export function SetRow({
                 </Text>
               </Pressable>
             </View>
-            <Text style={styles.metricHint}>
-              {exercise.isUnilateral ? '每侧次数' : 'kg · 次'}
-            </Text>
-          </View>
+          ) : null}
           <View style={styles.metricFieldsRow}>
-            {isBodyweight ? (
-              <View style={styles.metricField}>
-                <Text style={styles.metricFieldLabel}>负重</Text>
-                <Text style={styles.bodyweightHint}>自重（无需负重）</Text>
+            {(exerciseWeightMode !== undefined
+              ? exerciseWeightMode === 'bodyweight'
+              : isBodyweight) ? (
+              <View style={styles.bodyweightBox}>
+                <Text
+                  style={styles.bodyweightLabel}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  {exerciseWeightMode === undefined ? '自重（无需负重）' : '自重'}
+                </Text>
               </View>
             ) : (
-              <MetricField
-                label="负重"
-                value={set.weightKg}
-                onValueChange={(value) => onPatch({ weightKg: value })}
-                suffix="kg"
-                accessibilityLabel="负重（公斤）"
-                testID={`set-weight-${set.id}`}
-                onFocus={onFieldFocus}
-              />
+              <>
+                <MetricField
+                  value={set.weightKg}
+                  onValueChange={(value) => onPatch({ weightKg: value })}
+                  suffix="kg"
+                  accessibilityLabel="负重（公斤）"
+                  testID={`set-weight-${set.id}`}
+                  onFocus={onFieldFocus}
+                />
+                <Text
+                  style={styles.metricOperator}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  ×
+                </Text>
+              </>
             )}
             {repsFields}
           </View>
@@ -579,8 +592,10 @@ export function SetRow({
       {exercise.trackingType === 'assist_reps' ? (
         <View style={styles.controlGroup}>
           <View style={styles.metricFieldsRow}>
+            <Text style={styles.inlineFieldLabel} maxFontSizeMultiplier={1.2}>
+              助力
+            </Text>
             <MetricField
-              label="助力"
               value={set.assistWeightKg}
               onValueChange={(value) => onPatch({ assistWeightKg: value })}
               suffix="kg"
@@ -588,6 +603,9 @@ export function SetRow({
               testID={`set-assist-${set.id}`}
               onFocus={onFieldFocus}
             />
+            <Text style={styles.metricOperator} maxFontSizeMultiplier={1.2}>
+              ×
+            </Text>
             {repsFields}
           </View>
         </View>
@@ -597,7 +615,6 @@ export function SetRow({
         <View style={styles.controlGroup}>
           <View style={styles.metricFieldsRow}>
             <MetricField
-              label="时长（秒）"
               value={liveSeconds ?? set.durationSeconds}
               onValueChange={(value) => onPatch({ durationSeconds: value })}
               suffix="秒"
@@ -606,30 +623,32 @@ export function SetRow({
               testID={`set-duration-${set.id}`}
               onFocus={onFieldFocus}
             />
-          </View>
-          <Pressable
-            onPress={handleTimerPress}
-            accessibilityRole="button"
-            accessibilityLabel={timerStartedAt == null ? '开始计时' : '暂停计时'}
-            style={({ pressed }) => [
-              styles.timerButton,
-              timerStartedAt != null && styles.timerButtonRunning,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text
-              style={[
-                styles.timerButtonLabel,
-                timerStartedAt != null && styles.timerButtonLabelRunning,
+            <Pressable
+              onPress={handleTimerPress}
+              accessibilityRole="button"
+              accessibilityLabel={
+                timerStartedAt == null ? '开始计时' : '暂停计时'
+              }
+              style={({ pressed }) => [
+                styles.timerButton,
+                timerStartedAt != null && styles.timerButtonRunning,
+                pressed && styles.pressed,
               ]}
-              numberOfLines={1}
-              maxFontSizeMultiplier={1.2}
             >
-              {timerStartedAt == null
-                ? '开始计时'
-                : `暂停计时 · ${formatClock(durationSeconds)}`}
-            </Text>
-          </Pressable>
+              <Text
+                style={[
+                  styles.timerButtonLabel,
+                  timerStartedAt != null && styles.timerButtonLabelRunning,
+                ]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                {timerStartedAt == null
+                  ? '开始计时'
+                  : `暂停计时 · ${formatClock(durationSeconds)}`}
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -789,13 +808,8 @@ const styles = StyleSheet.create({
   controlGroup: {
     gap: spacing.sm,
   },
-  weightHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
-  },
   weightModeSwitch: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     padding: 2,
@@ -823,27 +837,49 @@ const styles = StyleSheet.create({
   weightModeLabelSelected: {
     color: colors.surface,
   },
-  bodyweightHint: {
-    fontSize: 13,
-    fontWeight: '600',
+  bodyweightBox: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 50,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bodyweightLabel: {
+    fontSize: 14,
+    fontWeight: '700',
     color: colors.textMuted,
-    minHeight: MIN_TOUCH_SIZE,
-    textAlignVertical: 'center',
+    textAlign: 'center',
   },
   metricFieldsRow: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     gap: spacing.sm,
   },
   metricField: {
     flex: 1,
     minWidth: 0,
+  },
+  sideMetricField: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.xs,
   },
-  metricFieldLabel: {
-    fontSize: 12,
+  inlineFieldLabel: {
+    fontSize: 13,
     fontWeight: '700',
     color: colors.textMuted,
+    flexShrink: 0,
+  },
+  metricOperator: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.textMuted,
+    flexShrink: 0,
   },
   metricFieldBox: {
     minWidth: 0,
@@ -854,17 +890,14 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   metricFieldInput: {
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
-  metricHint: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.textFaint,
-  },
   timerButton: {
+    flex: 1,
     minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.sm,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.borderStrong,

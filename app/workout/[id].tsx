@@ -24,7 +24,9 @@ import {
   type SessionStatsItem,
 } from '../../src/domain/workout';
 import {
+  addHistorySessionExercise,
   getSessionReview,
+  softDeleteHistorySessionExercise,
   type PlanSyncCheckResult,
   type SessionReview,
 } from '../../src/db/repositories/sessionRepo';
@@ -641,7 +643,7 @@ export default function WorkoutScreen() {
     void performFinish();
   };
 
-  const performDeleteHistory = async () => {
+  const performDeleteHistorySession = useCallback(async () => {
     if (!routeId || deletingHistory) {
       return;
     }
@@ -654,7 +656,7 @@ export default function WorkoutScreen() {
     } finally {
       setDeletingHistory(false);
     }
-  };
+  }, [deleteHistorySession, deletingHistory, goBack, routeId]);
 
   const handleDeleteHistory = () => {
     if (deletingHistory) {
@@ -668,19 +670,45 @@ export default function WorkoutScreen() {
         {
           text: '删除',
           style: 'destructive',
-          onPress: () => void performDeleteHistory(),
+          onPress: () => void performDeleteHistorySession(),
         },
       ]
     );
   };
 
   const refreshHistoryReview = useCallback(
-    async (id: string) => {
-      const review = await getSessionReview(id);
+    async (id?: string): Promise<SessionReview | null> => {
+      const targetId = id ?? routeId;
+      if (!targetId) {
+        return null;
+      }
+      const review = await getSessionReview(targetId);
       setHistory(review);
-      setHistoryLoadedId(id);
+      setHistoryLoadedId(targetId);
+      return review;
     },
-    []
+    [routeId]
+  );
+
+  const promptDeleteEmptySessionIfNeeded = useCallback(
+    (refreshed: SessionReview | null) => {
+      if (!refreshed || refreshed.sets.length > 0) {
+        return;
+      }
+      Alert.alert(
+        '训练记录已为空',
+        '该场训练已无剩余训练组，是否同时删除整场训练日志？',
+        [
+          { text: '保留空记录', style: 'cancel' },
+          {
+            text: '删除整场',
+            style: 'destructive',
+            onPress: () => void performDeleteHistorySession(),
+          },
+        ]
+      );
+    },
+    [performDeleteHistorySession]
   );
 
   const handleUpdateHistorySet = useCallback(
@@ -727,12 +755,12 @@ export default function WorkoutScreen() {
       sessionExerciseId: string,
       exerciseId: string,
       templateSet: WorkoutSet | undefined
-    ) => {
+    ): Promise<string | void> => {
       if (!history || !routeId) {
         return;
       }
       try {
-        await addSet({
+        const created = await addSet({
           sessionId: history.session.id,
           sessionExerciseId,
           exerciseId,
@@ -747,11 +775,69 @@ export default function WorkoutScreen() {
           durationSeconds: templateSet?.durationSeconds ?? null,
         });
         await refreshHistoryReview(routeId);
+        return created.id;
       } catch {
         Alert.alert('操作失败', '补加训练组失败，请稍后重试。');
       }
     },
     [history, refreshHistoryReview, routeId]
+  );
+
+  const handleBatchUpdateHistorySets = useCallback(
+    async (setIds: string[], patch: SetUpdate): Promise<void> => {
+      try {
+        for (const setId of setIds) {
+          await updateSet(setId, patch);
+        }
+        await refreshHistoryReview();
+      } catch {
+        Alert.alert('保存失败', '批量修改训练组失败，请稍后重试。');
+      }
+    },
+    [refreshHistoryReview]
+  );
+
+  const handleAddHistoryExercise = useCallback(
+    async (exerciseId: string): Promise<string | void> => {
+      if (!history) {
+        return;
+      }
+      try {
+        const { initialSetId } = await addHistorySessionExercise(
+          history.session.id,
+          exerciseId
+        );
+        await refreshHistoryReview();
+        return initialSetId;
+      } catch {
+        Alert.alert('操作失败', '添加动作失败，请稍后重试。');
+      }
+    },
+    [history, refreshHistoryReview]
+  );
+
+  const handleDeleteHistoryExercise = useCallback(
+    (sessionExerciseId: string, exerciseName: string): void => {
+      Alert.alert('删除动作', `确定删除「${exerciseName}」及其全部训练组吗？`, [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '确认删除',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              try {
+                await softDeleteHistorySessionExercise(sessionExerciseId);
+                const refreshed = await refreshHistoryReview();
+                promptDeleteEmptySessionIfNeeded(refreshed);
+              } catch {
+                Alert.alert('操作失败', '删除动作失败，请稍后重试。');
+              }
+            })();
+          },
+        },
+      ]);
+    },
+    [promptDeleteEmptySessionIfNeeded, refreshHistoryReview]
   );
 
   const handleDeleteHistorySet = useCallback(
@@ -765,9 +851,8 @@ export default function WorkoutScreen() {
             void (async () => {
               try {
                 await softDeleteSet(setId);
-                if (routeId) {
-                  await refreshHistoryReview(routeId);
-                }
+                const refreshed = await refreshHistoryReview();
+                promptDeleteEmptySessionIfNeeded(refreshed);
               } catch {
                 Alert.alert('操作失败', '删除训练组失败，请稍后重试。');
               }
@@ -776,7 +861,7 @@ export default function WorkoutScreen() {
         },
       ]);
     },
-    [refreshHistoryReview, routeId]
+    [promptDeleteEmptySessionIfNeeded, refreshHistoryReview]
   );
 
   const performSwitchWeekType = async (weekTypeId: string) => {
@@ -876,9 +961,14 @@ export default function WorkoutScreen() {
         onDeleteHistory={handleDeleteHistory}
         editing={isEditingHistory}
         onToggleEditing={() => setIsEditingHistory((prev) => !prev)}
+        exercises={exercises}
+        onCreateExercise={createCustomExercise}
         onUpdateHistorySet={handleUpdateHistorySet}
         onAddHistorySet={handleAddHistorySet}
         onDeleteHistorySet={handleDeleteHistorySet}
+        onBatchUpdateHistorySets={handleBatchUpdateHistorySets}
+        onAddHistoryExercise={handleAddHistoryExercise}
+        onDeleteHistoryExercise={handleDeleteHistoryExercise}
       />
     );
   }

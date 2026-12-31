@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 
 import type { SessionStats } from '../domain/workout';
+import type { CreateExerciseInput } from '../db/repositories/exerciseRepo';
 import type { SessionReview } from '../db/repositories/sessionRepo';
 import type { SetUpdate } from '../db/repositories/setRepo';
 import type { Exercise, WorkoutSet } from '../types/domain';
@@ -21,6 +22,7 @@ import {
   Tag,
   TopBar,
 } from './components';
+import { ExercisePickerSheet } from './ExercisePickerSheet';
 import {
   formatClock,
   formatKg,
@@ -28,13 +30,17 @@ import {
   formatSessionDuration,
   trackingTypeLabel,
 } from './format';
+import type { ExerciseWeightMode } from './SetRow';
 import { colors, MIN_TOUCH_SIZE, radius, spacing } from './theme';
 
 export interface HistoryExerciseGroup {
   exerciseId: string;
   exercise: Exercise | null;
   sets: WorkoutSet[];
+  sessionExerciseId?: string | null;
 }
+
+const NO_ADDED_EXERCISE_IDS: ReadonlySet<string> = new Set<string>();
 
 /** 历史复盘里的次数文案：单侧动作区分每侧 / 左右分别填写 */
 export function formatHistoryReps(
@@ -91,11 +97,18 @@ export function buildHistoryGroups(
     review.exercises.map((exercise) => [exercise.id, exercise])
   );
   const positionByExerciseId = new Map<string, number>();
+  const sessionExerciseIdByExerciseId = new Map<string, string>();
   for (const sessionExercise of review.sessionExercises) {
     if (!positionByExerciseId.has(sessionExercise.exerciseId)) {
       positionByExerciseId.set(
         sessionExercise.exerciseId,
         sessionExercise.position
+      );
+    }
+    if (!sessionExerciseIdByExerciseId.has(sessionExercise.exerciseId)) {
+      sessionExerciseIdByExerciseId.set(
+        sessionExercise.exerciseId,
+        sessionExercise.id
       );
     }
   }
@@ -117,6 +130,10 @@ export function buildHistoryGroups(
     .map(([exerciseId, sets]) => ({
       exerciseId,
       exercise: exerciseById.get(exerciseId) ?? null,
+      sessionExerciseId:
+        sessionExerciseIdByExerciseId.get(exerciseId) ??
+        sets[0]?.sessionExerciseId ??
+        undefined,
       sets: [...sets].sort(
         (left, right) =>
           left.setIndex - right.setIndex ||
@@ -148,6 +165,8 @@ export interface WorkoutHistoryReviewProps {
   onDeleteHistory: () => void;
   editing?: boolean;
   onToggleEditing?: () => void;
+  exercises?: Exercise[];
+  onCreateExercise?: (input: CreateExerciseInput) => Promise<Exercise>;
   onUpdateHistorySet?: (
     setId: string,
     patch: SetUpdate
@@ -156,12 +175,34 @@ export interface WorkoutHistoryReviewProps {
     sessionExerciseId: string,
     exerciseId: string,
     templateSet: WorkoutSet | undefined
-  ) => void | Promise<void>;
+  ) => void | Promise<string | void>;
   onDeleteHistorySet?: (setId: string) => void;
+  onBatchUpdateHistorySets?: (
+    setIds: string[],
+    patch: SetUpdate
+  ) => void | Promise<void>;
+  onAddHistoryExercise?: (exerciseId: string) => Promise<string | void>;
+  onDeleteHistoryExercise?: (
+    sessionExerciseId: string,
+    exerciseName: string
+  ) => void;
 }
 
-function HistoryEditField({
-  label,
+/** 按动作各组重量推导初始「负重 / 自重」模式 */
+export function deriveHistoryExerciseWeightMode(
+  sets: readonly WorkoutSet[]
+): ExerciseWeightMode {
+  if (sets.some((set) => set.weightKg != null && set.weightKg > 0)) {
+    return 'weighted';
+  }
+  if (sets.length > 0 && sets.every((set) => set.weightKg === 0)) {
+    return 'bodyweight';
+  }
+  return 'weighted';
+}
+
+/** 紧凑数值输入：不在输入框上方重复渲染文字标签，单位通过 suffix 展示 */
+function HistoryMetricField({
   value,
   onValueChange,
   suffix,
@@ -169,7 +210,6 @@ function HistoryEditField({
   integerOnly = false,
   testID,
 }: {
-  label: string;
   value: number | null;
   onValueChange: (value: number | null) => void;
   suffix?: string;
@@ -178,8 +218,7 @@ function HistoryEditField({
   testID?: string;
 }) {
   return (
-    <View style={styles.historyEditField}>
-      <Text style={styles.historyEditFieldLabel}>{label}</Text>
+    <View style={styles.historyMetricField}>
       <NumberField
         value={value}
         onValueChange={onValueChange}
@@ -188,54 +227,67 @@ function HistoryEditField({
         accessibilityLabel={accessibilityLabel}
         integerOnly={integerOnly}
         testID={testID}
+        style={styles.historyNumberFieldBox}
+        inputStyle={styles.historyNumberFieldInput}
       />
     </View>
   );
 }
 
-/** 历史轻量编辑态的紧凑内联组编辑行：直接改字段，不提供完成倒计时按钮 */
+/** 历史轻量编辑态的紧凑单组内联编辑器：顶行操作 + 单行 kg × 次 输入 */
 function HistorySetEditRow({
   set,
   exercise,
   displayIndex,
+  weightMode,
   onUpdate,
   onDelete,
+  onCollapse,
 }: {
   set: WorkoutSet;
   exercise: Exercise | null;
   displayIndex: number;
+  weightMode: ExerciseWeightMode;
   onUpdate: (patch: SetUpdate) => void;
   onDelete: () => void;
+  onCollapse: () => void;
 }) {
   const isWarmup = set.setType === 'warmup';
   const trackingType = exercise?.trackingType ?? 'weight_reps';
   const isUnilateral = exercise?.isUnilateral ?? false;
-  const [isBodyweight, setIsBodyweight] = useState(set.weightKg === 0);
+  const isBodyweight = weightMode === 'bodyweight';
 
   const repsFields = isUnilateral ? (
     <>
-      <HistoryEditField
-        label="左（次）"
-        value={set.repsLeft}
-        onValueChange={(repsLeft) => onUpdate({ repsLeft })}
-        suffix="次"
-        accessibilityLabel="左侧次数"
-        integerOnly
-        testID={`history-reps-left-${set.id}`}
-      />
-      <HistoryEditField
-        label="右（次）"
-        value={set.repsRight}
-        onValueChange={(repsRight) => onUpdate({ repsRight })}
-        suffix="次"
-        accessibilityLabel="右侧次数"
-        integerOnly
-        testID={`history-reps-right-${set.id}`}
-      />
+      <View style={styles.historySideMetricField}>
+        <Text style={styles.historyInlineFieldLabel} maxFontSizeMultiplier={1.2}>
+          左
+        </Text>
+        <HistoryMetricField
+          value={set.repsLeft}
+          onValueChange={(repsLeft) => onUpdate({ repsLeft })}
+          suffix="次"
+          accessibilityLabel="左侧次数"
+          integerOnly
+          testID={`history-reps-left-${set.id}`}
+        />
+      </View>
+      <View style={styles.historySideMetricField}>
+        <Text style={styles.historyInlineFieldLabel} maxFontSizeMultiplier={1.2}>
+          右
+        </Text>
+        <HistoryMetricField
+          value={set.repsRight}
+          onValueChange={(repsRight) => onUpdate({ repsRight })}
+          suffix="次"
+          accessibilityLabel="右侧次数"
+          integerOnly
+          testID={`history-reps-right-${set.id}`}
+        />
+      </View>
     </>
   ) : (
-    <HistoryEditField
-      label="次数"
+    <HistoryMetricField
       value={set.reps}
       onValueChange={(reps) => onUpdate({ reps })}
       suffix="次"
@@ -277,14 +329,14 @@ function HistorySetEditRow({
             {isWarmup ? 'W' : displayIndex}
           </Text>
         </Pressable>
-        <Text style={styles.historyEditTitle}>
+        <Text style={styles.historyEditTitle} numberOfLines={1}>
           {isWarmup ? '热身组' : `正式组 ${displayIndex}`}
         </Text>
         <Pressable
           onPress={onDelete}
           accessibilityRole="button"
           accessibilityLabel="删除训练组"
-          testID={`history-delete-set-${set.id}`}
+          testID={`history-delete-${set.id}`}
           style={({ pressed }) => [
             styles.historyEditDeleteButton,
             pressed && styles.pressed,
@@ -292,96 +344,72 @@ function HistorySetEditRow({
         >
           <Text style={styles.historyEditDeleteLabel}>删除</Text>
         </Pressable>
+        <Pressable
+          onPress={onCollapse}
+          accessibilityRole="button"
+          accessibilityLabel="收起"
+          testID={`history-collapse-${set.id}`}
+          style={({ pressed }) => [
+            styles.historyEditCollapseButton,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={styles.historyEditCollapseLabel}>收起</Text>
+        </Pressable>
       </View>
 
       {trackingType === 'weight_reps' ? (
-        <View style={styles.historyEditGroup}>
-          <View style={styles.historyWeightSwitch}>
-            <Pressable
-              onPress={() => {
-                setIsBodyweight(true);
-                onUpdate({ weightKg: 0 });
-              }}
-              accessibilityRole="button"
-              accessibilityLabel="自重"
-              accessibilityState={{ selected: isBodyweight }}
-              testID={`history-bodyweight-${set.id}`}
-              style={({ pressed }) => [
-                styles.historyWeightOption,
-                isBodyweight && styles.historyWeightOptionSelected,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.historyWeightOptionLabel,
-                  isBodyweight && styles.historyWeightOptionLabelSelected,
-                ]}
-              >
-                自重
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setIsBodyweight(false)}
-              accessibilityRole="button"
-              accessibilityLabel="负重"
-              accessibilityState={{ selected: !isBodyweight }}
-              testID={`history-weighted-${set.id}`}
-              style={({ pressed }) => [
-                styles.historyWeightOption,
-                !isBodyweight && styles.historyWeightOptionSelected,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.historyWeightOptionLabel,
-                  !isBodyweight && styles.historyWeightOptionLabelSelected,
-                ]}
-              >
-                负重
-              </Text>
-            </Pressable>
-          </View>
-          <View style={styles.historyEditFieldsRow}>
-            {isBodyweight ? (
-              <View style={styles.historyEditField}>
-                <Text style={styles.historyEditFieldLabel}>负重</Text>
-                <Text style={styles.historyBodyweightHint}>自重（无需负重）</Text>
-              </View>
-            ) : (
-              <HistoryEditField
-                label="负重"
+        <View style={styles.historyEditFieldsRow}>
+          {isBodyweight ? (
+            <View style={styles.historyBodyweightBox}>
+              <Text style={styles.historyBodyweightLabel}>自重</Text>
+            </View>
+          ) : (
+            <>
+              <HistoryMetricField
                 value={set.weightKg}
                 onValueChange={(weightKg) => onUpdate({ weightKg })}
                 suffix="kg"
                 accessibilityLabel="负重（公斤）"
                 testID={`history-weight-${set.id}`}
               />
-            )}
-            {repsFields}
-          </View>
+              <Text
+                style={styles.historyMetricOperator}
+                maxFontSizeMultiplier={1.2}
+              >
+                ×
+              </Text>
+            </>
+          )}
+          {repsFields}
         </View>
       ) : null}
 
       {trackingType === 'assist_reps' ? (
         <View style={styles.historyEditFieldsRow}>
-          <HistoryEditField
-            label="助力"
+          <Text style={styles.historyInlineFieldLabel} maxFontSizeMultiplier={1.2}>
+            助力
+          </Text>
+          <HistoryMetricField
             value={set.assistWeightKg}
             onValueChange={(assistWeightKg) => onUpdate({ assistWeightKg })}
             suffix="kg"
             accessibilityLabel="助力（公斤）"
             testID={`history-assist-${set.id}`}
           />
+          <Text
+            style={styles.historyMetricOperator}
+            maxFontSizeMultiplier={1.2}
+          >
+            ×
+          </Text>
           {repsFields}
         </View>
       ) : null}
 
       {trackingType === 'duration' ? (
         <View style={styles.historyEditFieldsRow}>
-          <HistoryEditField
-            label="时长（秒）"
+          <HistoryMetricField
             value={set.durationSeconds}
             onValueChange={(durationSeconds) => onUpdate({ durationSeconds })}
             suffix="秒"
@@ -411,10 +439,30 @@ export function WorkoutHistoryReview({
   onDeleteHistory,
   editing = false,
   onToggleEditing,
+  exercises,
   onUpdateHistorySet,
   onAddHistorySet,
   onDeleteHistorySet,
+  onBatchUpdateHistorySets,
+  onAddHistoryExercise,
+  onDeleteHistoryExercise,
 }: WorkoutHistoryReviewProps) {
+  const [expandedSetId, setExpandedSetId] = useState<string | null>(null);
+  const [weightModes, setWeightModes] = useState<
+    Record<string, ExerciseWeightMode>
+  >({});
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [addingExerciseId, setAddingExerciseId] = useState<string | null>(null);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+
+  // 进入 / 退出编辑态时重置手风琴与动作级负重模式本地切换状态
+  useEffect(() => {
+    setExpandedSetId(null);
+    setWeightModes({});
+    setPickerVisible(false);
+    setPickerError(null);
+  }, [editing]);
+
   if (historyLoading || historyLoadedId !== routeId) {
     return (
       <Screen>
@@ -455,6 +503,88 @@ export function WorkoutHistoryReview({
 
   const session = history.session;
   const isEditing = editing && session.status === 'done';
+
+  const handleExerciseWeightModeChange = (
+    group: HistoryExerciseGroup,
+    groupKey: string,
+    mode: ExerciseWeightMode
+  ) => {
+    setWeightModes((previous) => ({ ...previous, [groupKey]: mode }));
+    if (mode === 'bodyweight') {
+      const setIds = group.sets.map((item) => item.id);
+      if (onBatchUpdateHistorySets) {
+        void onBatchUpdateHistorySets(setIds, { weightKg: 0 });
+      } else {
+        for (const setId of setIds) {
+          void onUpdateHistorySet?.(setId, { weightKg: 0 });
+        }
+      }
+      return;
+    }
+
+    const zeroIds = group.sets
+      .filter((item) => item.weightKg === 0)
+      .map((item) => item.id);
+    if (zeroIds.length === 0) {
+      return;
+    }
+    if (onBatchUpdateHistorySets) {
+      void onBatchUpdateHistorySets(zeroIds, { weightKg: null });
+    } else {
+      for (const setId of zeroIds) {
+        void onUpdateHistorySet?.(setId, { weightKg: null });
+      }
+    }
+  };
+
+  const handleAddHistorySetPress = (group: HistoryExerciseGroup) => {
+    if (!onAddHistorySet) {
+      return;
+    }
+    const normalSets = group.sets.filter((item) => item.setType === 'normal');
+    const templateSet =
+      normalSets[normalSets.length - 1] ??
+      group.sets[group.sets.length - 1];
+    const sessionExerciseId =
+      group.sessionExerciseId ??
+      history.sessionExercises.find(
+        (item) => item.exerciseId === group.exerciseId
+      )?.id ??
+      group.sets[0]?.sessionExerciseId ??
+      '';
+    void (async () => {
+      const newSetId = await onAddHistorySet(
+        sessionExerciseId,
+        group.exerciseId,
+        templateSet
+      );
+      if (typeof newSetId === 'string' && newSetId.length > 0) {
+        setExpandedSetId(newSetId);
+      }
+    })();
+  };
+
+  const handlePickExercise = (exerciseId: string) => {
+    if (!onAddHistoryExercise || addingExerciseId != null) {
+      return;
+    }
+    setAddingExerciseId(exerciseId);
+    setPickerError(null);
+    void (async () => {
+      try {
+        const newSetId = await onAddHistoryExercise(exerciseId);
+        setPickerVisible(false);
+        if (typeof newSetId === 'string' && newSetId.length > 0) {
+          setExpandedSetId(newSetId);
+        }
+      } catch {
+        setPickerError('添加动作失败，请稍后重试。');
+      } finally {
+        setAddingExerciseId(null);
+      }
+    })();
+  };
+
   return (
     <Screen>
       <TopBar
@@ -540,13 +670,27 @@ export function WorkoutHistoryReview({
           ) : (
             historyGroups.map((group) => {
               const exercise = group.exercise;
+              const exerciseName = exercise?.name ?? '动作信息缺失';
+              const groupKey = group.sessionExerciseId ?? group.exerciseId;
+              const groupSessionExerciseId = group.sessionExerciseId;
+              const weightMode =
+                weightModes[groupKey] ??
+                deriveHistoryExerciseWeightMode(group.sets);
+              const showWeightModeSwitch =
+                isEditing &&
+                (exercise?.trackingType ?? 'weight_reps') === 'weight_reps';
+              const showDeleteExercise =
+                isEditing &&
+                groupSessionExerciseId != null &&
+                groupSessionExerciseId !== '' &&
+                onDeleteHistoryExercise != null;
               const normalCount = group.sets.filter(
                 (set) => set.setType === 'normal'
               ).length;
               const warmupCount = group.sets.length - normalCount;
               let normalNumber = 0;
               return (
-                <View key={group.exerciseId} style={styles.historyGroupCard}>
+                <View key={groupKey} style={styles.historyGroupCard}>
                   <View style={styles.historyGroupHeader}>
                     <View style={styles.historyGroupText}>
                       <Text style={styles.historyExerciseName}>
@@ -571,30 +715,151 @@ export function WorkoutHistoryReview({
                     </View>
                   </View>
 
+                  {showWeightModeSwitch || showDeleteExercise ? (
+                    <View style={styles.historyGroupEditBar}>
+                      {showWeightModeSwitch ? (
+                        <View style={styles.historyModeSwitch}>
+                          <Pressable
+                            onPress={() =>
+                              handleExerciseWeightModeChange(
+                                group,
+                                groupKey,
+                                'weighted'
+                              )
+                            }
+                            accessibilityRole="button"
+                            accessibilityLabel="负重"
+                            accessibilityState={{
+                              selected: weightMode === 'weighted',
+                            }}
+                            testID={`history-exercise-mode-weighted-${groupKey}`}
+                            style={({ pressed }) => [
+                              styles.historyModeOption,
+                              weightMode === 'weighted' &&
+                                styles.historyModeOptionSelected,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.historyModeOptionLabel,
+                                weightMode === 'weighted' &&
+                                  styles.historyModeOptionLabelSelected,
+                              ]}
+                            >
+                              负重
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() =>
+                              handleExerciseWeightModeChange(
+                                group,
+                                groupKey,
+                                'bodyweight'
+                              )
+                            }
+                            accessibilityRole="button"
+                            accessibilityLabel="自重"
+                            accessibilityState={{
+                              selected: weightMode === 'bodyweight',
+                            }}
+                            testID={`history-exercise-mode-bodyweight-${groupKey}`}
+                            style={({ pressed }) => [
+                              styles.historyModeOption,
+                              weightMode === 'bodyweight' &&
+                                styles.historyModeOptionSelected,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.historyModeOptionLabel,
+                                weightMode === 'bodyweight' &&
+                                  styles.historyModeOptionLabelSelected,
+                              ]}
+                            >
+                              自重
+                            </Text>
+                          </Pressable>
+                        </View>
+                      ) : (
+                        <View />
+                      )}
+                      {showDeleteExercise &&
+                      groupSessionExerciseId != null &&
+                      onDeleteHistoryExercise ? (
+                        <Pressable
+                          onPress={() =>
+                            onDeleteHistoryExercise(
+                              groupSessionExerciseId,
+                              exerciseName
+                            )
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel="删除动作"
+                          testID={`history-delete-exercise-${groupSessionExerciseId}`}
+                          style={({ pressed }) => [
+                            styles.historyDeleteExerciseButton,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.historyDeleteExerciseLabel}>
+                            删除动作
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
+
                   <View style={styles.historySetList}>
                     {group.sets.map((set) => {
                       const isWarmup = set.setType === 'warmup';
                       if (!isWarmup) {
                         normalNumber += 1;
                       }
-                      return (
-                        isEditing ? (
-                          <HistorySetEditRow
+                      if (isEditing) {
+                        const editDisplayIndex = isWarmup ? 0 : normalNumber;
+                        if (expandedSetId === set.id) {
+                          return (
+                            <HistorySetEditRow
+                              key={set.id}
+                              set={set}
+                              exercise={exercise}
+                              displayIndex={editDisplayIndex}
+                              weightMode={weightMode}
+                              onUpdate={(patch) => {
+                                void onUpdateHistorySet?.(set.id, patch);
+                              }}
+                              onDelete={() => {
+                                onDeleteHistorySet?.(set.id);
+                                setExpandedSetId((previous) =>
+                                  previous === set.id ? null : previous
+                                );
+                              }}
+                              onCollapse={() => setExpandedSetId(null)}
+                            />
+                          );
+                        }
+                        return (
+                          <Pressable
                             key={set.id}
-                            set={set}
-                            exercise={exercise}
-                            displayIndex={isWarmup ? 0 : normalNumber}
-                            onUpdate={(patch) => {
-                              void onUpdateHistorySet?.(set.id, patch);
-                            }}
-                            onDelete={() => onDeleteHistorySet?.(set.id)}
-                          />
-                        ) : (
-                          <View
-                            key={set.id}
-                            style={[
+                            onPress={() =>
+                              setExpandedSetId((previous) =>
+                                previous === set.id ? null : set.id
+                              )
+                            }
+                            accessibilityRole="button"
+                            accessibilityLabel={`编辑${
+                              isWarmup
+                                ? '热身组'
+                                : `正式组 ${editDisplayIndex}`
+                            }，${formatHistorySetValue(set, exercise)}`}
+                            accessibilityState={{ expanded: false }}
+                            testID={`history-edit-collapsed-${set.id}`}
+                            style={({ pressed }) => [
                               styles.historySetRow,
                               isWarmup && styles.historySetRowWarmup,
+                              pressed && styles.pressed,
                             ]}
                           >
                             <View
@@ -609,7 +874,7 @@ export function WorkoutHistoryReview({
                                   isWarmup && styles.historySetBadgeLabelWarmup,
                                 ]}
                               >
-                                {isWarmup ? 'W' : normalNumber}
+                                {isWarmup ? 'W' : editDisplayIndex}
                               </Text>
                             </View>
                             <View style={styles.historySetText}>
@@ -618,6 +883,7 @@ export function WorkoutHistoryReview({
                                   styles.historySetValue,
                                   isWarmup && styles.historySetValueWarmup,
                                 ]}
+                                numberOfLines={1}
                               >
                                 {formatHistorySetValue(set, exercise)}
                               </Text>
@@ -629,36 +895,63 @@ export function WorkoutHistoryReview({
                                     }`}
                               </Text>
                             </View>
-                            <Tag
-                              label={set.isCompleted ? '已完成' : '未完成'}
-                              tone={set.isCompleted ? 'done' : 'neutral'}
-                            />
+                            <Text style={styles.historyCollapsedEditHint}>
+                              编辑
+                            </Text>
+                          </Pressable>
+                        );
+                      }
+                      return (
+                        <View
+                          key={set.id}
+                          style={[
+                            styles.historySetRow,
+                            isWarmup && styles.historySetRowWarmup,
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.historySetBadge,
+                              isWarmup && styles.historySetBadgeWarmup,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.historySetBadgeLabel,
+                                isWarmup && styles.historySetBadgeLabelWarmup,
+                              ]}
+                            >
+                              {isWarmup ? 'W' : normalNumber}
+                            </Text>
                           </View>
-                        )
+                          <View style={styles.historySetText}>
+                            <Text
+                              style={[
+                                styles.historySetValue,
+                                isWarmup && styles.historySetValueWarmup,
+                              ]}
+                            >
+                              {formatHistorySetValue(set, exercise)}
+                            </Text>
+                            <Text style={styles.historySetMeta}>
+                              {isWarmup
+                                ? '热身组 · 不计入统计'
+                                : `正式组${
+                                    exercise?.isUnilateral ? ' · 单侧' : ''
+                                  }`}
+                            </Text>
+                          </View>
+                          <Tag
+                            label={set.isCompleted ? '已完成' : '未完成'}
+                            tone={set.isCompleted ? 'done' : 'neutral'}
+                          />
+                        </View>
                       );
                     })}
                   </View>
                   {isEditing ? (
                     <Pressable
-                      onPress={() => {
-                        const normalSets = group.sets.filter(
-                          (item) => item.setType === 'normal'
-                        );
-                        const templateSet =
-                          normalSets[normalSets.length - 1] ??
-                          group.sets[group.sets.length - 1];
-                        const sessionExerciseId =
-                          history.sessionExercises.find(
-                            (item) => item.exerciseId === group.exerciseId
-                          )?.id ??
-                          group.sets[0]?.sessionExerciseId ??
-                          '';
-                        void onAddHistorySet?.(
-                          sessionExerciseId,
-                          group.exerciseId,
-                          templateSet
-                        );
-                      }}
+                      onPress={() => handleAddHistorySetPress(group)}
                       accessibilityRole="button"
                       accessibilityLabel="+ 补加一组"
                       testID={`history-add-set-${group.exerciseId}`}
@@ -675,6 +968,24 @@ export function WorkoutHistoryReview({
             })
           )}
         </View>
+
+        {isEditing && onAddHistoryExercise ? (
+          <Pressable
+            onPress={() => {
+              setPickerError(null);
+              setPickerVisible(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="添加动作"
+            testID="history-add-exercise"
+            style={({ pressed }) => [
+              styles.historyAddSetButton,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.historyAddSetLabel}>+ 添加动作</Text>
+          </Pressable>
+        ) : null}
 
         <Pressable
           onPress={onDeleteHistory}
@@ -696,6 +1007,19 @@ export function WorkoutHistoryReview({
           </Text>
         </Pressable>
       </ScrollView>
+
+      {onAddHistoryExercise ? (
+        <ExercisePickerSheet
+          visible={isEditing && pickerVisible}
+          onClose={() => setPickerVisible(false)}
+          title="添加动作"
+          exercises={exercises ?? []}
+          addedExerciseIds={NO_ADDED_EXERCISE_IDS}
+          addingExerciseId={addingExerciseId}
+          pickerError={pickerError}
+          onAddExercise={handlePickExercise}
+        />
+      ) : null}
     </Screen>
   );
 }
@@ -852,6 +1176,53 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.textFaint,
   },
+  historyCollapsedEditHint: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.accent,
+  },
+  historyGroupEditBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  historyModeSwitch: {
+    flexDirection: 'row',
+    padding: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+  },
+  historyModeOption: {
+    minHeight: MIN_TOUCH_SIZE,
+    minWidth: 64,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyModeOptionSelected: {
+    backgroundColor: colors.text,
+  },
+  historyModeOptionLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  historyModeOptionLabelSelected: {
+    color: colors.surface,
+  },
+  historyDeleteExerciseButton: {
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    justifyContent: 'center',
+  },
+  historyDeleteExerciseLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.danger,
+  },
   historyEditToggle: {
     minHeight: MIN_TOUCH_SIZE,
     minWidth: 64,
@@ -923,7 +1294,7 @@ const styles = StyleSheet.create({
   historyEditDeleteButton: {
     minHeight: MIN_TOUCH_SIZE,
     minWidth: MIN_TOUCH_SIZE,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.sm,
     borderRadius: radius.md,
     backgroundColor: colors.dangerSoft,
     alignItems: 'center',
@@ -934,56 +1305,71 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.danger,
   },
-  historyEditGroup: {
-    gap: spacing.sm,
-  },
-  historyWeightSwitch: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    padding: 2,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceMuted,
-  },
-  historyWeightOption: {
+  historyEditCollapseButton: {
     minHeight: MIN_TOUCH_SIZE,
-    minWidth: 64,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  historyWeightOptionSelected: {
-    backgroundColor: colors.text,
-  },
-  historyWeightOptionLabel: {
+  historyEditCollapseLabel: {
     fontSize: 13,
     fontWeight: '700',
     color: colors.textMuted,
-  },
-  historyWeightOptionLabelSelected: {
-    color: colors.surface,
   },
   historyEditFieldsRow: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     gap: spacing.sm,
   },
-  historyEditField: {
+  historyMetricField: {
     flex: 1,
     minWidth: 0,
+  },
+  historySideMetricField: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.xs,
   },
-  historyEditFieldLabel: {
-    fontSize: 12,
+  historyInlineFieldLabel: {
+    fontSize: 13,
     fontWeight: '700',
     color: colors.textMuted,
+    flexShrink: 0,
   },
-  historyBodyweightHint: {
-    minHeight: MIN_TOUCH_SIZE,
-    fontSize: 13,
-    fontWeight: '600',
+  historyMetricOperator: {
+    fontSize: 16,
+    fontWeight: '700',
     color: colors.textMuted,
-    textAlignVertical: 'center',
+    flexShrink: 0,
+  },
+  historyNumberFieldBox: {
+    minWidth: 0,
+    width: '100%',
+    backgroundColor: colors.surface,
+  },
+  historyNumberFieldInput: {
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  historyBodyweightBox: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: MIN_TOUCH_SIZE,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyBodyweightLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textMuted,
   },
   historyAddSetButton: {
     minHeight: MIN_TOUCH_SIZE,
