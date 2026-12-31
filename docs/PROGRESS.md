@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；Issue #2 / #3 / #4 / #5 / #6 已关闭；**Issue #8**（往日参考偏移修复）已在 `v0.3.16-m3` 真机复测通过并关闭远端 Issue #8（来源：流水 48）；已建档并完成 **Issue #9**（同场最大重量继承、自由训练续组继承状态、无计划结单去误弹窗、往日记录纯 RN 左滑与轻量编辑）代码实现、全量回归及打标发布 `v0.3.17-m3` 触发云端双架构建包，待用户真机验收（来源：流水 48）；**Issue #7**（正式名称与应用图标）归入 M4 大型任务分支暂缓一并处理，四泳道并行蓝图归档于 `docs/PARALLEL-BLUEPRINT-2026-12-29.md`（来源：流水 43、流水 45）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（**Issue #9** 已完成实现与全量回归，并打标发布 `v0.3.17-m3` 触发云端双架构建包，待真机安装验收关闭 Issue #9，来源：流水 48）；Issue #8 ✅ 已验收并关闭（来源：流水 48）；M3 ✅ 已验收；M4 ⬜ 未开始
-- 最近刷新：流水 48（来源：流水 48）
-- 最新基线：发布标签 `v0.3.17-m3`（含 Issue #9 全部改动与单测、`CHANGELOG.md` 更新）；本地 `npm run lint` 退出码 `0`，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **41 套件 / 356 用例**全通过（`26.897s`）；术语合规扫描 `0` 违规（来源：流水 48）
-- 下一步：等待 `v0.3.17-m3` 云端出包完成，用户真机安装验收 Issue #9（同场最大重量继承、自由训练续组与结单、往日记录左滑与轻量编辑）后关闭 Issue #9；待用户启动 M4 大型任务分支时按 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节一并推进 M4 与 Issue #7（来源：流水 43、流水 48）
-- 阻塞项 / 去向：Issue #9 待 `v0.3.17-m3` 真机实测反馈；M4 与 Issue #7 暂搁置，待用户拍板 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节及准备 DuckDNS 与服务器高位端口后统一启动（来源：流水 43、流水 48）
+- 当前阶段 / 任务：M3 已验收；Issue #2 / #3 / #4 / #5 / #6 / #8 已关闭；**Issue #9**（同场最大重量继承、自由训练续组继承状态、无计划结单去误弹窗、往日记录纯 RN 左滑与轻量编辑）已在 `v0.3.17-m3` 真机验收四点全通过并关闭远端 Issue #9（来源：流水 49）；已建档并完成 **Issue #10**（左滑卡片圆角与防透底、训练记组页与历史编辑页动作级负重/自重切换、紧凑 `kg × 次` 排版、历史单组手风琴编辑及增删单个动作）代码实现、全量回归及打标发布 `v0.3.18-m3` 触发云端双架构建包，待用户真机验收（来源：流水 49）；**Issue #7**（正式名称与应用图标）归入 M4 大型任务分支暂缓一并处理，四泳道并行蓝图归档于 `docs/PARALLEL-BLUEPRINT-2026-12-29.md`（来源：流水 43、流水 45）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（**Issue #10** 已完成实现与全量回归，并打标发布 `v0.3.18-m3` 触发云端双架构建包，待真机安装验收关闭 Issue #10，来源：流水 49）；Issue #9 ✅ 已验收并关闭（来源：流水 49）；M3 ✅ 已验收；M4 ⬜ 未开始
+- 最近刷新：流水 49（来源：流水 49）
+- 最新基线：发布标签 `v0.3.18-m3`（含 Issue #10 全部改动与单测、`CHANGELOG.md` 更新）；本地 `npm run lint` 退出码 `0`，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **42 套件 / 367 用例**全通过（`23.364s`）；术语合规扫描 `0` 违规（来源：流水 49）
+- 下一步：等待 `v0.3.18-m3` 云端出包完成，用户真机安装验收 Issue #10 后关闭 Issue #10；待用户启动 M4 大型任务分支时按 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节一并推进 M4 与 Issue #7（来源：流水 43、流水 49）
+- 阻塞项 / 去向：Issue #10 待 `v0.3.18-m3` 真机实测反馈；M4 与 Issue #7 暂搁置，待用户拍板 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节及准备 DuckDNS 与服务器高位端口后统一启动（来源：流水 43、流水 49）
 
 ## 2. 里程碑任务清单
 
@@ -1624,3 +1624,36 @@
 - 未验证项：
   1. `v0.3.17-m3` 云端双架构构建结果与 Release 页面校验；
   2. 用户真机安装 `v0.3.17-m3` 验收 Issue #9 四项功能并反馈结论。
+
+## 流水 49 — 2026-12-31 验收关闭 Issue #9、实现 Issue #10 并打标发布 v0.3.18-m3
+
+**类型**：验收与实现方收尾（Issue #9 → `✅ 已验收` 并关闭；Issue #10 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+1. **Issue #9 真机验收通过并关闭**：
+   - 用户安装 `v0.3.17-m3` 完成 4 项核心测试并全部符合预期，已关闭远端 [Issue #9](https://github.com/VGreenHand/snapset/issues/9)。
+2. **建档并实现 Issue #10（四项 UI 与历史编辑深度打磨）**：
+   - 经用户拍板按短期推荐方案一次性做完（范围 A：训练记组页 + 历史编辑页统一改造），建档 [Issue #10](https://github.com/VGreenHand/snapset/issues/10) 并分批完成：
+   - **左滑卡片视觉修复**：`src/ui/SwipeableRow.tsx` 支持 `borderRadius` 裁切且底层操作栏 `opacity` 随 `translateX` 联动（静止时隐藏）；`app/stats/day/[date].tsx` 传入 `radius.xl` 且卡片按压态改用实色 `colors.surfaceMuted` 不再透底。
+   - **动作级「负重 / 自重」统一切换 + 紧凑 `kg × 次` 排版**：`app/workout/exercise/[sessionExerciseId].tsx` 与 `src/ui/SetRow.tsx` 接入动作级分段切换与紧凑 `kg × 次` 单行输入（去掉顶部重复标题，未传 `exerciseWeightMode` 时保持向后兼容）。
+   - **历史编辑单组手风琴 + 增删单个动作**：`src/db/repositories/sessionRepo.ts` 新增 `addHistorySessionExercise` 与 `softDeleteHistorySessionExercise` 单事务持久化与级联软删；`src/ui/WorkoutHistoryReview.tsx` 与 `app/workout/[id].tsx` 升级为默认折叠、点击单组展开的手风琴编辑，接入动作级负重/自重、紧凑 `kg × 次`、「删除动作」、「+ 添加动作」（复用 `ExercisePickerSheet`）及 0 组空场保护询问。
+3. **发版 `v0.3.18-m3`**：更新 `CHANGELOG.md`、提交代码与收尾账本、打标签 `v0.3.18-m3` 并推送至 `origin` 触发云端双架构建包。
+
+### 证据指针
+
+- 远端 Issue：Issue #9 已关闭（`CLOSED`，`https://github.com/VGreenHand/snapset/issues/9`）；Issue #10 建档（`OPEN`，`https://github.com/VGreenHand/snapset/issues/10`）
+- 修改 / 新增文件（9 个业务与测试文件 + `CHANGELOG.md` + `docs/PROGRESS.md`）：
+  - `src/ui/SwipeableRow.tsx`、`app/stats/day/[date].tsx`、`src/ui/SetRow.tsx`、`app/workout/exercise/[sessionExerciseId].tsx`
+  - `src/db/repositories/sessionRepo.ts`、`src/ui/WorkoutHistoryReview.tsx`、`app/workout/[id].tsx`
+  - `src/__tests__/issue9.history-swipe-edit.test.tsx`、`src/__tests__/issue10.ui-and-history-edit.test.tsx`
+- 静态检查与全量回归：
+  - `npm run lint` → 退出码 `0`（0 errors / 0 warnings）
+  - `npm run typecheck` → 退出码 `0`
+  - `npm test -- --runInBand --no-cache` → 退出码 `0`，**42 套件 / 367 用例**全通过（`23.364s`）
+  - 术语合规扫描：`GLOSSARY.md` 禁用词 `0` 处
+- 发布标签：`v0.3.18-m3`
+- 未验证项：
+  1. `v0.3.18-m3` 云端双架构构建结果与 Release 页面校验；
+  2. 用户真机安装 `v0.3.18-m3` 验收 Issue #10 四项功能并反馈结论。
