@@ -4,12 +4,12 @@
 
 ## 1. 当前入口
 
-- 当前阶段 / 任务：M3 已验收；`v0.3.14-m3` 真机验收通过并已关闭 Issue #2 / #3 / #4（来源：流水 37）；**Issue #5** 及全仓体检修复基线（`main-98488bd`）已完成 Android 16 实体真机验收并关闭远端 Issue #5（来源：流水 44）；**Issue #6** 已确认不做并关闭（`not planned`）；已完成 **Issue #8**（往日参考偏移修复，`4e932af`）代码实现与全量单元测试，待出包真机验收（来源：流水 45）；已完成云端 CI 自动提取 `CHANGELOG.md` 版本说明（含 `git log` 兜底，`dfe411f`）并补齐 `v0.3.11-m3`~`v0.3.15-m3` 历史 GitHub Release 说明（来源：流水 46）；**Issue #7**（正式名称与应用图标）归入 M4 大型任务分支暂缓一并处理，四泳道并行蓝图归档于 `docs/PARALLEL-BLUEPRINT-2026-12-29.md`（来源：流水 43、流水 45）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
-- 当前状态：🔶 待验收（**Issue #8** 已打标发布 `v0.3.16-m3` 触发云端双架构建包，待用户真机安装并验收关闭 Issue #8，来源：流水 45、流水 47）；Issue #5 ✅ 已验收（来源：流水 44）；Issue #6 已关闭（`not planned`，来源：流水 45）；M3 ✅ 已验收；M4 ⬜ 未开始
-- 最近刷新：流水 47（来源：流水 47）
-- 最新基线：发布标签 `v0.3.16-m3`（含 Issue #8 修复 `4e932af`、CI 自动提取版本说明 `dfe411f` 与 `CHANGELOG.md` 更新）；本地 `npm run lint` 退出码 `0`，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **39 套件 / 337 用例**全通过（`24.951s`）；术语合规扫描 `0` 违规（来源：流水 45、流水 46、流水 47）
-- 下一步：等待 `v0.3.16-m3` 云端出包完成，用户真机安装按测试方案验证后关闭 Issue #8；待用户启动 M4 大型任务分支时按 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节一并推进 M4 与 Issue #7（来源：流水 43、流水 45、流水 47）
-- 阻塞项 / 去向：Issue #8 待 `v0.3.16-m3` 真机实测反馈；M4 与 Issue #7 暂搁置，待用户拍板 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节及准备 DuckDNS 与服务器高位端口后统一启动（来源：流水 43、流水 45、流水 47）
+- 当前阶段 / 任务：M3 已验收；Issue #2 / #3 / #4 / #5 / #6 已关闭；**Issue #8**（往日参考偏移修复）已在 `v0.3.16-m3` 真机复测通过并关闭远端 Issue #8（来源：流水 48）；已建档并完成 **Issue #9**（同场最大重量继承、自由训练续组继承状态、无计划结单去误弹窗、往日记录纯 RN 左滑与轻量编辑）代码实现、全量回归及打标发布 `v0.3.17-m3` 触发云端双架构建包，待用户真机验收（来源：流水 48）；**Issue #7**（正式名称与应用图标）归入 M4 大型任务分支暂缓一并处理，四泳道并行蓝图归档于 `docs/PARALLEL-BLUEPRINT-2026-12-29.md`（来源：流水 43、流水 45）；M4 架构按 ADR 0004 保持待启动（来源：流水 12、流水 25）
+- 当前状态：🔶 待验收（**Issue #9** 已完成实现与全量回归，并打标发布 `v0.3.17-m3` 触发云端双架构建包，待真机安装验收关闭 Issue #9，来源：流水 48）；Issue #8 ✅ 已验收并关闭（来源：流水 48）；M3 ✅ 已验收；M4 ⬜ 未开始
+- 最近刷新：流水 48（来源：流水 48）
+- 最新基线：发布标签 `v0.3.17-m3`（含 Issue #9 全部改动与单测、`CHANGELOG.md` 更新）；本地 `npm run lint` 退出码 `0`，`npm run typecheck` 退出码 `0`，`npm test -- --runInBand --no-cache` **41 套件 / 356 用例**全通过（`26.897s`）；术语合规扫描 `0` 违规（来源：流水 48）
+- 下一步：等待 `v0.3.17-m3` 云端出包完成，用户真机安装验收 Issue #9（同场最大重量继承、自由训练续组与结单、往日记录左滑与轻量编辑）后关闭 Issue #9；待用户启动 M4 大型任务分支时按 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节一并推进 M4 与 Issue #7（来源：流水 43、流水 48）
+- 阻塞项 / 去向：Issue #9 待 `v0.3.17-m3` 真机实测反馈；M4 与 Issue #7 暂搁置，待用户拍板 `docs/PARALLEL-BLUEPRINT-2026-12-29.md` 第 6 节及准备 DuckDNS 与服务器高位端口后统一启动（来源：流水 43、流水 48）
 
 ## 2. 里程碑任务清单
 
@@ -1589,3 +1589,38 @@
 - 未验证项：
   1. `v0.3.16-m3` 云端双架构构建与 Release 自动说明提取结果；
   2. 用户真机安装 `v0.3.16-m3` 完成 Issue #8 三个手动测试场景并反馈验收结论。
+
+## 流水 48 — 2026-12-31 验收关闭 Issue #8、实现 Issue #9 并打标发布 v0.3.17-m3
+
+**类型**：验收与实现方收尾（Issue #8 → `✅ 已验收` 并关闭；Issue #9 → `🔶 待验收`；M3 保持 `✅ 已验收`，M4 保持 `⬜ 未开始`）
+**工作线**：单线，分支 `main`
+
+### 记录
+
+1. **Issue #8 真机验收通过并关闭**：
+   - `v0.3.16-m3` 云端双架构构建（Run `52918019629`）一次通过，自动提取 `CHANGELOG.md` 生成 GitHub Release 更新说明验证正常。
+   - 用户安装 `v0.3.16-m3` 真机复测通过（力量周「其他周类型最近」正确展示减载周代表组 `12次 @ 20kg`，自重悬垂举腿「上次：…」按预期展示），已关闭远端 [Issue #8](https://github.com/VGreenHand/snapset/issues/8)。
+2. **建档并实现 Issue #9（四项单手记组与历史复盘打磨）**：
+   - 经用户拍板（方案 A、方案 2A、方案 A1、轻量编辑、路线 1 一起发版），建档 [Issue #9](https://github.com/VGreenHand/snapset/issues/9) 并按小粒度顺序完成：
+   - **同场最大重量继承（方案 A）**：`src/db/repositories/inheritanceRepo.ts` `queryInheritedWeight` 改为两步查询，先定位最近一场包含同目标次数正式组的已完成训练日志，再取该场同目标次数正式组中的 `MAX(weight_kg)` / `MIN(assist_weight_kg)`（保留 `0 kg` 自重有效）。
+   - **续组 / 加组继承上一组状态**：`src/store/workoutStore.ts` `addSet` 追加正式组时自动继承同动作最近一组正式组的重量（含 `0 kg` 自重）/ 助力 / 时长，无计划动作同时继承上一组次数（含单侧左右），有计划动作保持 `targetReps` 预设，热身组互不污染。
+   - **无计划结单去误弹窗（方案 2A）**：`src/domain/workout.ts` 新增 `countBlockingUncompletedSets` 并接入 `app/workout/[id].tsx`，对 `targetSets == null` 且已完成 ≥ 1 组的动作忽略末尾自动续出的未完成占位组。
+   - **往日记录纯 RN 左滑（方案 A1）与轻量编辑**：新增零额外原生依赖的 `src/ui/SwipeableRow.tsx`（关闭态不抢占右滑返回手势）；`app/stats/day/[date].tsx` 接入左滑「编辑 / 删除」（二次确认，进行中场次隐藏删除）；`app/workout/[id].tsx` + `src/ui/WorkoutHistoryReview.tsx` 接入 `?edit=1` 与顶栏「编辑 / 完成」轻量编辑态（改重量/自重/助力/次数/时长/热身、删组、补加一组并实时刷新统计）。
+3. **发版 `v0.3.17-m3`**：更新 `CHANGELOG.md`、提交代码与收尾账本、打标签 `v0.3.17-m3` 并推送至 `origin` 触发云端双架构建包。
+
+### 证据指针
+
+- 远端 Issue：Issue #8 已关闭（`CLOSED`，`https://github.com/VGreenHand/snapset/issues/8`）；Issue #9 建档（`OPEN`，`https://github.com/VGreenHand/snapset/issues/9`）
+- 修改 / 新增文件（9 个业务与测试文件 + `CHANGELOG.md` + `docs/PROGRESS.md`）：
+  - `src/db/repositories/inheritanceRepo.ts`、`src/domain/workout.ts`、`src/store/workoutStore.ts`
+  - `src/ui/SwipeableRow.tsx`、`src/ui/WorkoutHistoryReview.tsx`、`app/stats/day/[date].tsx`、`app/workout/[id].tsx`
+  - `src/__tests__/issue9.inherit-and-free-workout.test.ts`、`src/__tests__/issue9.history-swipe-edit.test.tsx`
+- 静态检查与全量回归：
+  - `npm run lint` → 退出码 `0`（0 errors / 0 warnings）
+  - `npm run typecheck` → 退出码 `0`
+  - `npm test -- --runInBand --no-cache` → 退出码 `0`，**41 套件 / 356 用例**全通过（`26.897s`）
+  - 术语合规扫描：`GLOSSARY.md` 禁用词 `0` 处
+- 发布标签：`v0.3.17-m3`
+- 未验证项：
+  1. `v0.3.17-m3` 云端双架构构建结果与 Release 页面校验；
+  2. 用户真机安装 `v0.3.17-m3` 验收 Issue #9 四项功能并反馈结论。
